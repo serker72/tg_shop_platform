@@ -259,6 +259,15 @@ _ITEMS: tuple[Requirement, ...] = (
         "RabbitMQ fanout, сверка с PostgreSQL и lifecycle bot_worker.",
     ),
     Requirement(
+        "R-II.10",
+        "Клиентский бот-заготовка",
+        "Бот магазина отвечает на /start, учитывает покупателя и его язык (кнопки выбора "
+        "языка, сохранение в customers), в режиме техработ покупатели получают заглушку; "
+        "действия пишутся в журнал с Telegram ID бота магазина.",
+        "Веха II: app/modules/storefront/presentation/tg_client, iam/language_resolver "
+        "(задача 12).",
+    ),
+    Requirement(
         "R-II.14",
         "Пул прокси для ботов",
         "Боты работают через пул прокси: лимит ботов на IP, штрафы только при сбое одного "

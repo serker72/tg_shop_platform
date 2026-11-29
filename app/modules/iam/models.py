@@ -107,8 +107,10 @@ class Language(BusinessEntity, Base):
       checked row by row). Zero default rows are possible only through direct operations;
       readers then fall back to :data:`DEFAULT_LANGUAGE_CODE`.
     * ``code`` is stored in lower case, the way Telegram sends ``language_code``
-      (``pt-br``). Resolution order for the future language service: exact match ->
-      primary subtag (``pt-br`` -> ``pt``) -> global default -> ``DEFAULT_LANGUAGE_CODE``.
+      (``pt-br``). Resolution order
+      (:func:`app.modules.iam.language_resolver.resolve_language`): exact match ->
+      primary subtag (``pt-br`` -> ``pt``) -> tenant default -> global default ->
+      ``DEFAULT_LANGUAGE_CODE``.
     * ``code`` is unique across *all* rows, soft-deleted included: a deleted language can
       only be brought back with ``restore``, not re-created.
     """

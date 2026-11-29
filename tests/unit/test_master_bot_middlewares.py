@@ -190,6 +190,24 @@ async def test_click_log_uses_master_bot_telegram_id() -> None:
     assert len(handler.calls) == 2
 
 
+async def test_click_log_command_with_bot_mention() -> None:
+    """/start@BotName is the /start command (shared describe_update, review A8)."""
+    activity = _Activity()
+    middleware = ClickLogMiddleware(activity, telegram_bot_id=1)
+    await middleware(_Handler(), _message_update("/start@MyShopBot payload"), _data())
+    event = activity.events[0]
+    assert (event.action_type, event.button) == ("command", "/start")
+
+
+async def test_click_log_whitespace_only_text_never_raises() -> None:
+    """Whitespace-only text splits into [] - describe_update must not index it (B2)."""
+    activity = _Activity()
+    middleware = ClickLogMiddleware(activity, telegram_bot_id=1)
+    await middleware(_Handler(), _message_update(" \t\u00a0"), _data())
+    event = activity.events[0]
+    assert (event.action_type, event.button) == ("message", TEXT_MARKER)
+
+
 async def test_click_log_never_stores_free_text() -> None:
     activity = _Activity()
     middleware = ClickLogMiddleware(activity, telegram_bot_id=1)

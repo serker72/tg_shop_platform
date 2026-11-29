@@ -8,6 +8,7 @@ the username pick-up (Q3) goes through ``UserAdminService`` in its own request s
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any, Final, Protocol
 
 import structlog
@@ -25,6 +26,13 @@ from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.logging.events import ActivityEvent
 from app.modules.logging.models import utc_now
 from app.modules.logging.ports import ActivityLogger
+from app.shared_kernel.presentation.tg_clicklog import (
+    MAINTENANCE_BLOCKED_KEY,
+    MAINTENANCE_RESULT,
+    TEXT_MARKER,
+    describe_update,
+    send_stub,
+)
 
 __all__ = [
     "MAINTENANCE_BLOCKED_KEY",
@@ -42,14 +50,8 @@ __all__ = [
 
 #: ``data`` key of the :class:`PermissionSnapshot` of the update author.
 SNAPSHOT_KEY: Final = "permission_snapshot"
-#: ``data`` flag set by :class:`MaintenanceMiddleware` when it answered with the stub.
-MAINTENANCE_BLOCKED_KEY: Final = "maintenance_blocked"
-#: ``user_activity.result`` of an update blocked by maintenance.
-MAINTENANCE_RESULT: Final = "maintenance"
 #: ``user_activity.source`` of the Master Bot events.
 SOURCE: Final = "master_bot"
-#: Logged instead of a free text message (tokens, PII never reach the click-log).
-TEXT_MARKER: Final = "<text>"
 
 
 Handler = Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]]
@@ -135,7 +137,7 @@ class MaintenanceMiddleware(BaseMiddleware):
         text = Texts.maintenance()
         if await self._delete_blocked_proxy_input(event, data) is False:
             text += "\n\n" + _("Не удалось удалить сообщение. Удалите его вручную.")
-        await _send_stub(event, data.get("bot"), text)
+        await send_stub(event, data.get("bot"), text)
         return None
 
     async def _delete_blocked_proxy_input(
@@ -190,21 +192,12 @@ class MaintenanceMiddleware(BaseMiddleware):
             await reader.unlock()  # type: ignore[no-untyped-call]
 
 
-async def _send_stub(event: TelegramObject, bot: Bot | None, text: str) -> None:
-    if bot is None or not isinstance(event, Update):
-        return
-    if event.callback_query is not None:
-        await bot.answer_callback_query(event.callback_query.id, text=text, show_alert=True)
-    elif event.message is not None:
-        await bot.send_message(event.message.chat.id, text)
-
-
 class ClickLogMiddleware(BaseMiddleware):
     """Enqueue an ``ActivityEvent`` (``telegram_bot_id`` = Master Bot ``getMe().id``).
 
     Runs after Auth (unauthorised updates are never logged) and wraps Maintenance: an update
     answered with the stub is logged with ``result="maintenance"``. Free text is replaced by
-    :data:`TEXT_MARKER`; only the command word of ``/commands`` is kept.
+    :data:`TEXT_MARKER`; only the ``/start`` command word is kept.
     """
 
     def __init__(self, activity: ActivityLogger, telegram_bot_id: int) -> None:
@@ -221,7 +214,7 @@ class ClickLogMiddleware(BaseMiddleware):
         finally:
             self._log(event, user, data, created_at)
 
-    def _log(self, update: Update, user: User, data: dict[str, Any], created_at: Any) -> None:
+    def _log(self, update: Update, user: User, data: dict[str, Any], created_at: datetime) -> None:
         action_type, callback_data, button = describe_update(update)
         try:
             self._activity.log(
@@ -241,15 +234,3 @@ class ClickLogMiddleware(BaseMiddleware):
             )
         except Exception as error:  # click-log must never break the update
             _log.warning("master_bot_click_log_failed", error=type(error).__name__)
-
-
-def describe_update(update: Update) -> tuple[str, str | None, str | None]:
-    """``(action_type, callback_data, button)`` without free text of the user."""
-    if update.callback_query is not None:
-        return "callback", update.callback_query.data, None
-    if update.message is not None:
-        text = update.message.text or update.message.caption or ""
-        if update.message.text and update.message.text.split(maxsplit=1)[:1] == ["/start"]:
-            return "command", None, "/start"
-        return "message", None, TEXT_MARKER if text else None
-    return update.event_type, None, None

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-26 11:23+0300\n"
+"POT-Creation-Date: 2026-11-29 10:14+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -263,6 +263,9 @@ msgid "Добавить персональное право"
 msgstr ""
 
 msgid "Добавить сотрудника"
+msgstr ""
+
+msgid "Добро пожаловать! Выберите язык:"
 msgstr ""
 
 #, python-brace-format
@@ -954,6 +957,9 @@ msgid "Язык не найден или отключён."
 msgstr ""
 
 msgid "Язык по умолчанию"
+msgstr ""
+
+msgid "Язык сохранён."
 msgstr ""
 
 msgid "активен"
