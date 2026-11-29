@@ -1,5 +1,7 @@
 """Composition root for polling workers."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -15,7 +17,7 @@ from app.core.observability.tracing import AiogramTracingMiddleware
 from app.core.process import ServiceContext
 from app.entrypoints.bot_worker.scheduler import scheduler_component
 from app.modules.bot_manager.runtime import BotSupervisor
-from app.modules.bot_manager.worker import BotWorker
+from app.modules.bot_manager.worker import BotWorker, worker_heartbeat_forever
 from app.modules.logging.ports import ActivityLogger
 from app.modules.storefront.presentation.tg_client.middlewares import (
     ClientClickLogMiddleware,
@@ -23,6 +25,7 @@ from app.modules.storefront.presentation.tg_client.middlewares import (
     ClientMaintenanceMiddleware,
 )
 from app.modules.storefront.presentation.tg_client.router import (
+    LanguageContextCache,
     build_client_router,
     locale_loader,
 )
@@ -47,7 +50,10 @@ def build_dispatcher(
     dispatcher = Dispatcher(storage=storage)
     dispatcher.update.outer_middleware(AiogramTracingMiddleware())
     i18n = build_i18n()
-    dispatcher.update.outer_middleware(ClientI18nMiddleware(i18n, locale_loader(session_factory)))
+    language_cache = LanguageContextCache(redis, session_factory)
+    dispatcher.update.outer_middleware(
+        ClientI18nMiddleware(i18n, locale_loader(session_factory, language_cache))
+    )
     dispatcher.update.outer_middleware(ClientClickLogMiddleware(activity))
     gate = MaintenanceGate(SystemSettingsCache(redis, session_factory))
     dispatcher.update.outer_middleware(ClientMaintenanceMiddleware(gate))
@@ -82,5 +88,16 @@ async def bot_worker_component(ctx: ServiceContext) -> AsyncIterator[None]:
         dispatcher,
         on_no_proxy=counter.inc,
     )
-    async with scheduler_component(ctx, worker=worker):
-        yield
+    # Heartbeat of this replica (task 13): supervised like renew/reconcile, cancelled on exit.
+    heartbeat = asyncio.create_task(
+        worker_heartbeat_forever(redis, ttl=ctx.settings.observability.heartbeat_ttl_seconds),
+        name="bot_worker-heartbeat",
+    )
+    ctx.supervisor.watch(heartbeat)
+    try:
+        async with scheduler_component(ctx, worker=worker):
+            yield
+    finally:
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat

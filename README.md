@@ -3,7 +3,9 @@
 Платформа Telegram-магазинов: multi-tenant и multi-bot. Один экземпляр обслуживает
 множество магазинов, у каждого свой бот. Это модульный монолит на Python 3.13.
 Управляет платформой **Master Bot** — веб-админки нет. Боты магазинов обслуживает
-процесс `bot_worker`.
+процесс `bot_worker`; масштабирование — `docker compose up -d --scale bot_worker=N`
+(lease/reconcile перехватывают ботов, Alloy scrape'ит каждую реплику; подробнее —
+[docs/ops/bot-runtime.md](docs/ops/bot-runtime.md), раздел «Масштабирование»).
 
 ## Стек
 

@@ -13,6 +13,7 @@ from typing import Any, Final, Protocol
 
 import structlog
 from aiogram import BaseMiddleware, Bot
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.base import BaseEventIsolation, BaseStorage
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import Chat, TelegramObject, Update, User
@@ -137,7 +138,10 @@ class MaintenanceMiddleware(BaseMiddleware):
         text = Texts.maintenance()
         if await self._delete_blocked_proxy_input(event, data) is False:
             text += "\n\n" + _("Не удалось удалить сообщение. Удалите его вручную.")
-        await send_stub(event, data.get("bot"), text)
+        try:
+            await send_stub(event, data.get("bot"), text)
+        except TelegramAPIError as error:  # blocked bot / stale callback: best effort (task 13)
+            _log.warning("master_bot_maintenance_stub_failed", error=type(error).__name__)
         return None
 
     async def _delete_blocked_proxy_input(

@@ -299,3 +299,223 @@ tests:
       - eval_time: 10m
         alertname: HostOomKill
         exp_alerts: []
+
+  # --- bot_runtime (task 13) ---
+
+  # WorkerHeartbeatMissing: fresh poll without a live beat -> 0 -> firing after for=1m (2 x TTL).
+  - interval: 15s
+    input_series:
+      - series: 'worker_heartbeat_live{component="bot_worker", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x8 0x40"
+      - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x48"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts:
+          - exp_labels: {severity: critical, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'No live bot_worker heartbeat'
+              description: 'worker_heartbeat_live{component="bot_worker"} is 0 (or absent while master_bot is scraped) for 1 minute (2 x TTL 30 s): every bot_worker replica is stopped or cannot write heartbeats to Redis. Tenant bots are not polled; master_bot /health/ready is degraded (Q20). Check: docker compose ps bot_worker and the heartbeat:bot_worker ZSET in Redis.'
+
+  # WorkerHeartbeatMissing resolved: a replica beats again.
+  - interval: 15s
+    input_series:
+      - series: 'worker_heartbeat_live{component="bot_worker", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x8 0x8 1x32"
+      - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x48"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts: []
+
+  # WorkerHeartbeatMissing absent branch: series stops (stale), master_bot still scraped.
+  # promtool has no stale markers: absent() becomes true after the 5m lookback past the
+  # last sample (4m), i.e. ~10m; for=1m -> firing ~11m.
+  - interval: 1m
+    input_series:
+      - series: 'worker_heartbeat_live{component="bot_worker", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x4"
+      - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts:
+          # absent branch: count by (env, host) (up == 1) unless heartbeat series.
+          - exp_labels: {severity: critical, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'No live bot_worker heartbeat'
+              description: 'worker_heartbeat_live{component="bot_worker"} is 0 (or absent while master_bot is scraped) for 1 minute (2 x TTL 30 s): every bot_worker replica is stopped or cannot write heartbeats to Redis. Tenant bots are not polled; master_bot /health/ready is degraded (Q20). Check: docker compose ps bot_worker and the heartbeat:bot_worker ZSET in Redis.'
+
+  # Absent branch suppressed while master_bot itself is not scraped (ServiceDown covers it).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: WorkerHeartbeatMissing
+        exp_alerts: []
+
+  # ProxyPoolExhausted capacity branch: active proxies exist but free capacity is 0.
+  - interval: 1m
+    input_series:
+      - series: 'proxy_free_capacity{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "5 5 0x20"
+      - series: 'proxies{status="active", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "2x22"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ProxyPoolExhausted
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ProxyPoolExhausted
+        exp_alerts:
+          - exp_labels: {severity: critical, job: app, service: master_bot, instance: mb-1, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'Proxy pool exhausted'
+              description: 'proxy_free_capacity is 0 while active proxies exist, or bot starts are blocked by an exhausted pool (bots_no_proxy_total grew in 5 minutes). With TENANTS_USE_PROXY=true an empty pool also blocks starts. Add or activate proxies in the Master Bot panel (proxies.manage).'
+
+  # Idle empty pool (dev default): no active proxies, no blocked starts -> no alert.
+  - interval: 1m
+    input_series:
+      - series: 'proxy_free_capacity{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0x20"
+      - series: 'proxies{status="active", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0x20"
+      - series: 'bots_no_proxy_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProxyPoolExhausted
+        exp_alerts: []
+
+  # ProxyPoolExhausted blocked-starts branch: bots_no_proxy_total grows (empty pool,
+  # TENANTS_USE_PROXY=true); resolves when the 5m window passes without new blocks.
+  - interval: 1m
+    input_series:
+      - series: 'bots_no_proxy_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
+        values: "0 0 0 3 3 3 3 3 3 3 3 3"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProxyPoolExhausted
+        exp_alerts:
+          - exp_labels: {severity: critical, env: loc, host: vps1, service: bot_worker}
+            exp_annotations:
+              summary: 'Proxy pool exhausted'
+              description: 'proxy_free_capacity is 0 while active proxies exist, or bot starts are blocked by an exhausted pool (bots_no_proxy_total grew in 5 minutes). With TENANTS_USE_PROXY=true an empty pool also blocks starts. Add or activate proxies in the Master Bot panel (proxies.manage).'
+      - eval_time: 12m
+        alertname: ProxyPoolExhausted
+        exp_alerts: []
+
+  # ProxyQuarantined: quarantine persists 5m -> warning; rehabilitate resolves it.
+  - interval: 1m
+    input_series:
+      - series: 'proxies{status="quarantine", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0 0 1x20"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ProxyQuarantined
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ProxyQuarantined
+        exp_alerts:
+          - exp_labels: {severity: warning, status: quarantine, job: app, service: master_bot, instance: mb-1, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'Proxy in quarantine'
+              description: 'Proxy quarantine persists for 5 minutes (env=loc, 1 prox(ies)): bots are unbound, the rehabilitate task returns them after PROXY_QUARANTINE_DAYS. Master Bot proxy panel: ban or replace the proxy.'
+  - interval: 1m
+    input_series:
+      - series: 'proxies{status="quarantine", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0 0 1x8 0x20"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: ProxyQuarantined
+        exp_alerts: []
+
+  # SchedulerTaskFailing: error counter grows; published/skipped never alert.
+  - interval: 1m
+    input_series:
+      - series: 'scheduler_runs_total{task="proxy.rehabilitate", result="error", job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
+        values: "0 0 0 1 1 1 1 1 1 1 1 1"
+      - series: 'scheduler_runs_total{task="proxy.rehabilitate", result="published", job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
+        values: "0+1x11"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SchedulerTaskFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, env: loc, host: vps1, task: proxy.rehabilitate}
+            exp_annotations:
+              summary: 'Scheduler task failing: proxy.rehabilitate'
+              description: 'scheduler_runs_total{result="error"} for proxy.rehabilitate grew by 1 in 5 minutes (env=loc): Redis lock or RabbitMQ publish failure; the next tick retries the slot. No for: a single error is significant (fail-closed scheduler) and stays firing until it leaves the increase[5m] window (~5 m).'
+      - eval_time: 10m
+        alertname: SchedulerTaskFailing
+        exp_alerts: []
+
+  # TelegramUnreachable: outage gauge 1 for 5m -> firing; flapping never fires; resets resolve.
+  - interval: 1m
+    input_series:
+      - series: 'telegram_outage{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0 0 1x30"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: TelegramUnreachable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: TelegramUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'Suspected Telegram outage'
+              description: 'telegram_outage is 1 for 5 minutes: failure of >= PROXY_OUTAGE_RATIO of active proxies or a single-proxy pool; strikes are NOT registered. Distinguish proxy_dead vs telegram_blocked via sum by (result) (increase(proxy_probe_total[15m])). The gauge may flap and resets on the first successful poll.'
+  - interval: 1m
+    input_series:
+      - series: 'telegram_outage{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0 1 0 1 0 1 0 1 0 1 0 1"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: TelegramUnreachable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'telegram_outage{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0 0 1x8 0x20"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: TelegramUnreachable
+        exp_alerts: []
+
+  # AppMetricsAbsent: docker-SD lost the app targets (up{service=master_bot} absent),
+  # so ServiceDown (up == 0) cannot fire; node job still present (AgentMetricsAbsent quiet).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="n1", env="loc", host="vps1"}'
+        values: "1x12"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AppMetricsAbsent
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AppMetricsAbsent
+        exp_alerts:
+          # absent() keeps the equality-matcher labels job/service.
+          - exp_labels: {severity: critical, job: app, service: master_bot}
+            exp_annotations:
+              summary: 'No app metrics from master_bot (up absent)'
+              description: 'up{job="app", service="master_bot"} is absent for 5 minutes: Alloy docker discovery lost the app targets (docker-socket-proxy 403 / PROJECT_NAME mismatch), so ServiceDown (up == 0) cannot fire. Check make agent-logs and the docker-socket-proxy permissions.'
+  - interval: 1m
+    input_series:
+      - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x12"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AppMetricsAbsent
+        exp_alerts: []

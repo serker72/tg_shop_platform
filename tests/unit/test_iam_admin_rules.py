@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -135,6 +137,98 @@ def test_names_and_usernames() -> None:
     assert svc.normalize_username(" @john ") == "john"
     assert svc.normalize_username("@") is None
     assert svc.normalize_username(None) is None
+
+
+@contextlib.asynccontextmanager
+async def _noop_transaction(self: Any) -> AsyncIterator[None]:
+    yield
+
+
+def _tenant_service(
+    monkeypatch: pytest.MonkeyPatch, order: list[str], on_language_change: Any = None
+) -> tuple[svc.TenantAdminService, AsyncMock]:
+    """TenantAdminService with the transaction/authorize/audit plumbing faked (task 13)."""
+    repo = AsyncMock()
+    settings = SimpleNamespace(
+        id=uuid4(),
+        default_language_code="ru",
+        is_store_open=True,
+        support_chat_id=None,
+        news_chat_id=None,
+        faq="",
+    )
+    repo.get_tenant_settings.return_value = settings
+    repo.language_is_live.return_value = True
+    service = svc.TenantAdminService(
+        _session(),
+        AsyncMock(),
+        audit=AsyncMock(),
+        repository=repo,
+        on_language_change=on_language_change,
+    )
+
+    async def _auth(*a: Any, **k: Any) -> None:
+        return None
+
+    async def _live(*a: Any, **k: Any) -> None:
+        return None
+
+    async def _audit(*a: Any, **k: Any) -> None:
+        order.append("audit")
+
+    monkeypatch.setattr(svc._AdminService, "_transaction", _noop_transaction)
+    monkeypatch.setattr(svc._AdminService, "_authorize", _auth)
+    monkeypatch.setattr(svc._AdminService, "_live_tenant", _live)
+    monkeypatch.setattr(svc._AdminService, "_audit", _audit)
+    return service, repo
+
+
+async def test_language_change_bumps_after_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    async def cb() -> None:
+        order.append("callback")
+
+    service, _ = _tenant_service(monkeypatch, order, cb)
+    await service.update_settings(1, uuid4(), {"default_language_code": "en"})
+    # audit runs inside the transaction (before commit); the bump only after it.
+    assert order == ["audit", "callback"]
+
+
+async def test_no_change_does_not_bump(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    async def cb() -> None:
+        order.append("callback")
+
+    service, _ = _tenant_service(monkeypatch, order, cb)
+    with pytest.raises(svc._NoChange):
+        await service.update_settings(1, uuid4(), {"default_language_code": "ru"})
+    assert "callback" not in order
+
+
+async def test_other_field_change_does_not_bump(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    async def cb() -> None:
+        order.append("callback")
+
+    service, _ = _tenant_service(monkeypatch, order, cb)
+    await service.update_settings(1, uuid4(), {"is_store_open": False})
+    assert "callback" not in order
+
+
+async def test_language_change_bumps_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+
+    async def cb() -> None:
+        order.append("callback")
+
+    service, _ = _tenant_service(monkeypatch, order, cb)
+    await service.update_settings(
+        1, uuid4(), {"default_language_code": "en", "is_store_open": False}
+    )
+    assert order.count("callback") == 1
 
 
 def test_tenant_settings_validation() -> None:

@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Final
 
 __all__ = [
@@ -29,6 +30,8 @@ __all__ = [
     "OUTAGE_POLL_INTERVAL_SECONDS",
     "LabeledCounter",
     "OutageState",
+    "ProxyPoolSnapshot",
+    "ProxyPoolState",
     "proxy_failure_verdicts_total",
     "proxy_probe_total",
     "tenant_bots_stop_failures_total",
@@ -92,6 +95,54 @@ class OutageState:
             self._checked_at = self._clock()
 
     def current(self) -> int | None:
+        with self._lock:
+            if self._value is None or self._clock() - self._checked_at > self._max_age:
+                return None
+            return self._value
+
+
+@dataclass(frozen=True, slots=True)
+class ProxyPoolSnapshot:
+    """One read of the pool: proxy rows per status, free bot slots, bot rows per status."""
+
+    counts: dict[str, int]
+    free_capacity: int
+    bots: dict[str, int] = field(default_factory=dict)
+
+
+class ProxyPoolState:
+    """Last :class:`ProxyPoolSnapshot` with its age (thread-safe, monotonic clock).
+
+    Filled by the background ``ProxyPoolMonitor`` (``master_bot``). :meth:`current` is
+    ``None`` before the first successful poll or when the snapshot is older than
+    ``max_age_seconds`` (PG unreachable / the poller stopped): the ``proxies`` /
+    ``proxy_free_capacity`` / ``bots`` series disappear (``absent``), the same semantics
+    as ``telegram_outage``.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_age_seconds: float = 2 * OUTAGE_POLL_INTERVAL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._max_age = max_age_seconds
+        self._clock = clock
+        self._value: ProxyPoolSnapshot | None = None
+        self._checked_at = 0.0
+
+    def update(
+        self,
+        counts: Mapping[str, int],
+        free_capacity: int,
+        bots: Mapping[str, int] | None = None,
+    ) -> None:
+        with self._lock:
+            self._value = ProxyPoolSnapshot(dict(counts), free_capacity, dict(bots or {}))
+            self._checked_at = self._clock()
+
+    def current(self) -> ProxyPoolSnapshot | None:
         with self._lock:
             if self._value is None or self._clock() - self._checked_at > self._max_age:
                 return None

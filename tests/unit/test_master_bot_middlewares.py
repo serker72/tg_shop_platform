@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from app.core.config import Settings
@@ -206,6 +208,24 @@ async def test_click_log_whitespace_only_text_never_raises() -> None:
     await middleware(_Handler(), _message_update(" \t\u00a0"), _data())
     event = activity.events[0]
     assert (event.action_type, event.button) == ("message", TEXT_MARKER)
+
+
+async def test_maintenance_stub_forbidden_is_best_effort() -> None:
+    """Blocked bot: the stub send fails, the update does not; result=maintenance (task 13)."""
+    activity, bot = _Activity(), AsyncMock()
+    bot.send_message.side_effect = TelegramForbiddenError(
+        SendMessage(chat_id=USER.id, text="x"), "Forbidden: bot was blocked by the user"
+    )
+    maintenance = MaintenanceMiddleware(_Gate(True))
+    inner = _Handler()
+
+    async def chain(event: Any, data: dict[str, Any]) -> Any:
+        return await maintenance(inner, event, data)
+
+    click = ClickLogMiddleware(activity, telegram_bot_id=1)
+    await click(chain, _message_update(), {**_data(bot=bot), SNAPSHOT_KEY: VIEWER})
+    assert inner.calls == []
+    assert activity.events[0].result == "maintenance"
 
 
 async def test_click_log_never_stores_free_text() -> None:

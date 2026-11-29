@@ -133,8 +133,16 @@ class BotRunner:
         running = False
         while not self._stop.is_set() and self._can_poll():
             try:
+                # Only the types the client bot handles (task 13): message (/start) and
+                # callback_query (language/timezone/profile buttons). edited_message has no
+                # dedicated handler (the click-log outer middleware records a generic event
+                # only), so it is not fetched; channel_post/inline/my_chat_member etc. are
+                # not processed either.
                 updates = await bot.get_updates(
-                    offset=offset, timeout=30, request_timeout=40, allowed_updates=[]
+                    offset=offset,
+                    timeout=30,
+                    request_timeout=40,
+                    allowed_updates=["message", "callback_query"],
                 )
             except TelegramUnauthorizedError as exc:
                 if self._stop.is_set() or not self._can_poll():

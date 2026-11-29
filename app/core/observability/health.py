@@ -16,10 +16,12 @@ only the ones declared ``required`` affect ``ready``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import aio_pika
 import structlog
@@ -29,11 +31,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.modules.bot_manager.metrics import OutageState
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.generational_cache import REDIS_ERRORS
 
 __all__ = [
     "HEARTBEAT_KEY_PREFIX",
+    "HEARTBEAT_POLL_INTERVAL_SECONDS",
+    "HeartbeatMonitor",
     "CheckResult",
     "CheckStatus",
     "ComponentNotReadyError",
@@ -298,6 +303,72 @@ async def has_live_heartbeat(
     """Return ``True`` if some instance of ``component`` beat within the last ``ttl`` s."""
     ts = time.time() if now is None else now
     return int(await redis.zcount(heartbeat_key(component), ts - ttl, "+inf")) > 0
+
+
+#: Poll period of worker heartbeats in ``master_bot`` (:class:`HeartbeatMonitor`); the cached
+#: value is served while younger than twice the period, otherwise the series is absent.
+HEARTBEAT_POLL_INTERVAL_SECONDS: Final = 15.0
+#: Timeout of one ``ZCOUNT`` of :class:`HeartbeatMonitor`, seconds.
+HEARTBEAT_CHECK_TIMEOUT_SECONDS: Final = 2.0
+
+
+class HeartbeatMonitor:
+    """Background poll of :func:`has_live_heartbeat` into per-component caches (``master_bot``).
+
+    Every ``interval_seconds`` one bounded ``ZCOUNT`` per component; a failed or timed-out
+    check keeps the old value, which goes stale after ``2 x interval`` and the
+    ``worker_heartbeat_live{component}`` series disappears (``OutageMonitor`` pattern).
+    The ``/metrics`` handler never waits for Redis.
+    """
+
+    def __init__(
+        self,
+        redis: Any,
+        states: Mapping[str, OutageState],
+        *,
+        ttl: int,
+        interval_seconds: float = HEARTBEAT_POLL_INTERVAL_SECONDS,
+        timeout_seconds: float = HEARTBEAT_CHECK_TIMEOUT_SECONDS,
+    ) -> None:
+        self._redis = redis
+        self._states = dict(states)
+        self._ttl = ttl
+        self._interval = interval_seconds
+        self._timeout = timeout_seconds
+
+    async def check_once(self) -> bool:
+        """One bounded check per component; ``False`` - some Redis check failed (state kept)."""
+        ok = True
+        for component, state in self._states.items():
+            try:
+                async with asyncio.timeout(self._timeout):
+                    live = await has_live_heartbeat(self._redis, component, ttl=self._ttl)
+            except REDIS_ERRORS as error:
+                _heartbeat_log.warning(
+                    "worker_heartbeat_check_failed",
+                    component=component,
+                    error=type(error).__name__,
+                )
+                ok = False
+                continue
+            state.update(live)
+        return ok
+
+    async def run(self) -> None:
+        while True:
+            await self.check_once()
+            await asyncio.sleep(self._interval)
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[asyncio.Task[None]]:
+        """Run the poll loop for the duration of the block; cancelled and awaited on exit."""
+        task = asyncio.create_task(self.run(), name="worker-heartbeat-monitor")
+        try:
+            yield task
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 class ComponentNotReadyError(Exception):

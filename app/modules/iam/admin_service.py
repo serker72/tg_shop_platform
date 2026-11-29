@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -383,6 +383,7 @@ class _AdminService:
         repository: IamAdminRepository | None = None,
         clock: Callable[[], datetime] = _utcnow,
         invalidation_failures: CacheInvalidationFailures = iam_cache_invalidation_failures_total,
+        on_language_change: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._session = session
         self._permissions = permissions
@@ -390,6 +391,7 @@ class _AdminService:
         self._repo = repository or IamAdminRepository(session)
         self._clock = clock
         self._failures = invalidation_failures
+        self._on_language_change = on_language_change
         self._noop = False
         #: Result of the last mutating call: ``False`` -> Redis did not confirm the
         #: invalidation (change stored, stale permissions possible until the TTL).
@@ -761,6 +763,10 @@ class TenantAdminService(_AdminService):
                 before=before,
                 after=values,
             )
+        if "default_language_code" in values and self._on_language_change is not None:
+            # After commit (invalidate* pattern): bump the client language snapshot
+            # generation; best effort, the snapshot TTL bounds a missed bump (task 13).
+            await self._on_language_change()
         return settings
 
     async def list_tenants(self, actor_telegram_id: int) -> list[Tenant]:

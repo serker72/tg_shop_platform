@@ -268,6 +268,16 @@ _ITEMS: tuple[Requirement, ...] = (
         "(задача 12).",
     ),
     Requirement(
+        "R-II.11",
+        "Heartbeat воркеров и наблюдаемость runtime",
+        "Воркеры публикуют heartbeat; отсутствие heartbeat делает готовность master_bot "
+        "degraded (HTTP не fail); метрики worker_heartbeat_live и пула прокси экспортируются "
+        "без блокировки /metrics.",
+        "Веха II: задача 13 — worker_heartbeat_forever, HeartbeatMonitor, ProxyPoolMonitor "
+        "(proxies/proxy_free_capacity/bots), алерты bot_runtime, Grafana-панели и стендовая "
+        "проверка firing/resolved реализованы.",
+    ),
+    Requirement(
         "R-II.14",
         "Пул прокси для ботов",
         "Боты работают через пул прокси: лимит ботов на IP, штрафы только при сбое одного "

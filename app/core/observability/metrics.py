@@ -8,7 +8,7 @@ global one), so tests can build isolated registries. The in-process
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, Info, generate_latest
@@ -20,6 +20,7 @@ from app.core.version import VersionInfo, get_version_info
 from app.modules.bot_manager.metrics import (
     LabeledCounter,
     OutageState,
+    ProxyPoolState,
     proxy_failure_verdicts_total,
     proxy_probe_total,
     tenant_bots_stop_failures_total,
@@ -37,7 +38,9 @@ __all__ = [
     "IamCacheInvalidationCollector",
     "LogsDroppedCollector",
     "ProxyFailureCollector",
+    "ProxyPoolCollector",
     "TelegramOutageCollector",
+    "WorkerHeartbeatCollector",
     "build_metrics",
     "register_component_metrics",
     "render_metrics",
@@ -170,6 +173,76 @@ class TelegramOutageCollector(Collector):
         return []
 
 
+class WorkerHeartbeatCollector(Collector):
+    """``worker_heartbeat_live{component}`` (0/1) from cached ``has_live_heartbeat`` results
+    (``master_bot`` only; components: ``bot_worker``, ``scheduler``).
+
+    Reads only the in-memory states filled by the background ``HeartbeatMonitor``: the
+    scrape never blocks on Redis. A component never checked / older than ``2 x poll
+    interval`` is omitted (``absent``) - the same semantics as ``telegram_outage``; a fresh
+    check without a live beat exports ``0`` (e.g. ``scheduler`` with the scheduler disabled).
+    """
+
+    def __init__(self, states: Mapping[str, OutageState]) -> None:
+        self._states = dict(states)
+
+    def collect(self) -> Iterable[Metric]:
+        family = GaugeMetricFamily(
+            "worker_heartbeat_live",
+            "1 - some instance of the component beat within the heartbeat TTL.",
+            labels=["component"],
+        )
+        found = False
+        for component, state in sorted(self._states.items()):
+            value = state.current()
+            if value is not None:
+                family.add_metric([component], value)
+                found = True
+        if found:
+            yield family
+
+    def describe(self) -> Iterable[Metric]:
+        return []
+
+
+class ProxyPoolCollector(Collector):
+    """``proxies{status}``, ``proxy_free_capacity`` and ``bots{status}`` from
+    :class:`ProxyPoolState` (``master_bot`` only).
+
+    Reads only the in-memory snapshot filled by the background ``ProxyPoolMonitor``: the
+    scrape never waits for PostgreSQL. Never checked / older than ``2 x poll interval`` ->
+    all three series are omitted (``absent``), the same semantics as ``telegram_outage``.
+    """
+
+    def __init__(self, state: ProxyPoolState) -> None:
+        self._state = state
+
+    def collect(self) -> Iterable[Metric]:
+        snapshot = self._state.current()
+        if snapshot is None:
+            return
+        counts = GaugeMetricFamily(
+            "proxies", "Proxy pool rows by status (soft-deleted excluded).", labels=["status"]
+        )
+        for status, value in sorted(snapshot.counts.items()):
+            counts.add_metric([status], value)
+        yield counts
+        bots = GaugeMetricFamily(
+            "bots", "Tenant bots by status (soft-deleted excluded).", labels=["status"]
+        )
+        for status, value in sorted(snapshot.bots.items()):
+            bots.add_metric([status], value)
+        yield bots
+        yield GaugeMetricFamily(
+            "proxy_free_capacity",
+            "Free bot slots across active proxies (per-proxy clamp at zero).",
+            value=snapshot.free_capacity,
+        )
+
+    def describe(self) -> Iterable[Metric]:
+        return []
+
+
 @dataclass(frozen=True, slots=True)
 class AppMetrics:
     """Registry and the application metrics registered in it."""
@@ -233,12 +306,19 @@ def build_metrics(
 
 
 def register_component_metrics(
-    metrics: AppMetrics, *, component: str, outage_state: OutageState | None = None
+    metrics: AppMetrics,
+    *,
+    component: str,
+    outage_state: OutageState | None = None,
+    heartbeat_states: Mapping[str, OutageState] | None = None,
+    pool_state: ProxyPoolState | None = None,
 ) -> None:
     """Register the collectors owned by a process role (no duplicate series elsewhere).
 
     ``bot_worker`` - proxy failure verdicts and probes (aggregate with ``sum`` across
-    replicas); ``master_bot`` - the shared ``telegram_outage`` gauge (needs ``outage_state``).
+    replicas); ``master_bot`` - the shared ``telegram_outage`` gauge (``outage_state``),
+    ``worker_heartbeat_live{component}`` (``heartbeat_states``) and ``proxies{status}`` /
+    ``proxy_free_capacity`` / ``bots{status}`` (``pool_state``).
     """
     if component == "bot_worker":
         metrics.registry.register(
@@ -248,6 +328,10 @@ def register_component_metrics(
         metrics.registry.register(TenantBotsStopFailuresCollector())
         if outage_state is not None:
             metrics.registry.register(TelegramOutageCollector(outage_state))
+        if heartbeat_states:
+            metrics.registry.register(WorkerHeartbeatCollector(heartbeat_states))
+        if pool_state is not None:
+            metrics.registry.register(ProxyPoolCollector(pool_state))
 
 
 def render_metrics(registry: CollectorRegistry) -> bytes:

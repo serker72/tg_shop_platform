@@ -11,6 +11,7 @@ fall back to their own read. The profile (task 12a) shows the effective timezone
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from uuid import UUID
@@ -21,12 +22,18 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message
 from aiogram.utils.i18n import I18n
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.repository import CustomerRepository
+from app.modules.iam.language_cache import (
+    LANGUAGE_CONTEXT_GEN_KEY,
+    LANGUAGE_CONTEXT_KEY_PREFIX,
+    LANGUAGE_CONTEXT_TTL_SECONDS,
+)
 from app.modules.iam.models import Language, Tenant, TenantSettings
 from app.modules.storefront.presentation.tg_client.keyboards import (
     LANG_CALLBACK_PREFIX,
@@ -40,9 +47,20 @@ from app.modules.storefront.presentation.tg_client.middlewares import (
     LanguageContext,
     LocaleLoader,
 )
+from app.shared_kernel.infrastructure.generational_cache import (
+    GenerationalCache,
+    RedisCircuitBreaker,
+    as_int,
+)
 from app.shared_kernel.timezones import TIMEZONE_PRESETS, effective_customer_timezone
 
-__all__ = ["LanguageContext", "build_client_router", "load_language_context", "locale_loader"]
+__all__ = [
+    "LanguageContext",
+    "LanguageContextCache",
+    "build_client_router",
+    "load_language_context",
+    "locale_loader",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -72,10 +90,107 @@ async def load_language_context(session: AsyncSession, tenant_id: UUID) -> Langu
     )
 
 
-def locale_loader(session_factory: SessionFactory) -> LocaleLoader:
+def _encode_context(context: LanguageContext, generation: int) -> bytes:
+    return json.dumps(
+        {
+            "g": generation,
+            "choices": context.choices,
+            "td": context.tenant_default,
+            "gd": context.global_default,
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode()
+
+
+def _decode_context(raw: bytes, generation: int) -> LanguageContext | None:
+    try:
+        data = json.loads(raw)
+        if data["g"] != generation:
+            return None
+        raw_choices = data["choices"]
+        tenant_default, global_default = data["td"], data["gd"]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    # choices must be a list/tuple of (code, name) pairs; a bare JSON string ("ab") or a
+    # list of strings (["ab"]) must not be unpacked into pairs -> fall back to a DB load.
+    if not isinstance(raw_choices, (list, tuple)):
+        return None
+    choices: list[tuple[str, str]] = []
+    for item in raw_choices:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        code, name = item
+        if not isinstance(code, str) or not isinstance(name, str):
+            return None
+        choices.append((code, name))
+    if tenant_default is not None and not isinstance(tenant_default, str):
+        return None
+    if global_default is not None and not isinstance(global_default, str):
+        return None
+    return LanguageContext(
+        choices=tuple(choices), tenant_default=tenant_default, global_default=global_default
+    )
+
+
+class LanguageContextCache:
+    """Per-tenant Redis snapshot of the live languages + defaults (task 13).
+
+    Generation-guarded (``client:langctx:gen``, the IAM/SystemSettings pattern): a
+    committed ``default_language_code`` change bumps the generation
+    (:func:`app.modules.iam.language_cache.invalidate_language_context`); ``Language``
+    rows have no write service in milestone II, the TTL is the safety net for
+    seed/migration changes. The per-user ``customers.language_code`` is NOT cached - it
+    stays fresh for ``/start``. Any Redis failure falls back to a direct read-only DB
+    load: the update never breaks.
+    """
+
+    def __init__(
+        self,
+        redis: Redis,
+        session_factory: SessionFactory,
+        *,
+        ttl_seconds: int = LANGUAGE_CONTEXT_TTL_SECONDS,
+    ) -> None:
+        self._cache = GenerationalCache(redis, breaker=RedisCircuitBreaker("client_langctx"))
+        self._sessions = session_factory
+        self._ttl = ttl_seconds
+
+    async def get(self, tenant_id: UUID) -> LanguageContext:
+        key = f"{LANGUAGE_CONTEXT_KEY_PREFIX}{tenant_id}"
+        values = await self._cache.mget(key, LANGUAGE_CONTEXT_GEN_KEY, event="get_failed")
+        generation: int | None = None
+        if values is not None:
+            raw, raw_generation = values
+            try:
+                generation = as_int(raw_generation)
+            except ValueError:
+                generation = None  # corrupted generation: a miss without a write
+            if raw is not None and generation is not None:
+                cached = _decode_context(raw, generation)
+                if cached is not None:
+                    return cached
+        async with self._sessions() as session:
+            context = await load_language_context(session, tenant_id)
+        if generation is not None:
+            await self._cache.set_if_unchanged(
+                key,
+                _encode_context(context, generation),
+                self._ttl,
+                {LANGUAGE_CONTEXT_GEN_KEY: generation},
+                event="set_failed",
+            )
+        return context
+
+
+def locale_loader(
+    session_factory: SessionFactory, cache: LanguageContextCache | None = None
+) -> LocaleLoader:
     """Locale of an update: stored customer language, else the Telegram ``language_code``.
 
-    Read-only: a plain session without a write transaction (``begin()``).
+    Read-only: a plain session without a write transaction (``begin()``). The language
+    list / defaults come from ``cache`` when given (task 13); the customer language is
+    always read fresh.
     """
 
     async def load(
@@ -90,7 +205,11 @@ def locale_loader(session_factory: SessionFactory) -> LocaleLoader:
                     )
                 )
             ).scalar_one_or_none()
-            context = await load_language_context(session, tenant_id)
+            context = (
+                await cache.get(tenant_id)
+                if cache is not None
+                else await load_language_context(session, tenant_id)
+            )
         return context.resolve(stored or user_code), context
 
     return load

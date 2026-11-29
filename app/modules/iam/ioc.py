@@ -17,6 +17,7 @@ from app.modules.iam.admin_service import (
     UserAdminService,
 )
 from app.modules.iam.cache import PermissionCache
+from app.modules.iam.language_cache import invalidate_language_context
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.service import PermissionService
 from app.modules.system.cache import SystemSettingsCache
@@ -41,9 +42,14 @@ class IamProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def provide_tenant_admin_service(
-        self, session: AsyncSession, permissions: PermissionService
+        self, session: AsyncSession, permissions: PermissionService, redis: Redis
     ) -> TenantAdminService:
-        return TenantAdminService(session, permissions)
+        async def on_language_change() -> None:
+            # Bump the client LanguageContext generation after a committed
+            # default_language_code change (task 13, best effort).
+            await invalidate_language_context(redis)
+
+        return TenantAdminService(session, permissions, on_language_change=on_language_change)
 
     @provide(scope=Scope.REQUEST)
     def provide_user_admin_service(

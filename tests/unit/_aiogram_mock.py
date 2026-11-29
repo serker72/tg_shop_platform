@@ -17,6 +17,7 @@ class MockedSession(BaseSession):
     def __init__(self, *responses: list[Update] | Exception) -> None:
         super().__init__()
         self.responses = deque(responses)
+        self.requests: list[TelegramMethod[Any]] = []
         self.closed = False
         self.polling = asyncio.Event()
         self._closed = asyncio.Event()
@@ -27,6 +28,7 @@ class MockedSession(BaseSession):
         method: TelegramMethod[T],
         timeout: int | None = None,  # noqa: ASYNC109 - aiogram override
     ) -> T:
+        self.requests.append(method)
         if not isinstance(method, GetUpdates):
             raise AssertionError(f"Unexpected method: {type(method).__name__}")
         if not self.responses:

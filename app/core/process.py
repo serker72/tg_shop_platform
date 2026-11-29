@@ -182,10 +182,16 @@ async def run_service(
     import sentry_sdk
     from dishka import make_async_container
     from redis.asyncio import Redis
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from app.core.config import Settings, get_settings
     from app.core.logging import configure_logging
-    from app.core.observability.health import HealthChecker, HeartbeatRegistry
+    from app.core.observability.health import (
+        HEARTBEAT_POLL_INTERVAL_SECONDS,
+        HealthChecker,
+        HeartbeatMonitor,
+        HeartbeatRegistry,
+    )
     from app.core.observability.http_server import create_app, serve_observability
     from app.core.observability.metrics import (
         AppMetrics,
@@ -194,11 +200,14 @@ async def run_service(
     )
     from app.core.observability.providers import ObservabilityProvider
     from app.core.observability.sentry import init_sentry
+    from app.core.scheduler import SCHEDULER_HEARTBEAT
     from app.core.telemetry import init_telemetry, shutdown_telemetry
     from app.entrypoints.master_bot.logs import MasterBotLogsProvider
     from app.modules.bot_manager.ioc import BotManagerProvider
-    from app.modules.bot_manager.metrics import OutageState
+    from app.modules.bot_manager.metrics import OutageState, ProxyPoolState
+    from app.modules.bot_manager.pool_metrics import POOL_POLL_INTERVAL_SECONDS, ProxyPoolMonitor
     from app.modules.bot_manager.proxy_health import OutageMonitor
+    from app.modules.bot_manager.worker import WORKER_HEARTBEAT
     from app.modules.iam.ioc import IamProvider
     from app.modules.logging.ioc import LoggingProvider
     from app.modules.system.ioc import SystemProvider
@@ -242,6 +251,8 @@ async def run_service(
             readiness_registry=registry,
         )
         outage_state: OutageState | None = None
+        heartbeat_states: dict[str, OutageState] | None = None
+        pool_state: ProxyPoolState | None = None
         obs = settings.observability
         async with AsyncExitStack() as stack:
             if name == "master_bot":
@@ -249,7 +260,32 @@ async def run_service(
                 outage_state = OutageState()
                 monitor = OutageMonitor(await container.get(Redis), outage_state)
                 context.supervisor.watch(await stack.enter_async_context(monitor.running()))
-            register_component_metrics(metrics, component=name, outage_state=outage_state)
+                # ``worker_heartbeat_live{component}``: background ZCOUNT per component.
+                heartbeat_states = {
+                    component: OutageState(max_age_seconds=2 * HEARTBEAT_POLL_INTERVAL_SECONDS)
+                    for component in (WORKER_HEARTBEAT, SCHEDULER_HEARTBEAT)
+                }
+                heartbeats_monitor = HeartbeatMonitor(
+                    await container.get(Redis), heartbeat_states, ttl=obs.heartbeat_ttl_seconds
+                )
+                context.supervisor.watch(
+                    await stack.enter_async_context(heartbeats_monitor.running())
+                )
+                # ``proxies{status}`` / ``proxy_free_capacity`` / ``bots{status}``: PG poll.
+                pool_state = ProxyPoolState(max_age_seconds=2 * POOL_POLL_INTERVAL_SECONDS)
+                pool_monitor = ProxyPoolMonitor(
+                    await container.get(async_sessionmaker[AsyncSession]),
+                    pool_state,
+                    max_bots_per_ip=settings.proxy.proxy_max_bots_per_ip,
+                )
+                context.supervisor.watch(await stack.enter_async_context(pool_monitor.running()))
+            register_component_metrics(
+                metrics,
+                component=name,
+                outage_state=outage_state,
+                heartbeat_states=heartbeat_states,
+                pool_state=pool_state,
+            )
             await stack.enter_async_context(
                 serve_observability(
                     create_app(

@@ -56,6 +56,10 @@
 | `proxy_failure_verdicts_total{verdict}` (`strike`, `outage`, `single_proxy`, `deduplicated`, `error`) | `bot_worker` (каждая реплика) | счётчик в процессе | `sum by (verdict) (rate(...))` |
 | `proxy_probe_total{result}` (`ok`, `proxy_dead`, `telegram_blocked`) | `bot_worker` | счётчик в процессе | `sum by (result) (rate(...))` |
 | `telegram_outage` (0/1) | только `master_bot` | кеш в памяти результата `EXISTS proxy:outage`, опрос каждые 15 с | `max(telegram_outage)` |
+| `worker_heartbeat_live{component}` (`bot_worker`, `scheduler`; 0/1) | только `master_bot` | кеш `has_live_heartbeat` (ZCOUNT), опрос каждые 15 с | `max by (component)` |
+| `proxies{status}` (`active`, `quarantine`, `banned`) | только `master_bot` | read-only SELECT пула (`ProxyRepository.list_with_load`), опрос каждые 15 с | `max by (status)` |
+| `proxy_free_capacity` | только `master_bot` | сумма свободных слотов active-прокси (`PROXY_MAX_BOTS_PER_IP − load`, clamp ≥ 0 на прокси) | `max` |
+| `bots{status}` (`stopped`, `starting`, `running`, `invalid_token`, `error`) | только `master_bot` | read-only `COUNT` bots по статусам (not deleted), тот же цикл 15 с | `max by (status)` |
 
 Все значения меток экспортируются с `0`. Состояние outage общее: любой воркер устанавливает
 `proxy:outage` (TTL `PROXY_STRIKE_WINDOW_SECONDS`) при вердикте `outage`, первый
@@ -67,7 +71,51 @@ Redis. Успешной проверки ещё не было или кеш ст
 Задача отменяется при остановке. Gauge может «мигать» (ключ outage установлен и снят
 в пределах периода опроса или переустановлен следующим сбоем): `for:` правила
 `TelegramUnreachable` (task 13) должен покрывать несколько периодов опроса.
-Gauge пула из PostgreSQL (прокси по статусам, ёмкость) — `master_bot`, task 13.
+Gauge пула из PostgreSQL (`proxies{status}`, `proxy_free_capacity`) и `worker_heartbeat_live`
+экспортирует `master_bot` (task 13): фоновые мониторы опрашивают PG/Redis каждые 15 с и
+кешируют снапшот; `/metrics` только читает кеш. Успешного опроса ещё не было или кеш старше
+30 с -> серия не выводится (`absent(...)`), остальной `/metrics` работает. Свежий опрос без
+живого heartbeat даёт `worker_heartbeat_live = 0` (например, `scheduler` при выключенном
+планировщике). Алерты не фильтруют по `instance`: старые статические значения
+(`master_bot:8080`) остаются в retention, новые — имена compose-контейнеров.
+
+## Масштабирование (task 13)
+
+```bash
+docker compose up -d --scale bot_worker=N   # container_name у bot_worker нет
+```
+
+- Alloy scrape'ит реплики через `discovery.docker` (docker-socket-proxy): keep по
+  compose-сервисам `master_bot|bot_worker` и сети `${PROJECT_NAME}_default`; лейбл
+  `service` = имя compose-сервиса (совместимость дашбордов/правил), `instance` = имя
+  контейнера (`tg_shop_platform-bot_worker-2`), `__address__` = IP контейнера:8080.
+  Каждый таргет виден в `up{job="app"}`; статический fallback не нужен.
+- Heartbeat: каждая реплика пишет `heartbeat:bot_worker` (ZSET, member `hostname:pid`,
+  score — unix ts) каждые `OBSERVABILITY_HEARTBEAT_TTL_SECONDS / 3`; при двух репликах в
+  ZSET два instance. `master_bot` регистрирует heartbeat как некритичный (Q20): нет живого
+  бита -> `/health/ready` = `degraded`, HTTP 200 (не fail); `worker_heartbeat_live{component="bot_worker"}`
+  = 0 и алерт `WorkerHeartbeatMissing` (for 1m = 2 × TTL).
+- Lease/reconcile: захват `bot:lease:<uuid>` живёт `BOT_LEASE_TTL_SECONDS` (30 с); после
+  остановки реплики её lease истекает, и другая реплика перехватывает бота на ближайшей
+  сверке (`BOT_RECONCILE_INTERVAL_SECONDS`, 10 с). Штатная остановка освобождает lease
+  сразу после завершения runner.
+- Проверка: `sum(active_bots{service="bot_worker"})` = числу running-ботов в БД;
+  `docker compose ps bot_worker` — все реплики healthy.
+
+## Алерты bot runtime (task 13, `platform.yml`, группа `bot_runtime`)
+
+| Алерт | expr | severity | for |
+|---|---|---|---|
+| `AppMetricsAbsent` | `absent(up{job="app", service="master_bot"})` | critical | 5m |
+| `WorkerHeartbeatMissing` | `max by (env, host) (worker_heartbeat_live{component="bot_worker"}) == 0` или `count by (env, host) (up{service="master_bot"} == 1) unless on (env, host) count by (env, host) (worker_heartbeat_live{component="bot_worker"})` | critical | 1m |
+| `ProxyPoolExhausted` | `proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active"} > 0)` или `sum by (env, host, service) (increase(bots_no_proxy_total[5m])) > 0` | critical | 2m |
+| `ProxyQuarantined` | `proxies{status="quarantine"} > 0` | warning | 5m |
+| `SchedulerTaskFailing` | `sum by (env, host, task) (increase(scheduler_runs_total{result="error"}[5m])) > 0` | warning | — |
+| `TelegramUnreachable` | `max by (env, host) (telegram_outage) == 1` | critical | 5m |
+
+Пустой пул при `TENANTS_USE_PROXY=false` не алертит: ветка ёмкости требует `active > 0`,
+ветка блокировок растёт только при реальных отказах запуска (`bots_no_proxy_total`).
+promtool-тесты: `ops/observability/prometheus/tests/rules_test.yml` (`make test-alerts`).
 
 ## Порядок блокировок
 Сначала строка прокси, затем строка бота (`assign_proxy`, `register_strike`, `ban`): нет взаимоблокировки (deadlock)

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import socket
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.observability.health import publish_heartbeat
 from app.modules.bot_manager.lease import BotLease, worker_identity
 from app.modules.bot_manager.models import (
     BOT_STATUS_ERROR,
@@ -44,6 +47,27 @@ _log = structlog.get_logger(__name__)
 # Lease loss is handled separately from database reconciliation so a blocked
 # transaction cannot keep an expired runner polling.
 _RETRYABLE = (*REDIS_ERRORS, SQLAlchemyError, TimeoutError, FinalStatusWriteError)
+
+#: Heartbeat component name of the polling worker (Redis ZSET ``heartbeat:bot_worker``).
+WORKER_HEARTBEAT: Final = "bot_worker"
+
+
+async def worker_heartbeat_forever(redis: Redis, *, ttl: int, instance: str | None = None) -> None:
+    """``heartbeat:bot_worker`` every ``ttl / 3`` (>= 1 s), independent of the lease loops.
+
+    Same pattern as ``SchedulerRunner.heartbeat_forever``: ``instance`` defaults to
+    ``hostname:pid``; a failed beat (Redis down / OOM) is logged by ``publish_heartbeat``
+    and never stops the loop or the process - the missing beat only degrades ``master_bot``
+    readiness (Q20) and drops ``worker_heartbeat_live{component="bot_worker"}`` to 0.
+    """
+    beat_instance = instance or f"{socket.gethostname()}:{os.getpid()}"
+    interval = max(1.0, ttl / 3)
+    while True:
+        try:
+            await publish_heartbeat(redis, WORKER_HEARTBEAT, beat_instance, ttl=ttl)
+        except Exception:
+            _log.exception("worker_heartbeat_failed")
+        await asyncio.sleep(interval)
 
 
 class WorkerUnavailableError(RuntimeError):

@@ -49,8 +49,27 @@ async def test_runner_uses_injected_mocked_session_and_closes() -> None:
     assert statuses == ["starting", "running", "stopped"]
 
 
+async def test_polling_requests_only_handled_update_types() -> None:
+    """allowed_updates is restricted to what the client bot handles (task 13)."""
+    session = MockedSession([])
+    runner = BotRunner(
+        uuid4(), 42, uuid4(), TEST_TOKEN, None, None, Dispatcher(), _ignore_status, session=session
+    )
+    task = runner.start()
+    try:
+        await asyncio.wait_for(session.polling.wait(), timeout=2)
+        assert session.requests
+        first = session.requests[0]
+        assert isinstance(first, GetUpdates)
+        assert first.allowed_updates == ["message", "callback_query"]
+        await runner.close()
+        await task
+    finally:
+        await runner.stop()
+
+
 async def test_unauthorized_does_not_report_proxy_failure() -> None:
-    method = GetUpdates(offset=None, timeout=30, allowed_updates=[])
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
     session = MockedSession(TelegramUnauthorizedError(method, "invalid token"))
     statuses: list[tuple[str, str | None]] = []
     failures: list[Exception] = []
@@ -143,7 +162,7 @@ async def test_supervisor_isolates_unauthorized_runner() -> None:
 async def test_retry_after_is_respected_and_handler_error_does_not_stop_polling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    method = GetUpdates(offset=None, timeout=30, allowed_updates=[])
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
     update = Update(update_id=7)
     session = MockedSession(TelegramRetryAfter(method, "slow down", 3), [update], [])
     delays: list[float] = []
@@ -261,7 +280,7 @@ async def test_real_local_socks5_is_classified_by_aiogram(
 async def test_proxy_failure_callback_repeats_after_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    method = GetUpdates(offset=None, timeout=30, allowed_updates=[])
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
     session = MockedSession(
         TelegramNetworkError(method, "first"), [], TelegramNetworkError(method, "second")
     )
@@ -330,7 +349,7 @@ async def _noop() -> None:
 async def test_proxy_failure_threshold_is_reported_once_and_counter_resets(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, raw_auth_failure: bool
 ) -> None:
-    method = GetUpdates(offset=None, timeout=30, allowed_updates=[])
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
     failure = (
         ProxyError("Username and password authentication failure: example-secret")
         if raw_auth_failure
