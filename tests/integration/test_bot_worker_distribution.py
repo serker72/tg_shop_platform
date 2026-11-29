@@ -14,10 +14,11 @@ from uuid import UUID, uuid4
 
 import aio_pika
 import pytest
-from aio_pika.exceptions import DeliveryError
+from aio_pika.exceptions import ChannelNotFoundEntity, DeliveryError
 from aiogram import Bot as TelegramBot
 from aiogram import Dispatcher
 from aiohttp.test_utils import TestClient, TestServer
+from aiormq.exceptions import ChannelLockedResource
 from alembic import command as alembic
 from dishka import AsyncContainer, Provider, Scope, make_async_container
 from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange
@@ -914,3 +915,206 @@ def test_restart_revision_migration_backfills_existing_bots(scratch_db: tuple[st
     assert query("SELECT telegram_bot_id FROM bots") == [(123456,)]
     run_alembic(url, alembic.upgrade, revision)
     assert query("SELECT restart_revision FROM bots") == [(0,)]
+
+
+@pytest.mark.req("R-II.8")
+async def test_fanout_redelivery_is_deduped_locally_on_each_replica(
+    fleet: Fleet, telegram: Telegram, rabbit: RabbitExchange, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At-least-once redelivery through real RabbitMQ: every replica gets both copies
+    of the envelope, but the local InMemory deduplicator executes the adapter once;
+    the non-owner still only no-ops and the owner keeps the lease."""
+    owner, standby = fleet.worker(), fleet.worker()
+    await owner.reconcile(strict=True)
+    await telegram.next()
+    await eventually(fleet.running)
+    executed: dict[str, list[UUID]] = {"owner": [], "standby": []}
+    for label, worker in (("owner", owner), ("standby", standby)):
+        original = worker.restart
+
+        async def tracked(
+            command: BotCommand, _label: str = label, _original: Any = original
+        ) -> None:
+            executed[_label].append(command.command_id)
+            await _original(command)
+
+        monkeypatch.setattr(worker, "restart", tracked)
+
+    class TrackingDedupe(commands.InMemoryCommandDeduplicator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.completed: set[str] = set()
+            self.duplicate_acked: set[str] = set()
+
+        async def claim(self, key: str) -> str | commands.ClaimState:
+            state = await super().claim(key)
+            if state is commands.ClaimState.COMPLETED:
+                self.duplicate_acked.add(key)
+            return state
+
+        async def complete(self, key: str, owner: str) -> bool:
+            done = await super().complete(key, owner)
+            if done:
+                self.completed.add(key)
+            return done
+
+    dedupes = {label: TrackingDedupe() for label in ("owner", "standby")}
+    async with AsyncExitStack() as stack:
+        for label, worker in (("owner", owner), ("standby", standby)):
+            broker = await stack.enter_async_context(build_guarded_broker(fleet.settings))
+            await commands.declare_bot_command_topology(broker)
+            commands.register_bot_command_consumer(broker, worker, dedupes[label])
+            await broker.start()
+        restart = fleet.command("RESTART_BOT")
+        payload = restart.model_dump(mode="json")
+        async with build_guarded_broker(fleet.settings) as publisher:
+            # The same envelope is delivered twice to every replica (relay redelivery).
+            await publisher.publish(payload, exchange=rabbit, mandatory=True)
+            await publisher.publish(payload, exchange=rabbit, mandatory=True)
+        key = str(restart.idempotency_key)
+
+        async def settled() -> bool:
+            # Every replica must have processed BOTH copies: the first one completed
+            # and the redelivery hit the COMPLETED branch of claim (the ack-without-
+            # execution path), not merely an IN_FLIGHT nack that could retry later.
+            return all(
+                key in dedupe.completed and key in dedupe.duplicate_acked
+                for dedupe in dedupes.values()
+            )
+
+        await eventually(settled)
+    # The redelivery was already acked via the completed marker on each replica.
+    assert executed == {"owner": [restart.command_id], "standby": [restart.command_id]}
+    assert await fleet.redis.get(fleet.lease_key) == owner.owner.encode()
+    assert not fleet.supervisors[1].running_ids()
+    assert telegram.max_open == 1
+
+
+@pytest.mark.req("R-II.8")
+async def test_replica_queues_are_exclusive_autodelete_and_get_fanout_copies(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each replica owns a distinct exclusive auto-delete queue bound to the fanout:
+    one command reaches both copies; a closed replica's queue disappears server-side
+    and the survivor keeps receiving; with no replicas a mandatory publish returns."""
+    url = guarded_rabbit_url(settings)
+    name = f"test.replicas.{uuid4().hex}"
+    dlq = f"{name}.dlq"
+    exchange = RabbitExchange(name, type=ExchangeType.FANOUT, durable=True)
+    monkeypatch.setattr(commands, "COMMAND_QUEUE", name)
+    monkeypatch.setattr(commands, "COMMAND_DLQ", dlq)
+    monkeypatch.setattr(
+        commands,
+        "COMMAND_QUEUE_ARGUMENTS",
+        {"x-dead-letter-exchange": "", "x-dead-letter-routing-key": dlq},
+    )
+    monkeypatch.setattr(commands, "BOT_COMMAND_FANOUT", exchange)
+    declared: list[Any] = []
+    original_queue = commands._command_queue
+
+    def record_queue() -> Any:
+        queue = original_queue()
+        declared.append(queue)
+        return queue
+
+    monkeypatch.setattr(commands, "_command_queue", record_queue)
+    received: dict[str, asyncio.Queue[str]] = {"a": asyncio.Queue(), "b": asyncio.Queue()}
+
+    class Adapter:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        async def start(self, command: BotCommand) -> None:
+            received[self.label].put_nowait(str(command.command_id))
+
+        async def stop(self, command: BotCommand) -> None: ...
+        async def restart(self, command: BotCommand) -> None: ...
+
+    def envelope() -> BotCommand:
+        return BotCommand(
+            kind="START_BOT",
+            bot_id=uuid4(),
+            command_id=uuid4(),
+            idempotency_key=uuid4(),
+            issued_at=datetime.now(UTC),
+            issued_by=ACTOR,
+        )
+
+    try:
+        broker_a = build_guarded_broker(settings)
+        async with broker_a:
+            await commands.declare_bot_command_topology(broker_a)
+            commands.register_bot_command_consumer(
+                broker_a, Adapter("a"), commands.InMemoryCommandDeduplicator()
+            )
+            await broker_a.start()
+            broker_b = build_guarded_broker(settings)
+            async with broker_b:
+                await commands.declare_bot_command_topology(broker_b)
+                commands.register_bot_command_consumer(
+                    broker_b, Adapter("b"), commands.InMemoryCommandDeduplicator()
+                )
+                await broker_b.start()
+                assert len(declared) == 2
+                assert len({queue.name for queue in declared}) == 2
+                for queue in declared:
+                    assert queue.exclusive and queue.auto_delete and not queue.durable
+                first = envelope()
+                async with build_guarded_broker(settings) as publisher:
+                    await publisher.publish(
+                        first.model_dump(mode="json"), exchange=exchange, mandatory=True
+                    )
+                assert await asyncio.wait_for(received["a"].get(), 5) == str(first.command_id)
+                assert await asyncio.wait_for(received["b"].get(), 5) == str(first.command_id)
+                # Exclusive server-side: a foreign connection cannot even passively
+                # declare another replica's queue (AMQP 405 RESOURCE_LOCKED).
+                async with await aio_pika.connect(url) as connection:
+                    for queue in declared:
+                        channel = await connection.channel()
+                        with pytest.raises(ChannelLockedResource):
+                            await channel.declare_queue(queue.name, passive=True)
+            # Replica b disconnected: its exclusive queue is gone server-side.
+            # Poll instead of a one-shot declare: RabbitMQ drops exclusive queues
+            # asynchronously after the owning connection closes.
+            async with await aio_pika.connect(url) as connection:
+
+                async def replica_queue_gone() -> bool:
+                    async with connection.channel() as channel:
+                        try:
+                            await channel.declare_queue(declared[1].name, passive=True)
+                        except ChannelNotFoundEntity:
+                            return True
+                    return False
+
+                await eventually(replica_queue_gone)
+            second = envelope()
+            async with build_guarded_broker(settings) as publisher:
+                await publisher.publish(
+                    second.model_dump(mode="json"), exchange=exchange, mandatory=True
+                )
+            assert await asyncio.wait_for(received["a"].get(), 5) == str(second.command_id)
+            assert received["b"].empty()
+        # No replicas left: auto-delete removed every binding, mandatory publish
+        # returns. Poll: the last queue's cleanup is asynchronous too, so an early
+        # publish may still be routed while the dying binding exists.
+        async with build_guarded_broker(settings) as publisher:
+
+            async def unroutable() -> bool:
+                try:
+                    await publisher.publish(
+                        envelope().model_dump(mode="json"), exchange=exchange, mandatory=True
+                    )
+                except DeliveryError:
+                    return True
+                return False
+
+            await eventually(unroutable)
+    finally:
+        async with await aio_pika.connect(url) as connection:
+            for target in (dlq,):
+                with suppress(ChannelNotFoundEntity):
+                    async with connection.channel() as cleanup:
+                        await cleanup.queue_delete(target)
+            with suppress(ChannelNotFoundEntity):
+                async with connection.channel() as cleanup:
+                    await cleanup.exchange_delete(name)

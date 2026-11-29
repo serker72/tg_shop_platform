@@ -8,20 +8,23 @@ from contextlib import suppress
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import aio_pika
 import pytest
 from aio_pika.exceptions import ChannelNotFoundEntity
 from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange, RabbitMessage, RabbitQueue
+from faststream_outbox import make_dlq_table, make_outbox_table
 from faststream_outbox.client import OutboxClient
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from redis.asyncio import Redis
-from sqlalchemy import select, text
+from sqlalchemy import CheckConstraint, MetaData, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.core.config import Settings
 from app.core.observability.broker import build_rabbit_broker
 from app.shared_kernel.infrastructure.outbox import (
+    RelayConfig,
     SharedOutboxRelay,
     append_outbox,
     build_outbox_broker,
@@ -414,3 +417,273 @@ async def test_stale_lease_token_does_not_create_dlq(engine: AsyncEngine) -> Non
                 text("SELECT count(*) FROM outbox_dlq WHERE original_id=:id"), {"id": row_id}
             )
         ).scalar_one() == 0
+
+
+@pytest.mark.req("R-II.8")
+async def test_concurrent_relays_publish_each_row_exactly_once(
+    engine: AsyncEngine, settings: Settings
+) -> None:
+    """Two relays claim the same queue concurrently: FOR UPDATE SKIP LOCKED splits
+    the rows between them and every row is published exactly once."""
+    url = guarded_rabbit_url(settings)
+    name = f"test.claim.{uuid4().hex}"
+    broker = guarded_rabbit_broker(build_rabbit_broker(settings), settings)
+    received: list[int] = []
+
+    @broker.subscriber(RabbitQueue(name, durable=True))
+    async def consume(body: dict[str, int], _message: RabbitMessage) -> None:
+        received.append(body["n"])
+
+    outbox = build_outbox_broker(engine)
+    # batch_size=3 caps one claim at 3 of 6 rows: both relays must participate.
+    config = RelayConfig(
+        lease_ttl_seconds=30.0,
+        batch_size=3,
+        publish_timeout_seconds=5.0,
+        lease_margin_seconds=1.0,
+    )
+    relays = [
+        SharedOutboxRelay(
+            outbox_broker=outbox,
+            rabbit_broker=broker,
+            engine=engine,
+            queues=(name,),
+            config=config,
+        )
+        for _ in range(2)
+    ]
+    async with broker:
+        await broker.start()
+        try:
+            async with AsyncSession(engine) as session:
+                for n in range(6):
+                    await append_outbox(
+                        outbox,
+                        session,
+                        payload={"n": n},
+                        headers={},
+                        idempotency_key=uuid4().hex,
+                        queue=name,
+                    )
+                await session.commit()
+            processed = await asyncio.gather(*(relay.run_once() for relay in relays))
+            assert sorted(processed) == [3, 3]
+            async with asyncio.timeout(10):
+                while len(received) < 6:  # noqa: ASYNC110 - observes external Rabbit state
+                    await asyncio.sleep(0.025)
+            # Exactly once: no duplicate and no lost row after concurrent claims.
+            assert sorted(received) == list(range(6))
+            async with engine.connect() as connection:
+                assert (
+                    await connection.execute(
+                        text("SELECT count(*) FROM outbox_messages WHERE queue=:q"), {"q": name}
+                    )
+                ).scalar_one() == 0
+        finally:
+            async with engine.begin() as connection:
+                await connection.execute(
+                    outbox_messages.delete().where(outbox_messages.c.queue == name)
+                )
+                await connection.execute(outbox_dlq.delete().where(outbox_dlq.c.queue == name))
+            async with await aio_pika.connect(url) as amqp:
+                async with amqp.channel() as channel:
+                    with suppress(ChannelNotFoundEntity):
+                        await channel.queue_delete(name)
+
+
+async def test_fetch_skips_locked_rows_and_live_lease_is_not_stolen(engine: AsyncEngine) -> None:
+    """A row locked by another transaction is skipped (SKIP LOCKED), a live lease is
+    never reclaimed, and the locked row becomes claimable once the lock is gone."""
+    client = OutboxClient(engine, outbox_messages, dlq_table=outbox_dlq)
+    queue = f"integration.lock.{uuid4().hex}"
+    ids: list[int] = []
+    async with engine.begin() as connection:
+        for _ in range(2):
+            result = await connection.execute(
+                outbox_messages.insert()
+                .values(queue=queue, payload=b"{}", headers={}, timer_id=uuid4().hex)
+                .returning(outbox_messages.c.id)
+            )
+            ids.append(int(result.scalar_one()))
+    try:
+        async with engine.begin() as locker:
+            locked_id = int(
+                (
+                    await locker.execute(
+                        text(
+                            "SELECT id FROM outbox_messages WHERE queue=:q "  # noqa: S608
+                            "ORDER BY id LIMIT 1 FOR UPDATE"
+                        ),
+                        {"q": queue},
+                    )
+                ).scalar_one()
+            )
+            async with engine.connect() as claim:
+                rows = await client.fetch(claim, [queue], limit=10, lease_ttl_seconds=120)
+            assert [row.id for row in rows] == [i for i in ids if i != locked_id]
+            # The freshly leased row is alive: a second fetch must not steal it.
+            async with engine.connect() as claim:
+                assert await client.fetch(claim, [queue], limit=10, lease_ttl_seconds=120) == []
+        # The locker transaction ended: the row is unlocked and still unleased.
+        async with engine.connect() as claim:
+            rows = await client.fetch(claim, [queue], limit=10, lease_ttl_seconds=120)
+        assert [row.id for row in rows] == [locked_id]
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                outbox_messages.delete().where(outbox_messages.c.queue == queue)
+            )
+
+
+async def test_expired_lease_is_reclaimed_and_old_token_fenced(engine: AsyncEngine) -> None:
+    """After the lease TTL lapses a second claimant reclaims the row with a new token;
+    the stale token can no longer settle the row."""
+    client = OutboxClient(engine, outbox_messages, dlq_table=outbox_dlq)
+    queue = f"integration.reclaim.{uuid4().hex}"
+    async with engine.begin() as connection:
+        row_id = int(
+            (
+                await connection.execute(
+                    outbox_messages.insert()
+                    .values(queue=queue, payload=b"{}", headers={}, timer_id=uuid4().hex)
+                    .returning(outbox_messages.c.id)
+                )
+            ).scalar_one()
+        )
+    try:
+        async with engine.connect() as claim:
+            first = (await client.fetch(claim, [queue], limit=1, lease_ttl_seconds=120))[0]
+        old_token = first.acquired_token
+        assert old_token is not None
+        # Controlled clock: age the lease past its TTL instead of sleeping.
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE outbox_messages "  # noqa: S608
+                    "SET acquired_at = acquired_at - interval '121 seconds' WHERE id=:id"
+                ),
+                {"id": row_id},
+            )
+        async with engine.connect() as claim:
+            second = (await client.fetch(claim, [queue], limit=1, lease_ttl_seconds=120))[0]
+        assert second.id == row_id
+        new_token = second.acquired_token
+        assert new_token is not None and new_token != old_token
+        async with engine.connect() as writer_base:
+            writer = await writer_base.execution_options(isolation_level="AUTOCOMMIT")
+            assert await client.delete_with_lease(writer, row_id, old_token) is False
+            assert await client.delete_with_lease(writer, row_id, new_token) is True
+        async with engine.connect() as connection:
+            assert (
+                await connection.execute(
+                    text("SELECT count(*) FROM outbox_messages WHERE id=:id"), {"id": row_id}
+                )
+            ).scalar_one() == 0
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                outbox_messages.delete().where(outbox_messages.c.queue == queue)
+            )
+
+
+@pytest.mark.req("R1")
+async def test_outbox_catalog_matches_package_reference(engine: AsyncEngine) -> None:
+    """Catalog-level schema check for outbox_messages/outbox_dlq.
+
+    Autogenerate compares neither CHECK constraints nor partial-index WHERE clauses,
+    so the tables built by the migration in ``public`` are compared against a fresh
+    reference from the installed faststream-outbox ``make_*_table`` in a scratch
+    schema: every CHECK, every index definition (including the partial pending/leased
+    WHERE and the unique (queue, timer_id) index), key constraints and all columns.
+    """
+    schema = "outbox_check"
+    reference = MetaData()
+    tables = (
+        make_outbox_table(reference, table_name="outbox_messages"),
+        make_dlq_table(reference, table_name="outbox_dlq"),
+    )
+    copied = MetaData()
+    for table in tables:
+        table.to_metadata(copied, schema=schema)
+    async with engine.begin() as connection:
+        # A crashed earlier run may have left the scratch schema behind.
+        await connection.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))  # noqa: S608
+        await connection.execute(text(f"CREATE SCHEMA {schema}"))  # noqa: S608
+        await connection.run_sync(copied.create_all)
+
+    async def catalog(
+        target: str,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str], list[tuple[str, ...]]]:
+        refs = ", ".join(f"'{target}.{table.name}'::regclass" for table in tables)
+        async with engine.connect() as connection:
+            checks = (
+                await connection.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "  # noqa: S608
+                        f"WHERE contype = 'c' AND conrelid IN ({refs})"
+                    )
+                )
+            ).all()
+            indexes = (
+                await connection.execute(
+                    text(
+                        "SELECT c.relname, pg_get_indexdef(i.indexrelid) FROM pg_index i "  # noqa: S608
+                        f"JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid IN ({refs})"
+                    )
+                )
+            ).all()
+            keys = (
+                await connection.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "  # noqa: S608
+                        f"WHERE contype IN ('u', 'p') AND conrelid IN ({refs})"
+                    )
+                )
+            ).all()
+            columns = (
+                await connection.execute(
+                    text(
+                        "SELECT table_name, column_name, data_type, is_nullable, column_default "  # noqa: S608
+                        "FROM information_schema.columns WHERE table_schema = :schema "
+                        "AND table_name IN ('outbox_messages', 'outbox_dlq') "
+                        "ORDER BY table_name, ordinal_position"
+                    ),
+                    {"schema": target},
+                )
+            ).all()
+        return (
+            {str(r[0]): str(r[1]) for r in checks},
+            {str(r[0]): str(r[1]).replace(f" ON {target}.", " ON ") for r in indexes},
+            {str(r[0]): str(r[1]).replace(f"{target}.", "") for r in keys},
+            [tuple(str(v).replace(f"{target}.", "") for v in row) for row in columns],
+        )
+
+    try:
+        live = await catalog("public")
+        model = await catalog(schema)
+        live_checks, live_indexes, _, _ = live
+        assert live == model
+        # The lease parity CHECK exists and is part of the compared set.
+        lease_checks = {
+            constraint.name
+            for table in tables
+            for constraint in table.constraints
+            if isinstance(constraint, CheckConstraint)
+        }
+        assert lease_checks and lease_checks <= set(live_checks)
+        by_name = {str(index.name): index for table in tables for index in table.indexes}
+        (timer_unique,) = (name for name, index in by_name.items() if index.unique)
+        timer_def = live_indexes[timer_unique]
+        assert timer_def.startswith("CREATE UNIQUE INDEX")
+        assert "(queue, timer_id)" in timer_def
+        assert timer_def.endswith("WHERE (timer_id IS NOT NULL)")
+        partial_defs = [
+            live_indexes[name]
+            for name, index in by_name.items()
+            if not index.unique and name.startswith("outbox_messages")
+        ]
+        assert any(d.endswith("WHERE (acquired_token IS NULL)") for d in partial_defs)
+        assert any(d.endswith("WHERE (acquired_token IS NOT NULL)") for d in partial_defs)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))  # noqa: S608
