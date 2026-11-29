@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from aiogram.utils.i18n import I18n
 from redis.asyncio import Redis
 
 from app.core.i18n import DEFAULT_LOCALE, build_i18n
+from app.entrypoints.bot_worker import app as worker_app
 from app.entrypoints.bot_worker.app import build_dispatcher
 from app.modules.logging.events import ActivityEvent
 from app.modules.storefront.presentation.tg_client import router as client_router
@@ -363,7 +365,7 @@ def _dispatcher(
         yield session
 
     factory = cast(Any, SimpleNamespace(begin=_begin))
-    dispatcher.include_router(build_client_router(factory, i18n))
+    dispatcher.include_router(build_client_router(factory, i18n, default_timezone="UTC"))
     return dispatcher
 
 
@@ -412,8 +414,8 @@ async def test_start_upserts_customer_answers_and_logs(monkeypatch: pytest.Monke
     markup = sent[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     buttons = markup.inline_keyboard
-    assert [row[0].callback_data for row in buttons] == ["lang:lv", "lang:ru"]
-    assert [row[0].text for row in buttons] == ["Latviešu", "Русский"]
+    assert [row[0].callback_data for row in buttons] == ["lang:lv", "lang:ru", "profile:open"]
+    assert [row[0].text for row in buttons] == ["Latviešu", "Русский", "Профиль"]
     assert locales == ["ru"]  # unknown "en" -> global default, asserted via I18n context
     event = activity.events[0]
     assert event.telegram_bot_id == TELEGRAM_BOT_ID and event.tenant_id == TENANT_ID
@@ -662,11 +664,26 @@ async def test_maintenance_edited_message_and_channel_post_send_no_stub(
 # --- production wiring -----------------------------------------------------------------
 
 
-def test_build_dispatcher_wiring() -> None:
+def test_build_dispatcher_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     """Production order tracing -> i18n -> click-log -> maintenance + FSM key builder."""
+    seen: dict[str, Any] = {}
+    real_builder = client_router.build_client_router
+
+    def spy(session_factory: Any, i18n: Any, *, default_timezone: str) -> Any:
+        seen["default_timezone"] = default_timezone
+        return real_builder(session_factory, i18n, default_timezone=default_timezone)
+
+    monkeypatch.setattr(worker_app, "build_client_router", spy)
     redis = cast(Redis, AsyncMock())
     factory = cast(Any, SimpleNamespace(begin=_session_begin))
-    dispatcher = build_dispatcher(redis=redis, session_factory=factory, activity=_Activity())
+    dispatcher = build_dispatcher(
+        redis=redis, session_factory=factory, activity=_Activity(), default_timezone="Asia/Dubai"
+    )
+    # Settings.default_timezone is passed through; a regression to a hardcoded default fails.
+    assert seen["default_timezone"] == "Asia/Dubai"
+    param = inspect.signature(client_router.build_client_router).parameters["default_timezone"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
     names = [type(middleware).__name__ for middleware in dispatcher.update.outer_middleware]
     expected = [
         "AiogramTracingMiddleware",

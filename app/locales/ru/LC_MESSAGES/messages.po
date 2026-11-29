@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-29 10:14+0300\n"
+"POT-Creation-Date: 2026-11-29 11:11+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -701,6 +701,9 @@ msgstr ""
 msgid "Пропустить"
 msgstr ""
 
+msgid "Профиль"
+msgstr ""
+
 msgid "Пул прокси пуст."
 msgstr ""
 
@@ -973,6 +976,10 @@ msgid "Язык по умолчанию"
 msgstr ""
 
 msgid "Язык сохранён."
+msgstr ""
+
+#, python-brace-format
+msgid "Язык: {language}"
 msgstr ""
 
 msgid "активен"

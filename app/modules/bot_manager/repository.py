@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, false, func, select, true
+from sqlalchemy import Select, false, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -19,6 +19,7 @@ from app.modules.bot_manager.models import (
     Customer,
 )
 from app.modules.iam.models import Language, Tenant
+from app.shared_kernel.timezones import validate_timezone
 
 __all__ = ["BotRepository", "CustomerRepository"]
 
@@ -222,3 +223,25 @@ class CustomerRepository:
             stmt.returning(Customer), execution_options={"populate_existing": True}
         )
         return result.one()
+
+    async def set_timezone(
+        self, tenant_id: UUID, telegram_user_id: int, timezone: str
+    ) -> Customer | None:
+        """Store the customer's IANA timezone (task 12a); ``None`` when there is no row.
+
+        ``timezone`` must be a valid IANA ID (:class:`ValueError` otherwise, nothing is
+        written); the tenant scope comes from the key, never from user input. Kept apart
+        from :meth:`upsert` so a ``/start`` never overwrites an explicit choice.
+        """
+        zone = validate_timezone(timezone)
+        stmt = (
+            update(Customer)
+            .where(
+                Customer.tenant_id == tenant_id,
+                Customer.telegram_user_id == telegram_user_id,
+            )
+            .values(timezone=zone, updated_at=func.now())
+            .returning(Customer)
+        )
+        result = await self._session.scalars(stmt, execution_options={"populate_existing": True})
+        return result.one_or_none()

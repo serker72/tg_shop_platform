@@ -35,11 +35,13 @@ def build_dispatcher(
     redis: Redis,
     session_factory: async_sessionmaker[AsyncSession],
     activity: ActivityLogger,
+    default_timezone: str,
 ) -> Dispatcher:
     """Shared client-bot Dispatcher (task 12).
 
     FSM keys are per bot (``DefaultKeyBuilder(with_bot_id=True)``, Q18); outer middleware
     order: tracing -> i18n -> click-log -> maintenance (click-log wraps maintenance).
+    ``default_timezone`` is ``Settings.default_timezone`` (effective customer timezone).
     """
     storage = RedisStorage(redis, key_builder=DefaultKeyBuilder(prefix="fsm", with_bot_id=True))
     dispatcher = Dispatcher(storage=storage)
@@ -49,7 +51,9 @@ def build_dispatcher(
     dispatcher.update.outer_middleware(ClientClickLogMiddleware(activity))
     gate = MaintenanceGate(SystemSettingsCache(redis, session_factory))
     dispatcher.update.outer_middleware(ClientMaintenanceMiddleware(gate))
-    dispatcher.include_router(build_client_router(session_factory, i18n))
+    dispatcher.include_router(
+        build_client_router(session_factory, i18n, default_timezone=default_timezone)
+    )
     return dispatcher
 
 
@@ -59,7 +63,12 @@ async def bot_worker_component(ctx: ServiceContext) -> AsyncIterator[None]:
     activity = await ctx.container.get(ActivityLogger)
     redis = await ctx.container.get(Redis)
     session_factory = await ctx.container.get(async_sessionmaker[AsyncSession])
-    dispatcher = build_dispatcher(redis=redis, session_factory=session_factory, activity=activity)
+    dispatcher = build_dispatcher(
+        redis=redis,
+        session_factory=session_factory,
+        activity=activity,
+        default_timezone=ctx.settings.default_timezone,
+    )
     counter = Counter(
         "bots_no_proxy_total",
         "Bot starts blocked by an exhausted proxy pool",

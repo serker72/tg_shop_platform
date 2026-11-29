@@ -1,10 +1,12 @@
-"""Client bot stub router: ``/start`` greeting and language choice (task 12, R-II.10).
+"""Client bot router: ``/start``, language choice and the timezone profile (tasks 12/12a).
 
 Private chats only (user decision, review A1): other chats are ignored without an answer
 and without an upsert; the click-log middleware still records the update. Handlers upsert
 the customer through ``CustomerRepository.upsert`` (own short write session); reads reuse
 the ``LanguageContext`` of the i18n middleware (``data["client_language_context"]``) and
-fall back to their own read. ``bot_id``/``tenant_id`` are ``feed_update`` kwargs.
+fall back to their own read. The profile (task 12a) shows the effective timezone
+(customer -> tenant -> ``DEFAULT_TIMEZONE``) and stores only whitelisted IANA presets.
+``bot_id``/``tenant_id`` are ``feed_update`` kwargs.
 """
 
 from __future__ import annotations
@@ -25,15 +27,20 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.repository import CustomerRepository
-from app.modules.iam.models import Language, TenantSettings
+from app.modules.iam.models import Language, Tenant, TenantSettings
 from app.modules.storefront.presentation.tg_client.keyboards import (
     LANG_CALLBACK_PREFIX,
-    language_keyboard,
+    PROFILE_BACK_CALLBACK,
+    PROFILE_CALLBACK,
+    TZ_CALLBACK_PREFIX,
+    greeting_keyboard,
+    timezone_keyboard,
 )
 from app.modules.storefront.presentation.tg_client.middlewares import (
     LanguageContext,
     LocaleLoader,
 )
+from app.shared_kernel.timezones import TIMEZONE_PRESETS, effective_customer_timezone
 
 __all__ = ["LanguageContext", "build_client_router", "load_language_context", "locale_loader"]
 
@@ -93,6 +100,17 @@ def _greeting() -> str:
     return _("Добро пожаловать! Выберите язык:")
 
 
+def _profile_text(effective: str, language_name: str) -> str:
+    return "\n".join(
+        (
+            _("Профиль"),
+            _("Часовой пояс: {timezone}").format(timezone=effective),
+            _("Язык: {language}").format(language=language_name),
+            _("Выберите часовой пояс"),
+        )
+    )
+
+
 @contextmanager
 def _locale_ctx(i18n: I18n | None, locale: str) -> Iterator[None]:
     if i18n is None:
@@ -102,7 +120,7 @@ def _locale_ctx(i18n: I18n | None, locale: str) -> Iterator[None]:
             yield
 
 
-async def _answer(callback: CallbackQuery, text: str) -> None:
+async def _answer(callback: CallbackQuery, text: str | None = None) -> None:
     """Best effort: «query is too old», a blocked bot etc. never break the update."""
     try:
         await callback.answer(text)
@@ -110,8 +128,8 @@ async def _answer(callback: CallbackQuery, text: str) -> None:
         _log.warning("client_bot_callback_answer_failed", error=type(error).__name__)
 
 
-async def _edit_greeting(message: Message, text: str, markup: InlineKeyboardMarkup) -> None:
-    """Repeated language click: Telegram rejects an identical edit - not an error (B1)."""
+async def _edit_screen(message: Message, text: str, markup: InlineKeyboardMarkup) -> None:
+    """Repeated click: Telegram rejects an identical edit - not an error (B1)."""
     try:
         await message.edit_text(text, reply_markup=markup)
     except TelegramBadRequest as error:
@@ -119,8 +137,10 @@ async def _edit_greeting(message: Message, text: str, markup: InlineKeyboardMark
             raise
 
 
-def build_client_router(session_factory: SessionFactory, i18n: I18n | None) -> Router:
-    """``/start`` + language-choice callbacks; texts through gettext on the resolved locale."""
+def build_client_router(
+    session_factory: SessionFactory, i18n: I18n | None, *, default_timezone: str
+) -> Router:
+    """``/start``, language choice and the timezone profile; gettext on the resolved locale."""
     router = Router(name="tg_client")
 
     async def start(
@@ -155,7 +175,7 @@ def build_client_router(session_factory: SessionFactory, i18n: I18n | None) -> R
                 context = await load_language_context(session, tenant_id)
         locale = context.resolve(customer.language_code or user.language_code)
         with _locale_ctx(i18n, locale):
-            await message.answer(_greeting(), reply_markup=language_keyboard(context.choices))
+            await message.answer(_greeting(), reply_markup=greeting_keyboard(context.choices))
 
     async def choose_language(
         callback: CallbackQuery,
@@ -182,10 +202,140 @@ def build_client_router(session_factory: SessionFactory, i18n: I18n | None) -> R
         with _locale_ctx(i18n, locale):
             await _answer(callback, _("Язык сохранён.") if saved else _greeting())
             if isinstance(callback.message, Message):
-                await _edit_greeting(
-                    callback.message, _greeting(), language_keyboard(context.choices)
+                await _edit_screen(
+                    callback.message, _greeting(), greeting_keyboard(context.choices)
+                )
+
+    async def _profile_view(
+        session: AsyncSession,
+        tenant_id: UUID,
+        customer: tuple[str | None, str | None] | None,
+        user_code: str | None,
+        context: LanguageContext,
+    ) -> tuple[str, str, str]:
+        """``(locale, effective timezone, language name)`` of the profile screen."""
+        tenant_timezone = (
+            await session.execute(select(Tenant.timezone).where(Tenant.id == tenant_id))
+        ).scalar_one_or_none()
+        customer_tz, customer_lang = customer if customer is not None else (None, None)
+        effective = effective_customer_timezone(customer_tz, tenant_timezone, default_timezone)
+        locale = context.resolve(customer_lang or user_code)
+        language_name = next((name for code, name in context.choices if code == locale), locale)
+        return locale, effective, language_name
+
+    async def open_profile(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        if event_chat is None or event_chat.type != "private":
+            return
+        user = callback.from_user
+        async with session_factory() as session:  # read-only profile screen
+            row = (
+                await session.execute(
+                    select(Customer.timezone, Customer.language_code).where(
+                        Customer.tenant_id == tenant_id,
+                        Customer.telegram_user_id == user.id,
+                    )
+                )
+            ).one_or_none()
+            customer = (row[0], row[1]) if row is not None else None
+            context = client_language_context
+            if context is None:
+                context = await load_language_context(session, tenant_id)
+            locale, effective, language_name = await _profile_view(
+                session, tenant_id, customer, user.language_code, context
+            )
+        with _locale_ctx(i18n, locale):
+            await _answer(callback)
+            if isinstance(callback.message, Message):
+                await _edit_screen(
+                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                )
+
+    async def choose_timezone(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        if event_chat is None or event_chat.type != "private":
+            return
+        zone = (callback.data or "").removeprefix(TZ_CALLBACK_PREFIX)
+        if zone not in TIMEZONE_PRESETS:
+            return  # anti-forged whitelist: an unknown zone is never stored
+        user = callback.from_user
+        async with session_factory.begin() as session:
+            customer = await CustomerRepository(session).set_timezone(tenant_id, user.id, zone)
+            context = client_language_context
+            if context is None:
+                context = await load_language_context(session, tenant_id)
+            view = None
+            if customer is not None:
+                view = await _profile_view(
+                    session,
+                    tenant_id,
+                    (customer.timezone, customer.language_code),
+                    user.language_code,
+                    context,
+                )
+        if view is None:
+            # No customer row: nothing was stored - never claim success; show the greeting
+            # (/start) instead (user decision, fix-wave 12a).
+            _log.debug("client_bot_tz_save_skipped_no_customer_row", tenant_id=tenant_id)
+            locale = context.resolve(user.language_code)
+            with _locale_ctx(i18n, locale):
+                await _answer(callback, _greeting())
+                if isinstance(callback.message, Message):
+                    await _edit_screen(
+                        callback.message, _greeting(), greeting_keyboard(context.choices)
+                    )
+            return
+        locale, effective, language_name = view
+        with _locale_ctx(i18n, locale):
+            await _answer(callback, _("Часовой пояс: {timezone}").format(timezone=effective))
+            if isinstance(callback.message, Message):
+                await _edit_screen(
+                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                )
+
+    async def back_to_greeting(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        if event_chat is None or event_chat.type != "private":
+            return
+        user = callback.from_user
+        async with session_factory() as session:
+            stored = (
+                await session.execute(
+                    select(Customer.language_code).where(
+                        Customer.tenant_id == tenant_id,
+                        Customer.telegram_user_id == user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            context = client_language_context
+            if context is None:
+                context = await load_language_context(session, tenant_id)
+        locale = context.resolve(stored or user.language_code)
+        with _locale_ctx(i18n, locale):
+            await _answer(callback)
+            if isinstance(callback.message, Message):
+                await _edit_screen(
+                    callback.message, _greeting(), greeting_keyboard(context.choices)
                 )
 
     router.message.register(start, CommandStart())
     router.callback_query.register(choose_language, F.data.startswith(LANG_CALLBACK_PREFIX))
+    router.callback_query.register(open_profile, F.data == PROFILE_CALLBACK)
+    router.callback_query.register(choose_timezone, F.data.startswith(TZ_CALLBACK_PREFIX))
+    router.callback_query.register(back_to_greeting, F.data == PROFILE_BACK_CALLBACK)
     return router
