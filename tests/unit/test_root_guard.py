@@ -124,11 +124,11 @@ def test_non_root_env_fills_app_uid_gid(tmp_path: Path) -> None:
     assert "as root" not in res.stderr
     values = _values(env_file)
     assert (values["APP_UID"], values["APP_GID"]) == (str(os.getuid()), str(os.getgid()))
-    # existing file is not touched (idempotent)
+    # existing complete file is not touched (idempotent top-up adds nothing)
     before = env_file.read_bytes()
     res = _make(tmp_path, "env", f"ENV_FILE={env_file}", root=False)
     assert res.returncode == 0, res.stderr
-    assert "SKIP" in res.stdout
+    assert "nothing to add" in res.stdout
     assert env_file.read_bytes() == before
 
 

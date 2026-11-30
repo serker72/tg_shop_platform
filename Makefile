@@ -171,11 +171,14 @@ install: ## Install dependencies (uv sync) and pre-commit hooks
 	uv sync
 	uv run pre-commit install
 
+# Existing ENV_FILE (no FORCE): append missing keys only (values/order/comments are kept).
 # FORCE=1: generate the new file first, then replace the old one only on success.
-env: ## Generate ENV_FILE from .env.example with random secrets (SKIP if exists; FORCE=1 replaces it)
+env: ## Generate ENV_FILE from .env.example with random secrets (existing file: add missing keys; FORCE=1 replaces it)
 	@$(root_guard)
 	@set -e; f="$(ENV_FILE)"; \
-	if [ -e "$$f" ] && [ "$(FORCE)" != "1" ]; then echo "SKIP: $$f exists (FORCE=1 to regenerate)"; exit 0; fi; \
+	if [ -e "$$f" ] && [ "$(FORCE)" != "1" ]; then \
+		OBS_AUTH_IMPLICIT="$(if $(filter env,$(MAKECMDGOALS)),0,1)" \
+			bash ops/scripts/env_test.sh --merge .env.example "$$f"; exit 0; fi; \
 	if [ ! -e "$$f" ]; then \
 		OBS_AUTH_IMPLICIT="$(if $(filter env,$(MAKECMDGOALS)),0,1)" \
 			bash ops/scripts/env_test.sh --init .env.example "$$f"; exit 0; fi; \

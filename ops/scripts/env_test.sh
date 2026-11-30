@@ -2,6 +2,18 @@
 # Generates an isolated test env file from the main (dev) env file.
 # Usage: ops/scripts/env_test.sh <source .env> <target .env.test>
 #        ops/scripts/env_test.sh --init <.env.example> <target .env>   (used by `make env`)
+#        ops/scripts/env_test.sh --merge <.env.example> <target .env>  (`make env`, target exists)
+#
+# --merge mode: appends keys that exist in the template but are missing in the target, with
+#   the same secret-generation rules as --init (APP_UID/APP_GID -> id -u/-g). Existing lines
+#   and values (including empty ones) are kept byte-for-byte; new keys go to the end under a
+#   marker comment. Idempotent: a repeated run adds nothing. Added key names are printed,
+#   secret values are never printed. The target is chmod 600 before the append. Concurrent
+#   runs are serialized by flock on a persistent lock file .<name>.lock next to the target
+#   (same convention as the file-log prune .prune.lock); obs_auth.sh runs under the same lock.
+#   Refuses a test target (PROJECT_ENVIRONMENT=test or *.env.test): make env-test owns it.
+#   Documented exception to "existing values are kept": when OBS_AUTH_HASH is appended,
+#   obs_auth.sh fills an empty existing OBS_AUTH_USER with its standard default "admin".
 #
 # --init mode: copies the template as is, replacing only secrets with random hex values
 #   (URL-safe: they are embedded into URLs without escaping and read by `source`):
@@ -62,8 +74,26 @@ gen_hex() {
     printf '%s\n' "$h"
 }
 
+# Secret rules of a fresh creation, shared by --init and --merge. Prints the generated value.
+# rc: 0 = secret generated; 1 = the key is not a generated secret; 2 = generation failed.
+gen_secret_for() {  # <key> <unquoted template value>
+    local key=$1 value=$2 s
+    if [[ $value == change_me* ]] \
+        || [[ -z $value && $key == POSTGRES_MONITORING_PASSWORD ]]; then
+        gen_hex || return 2
+    elif [[ -z $value && $key == CROWDSEC_BOUNCER_KEY ]]; then
+        s=$(openssl rand -hex 32) || return 2
+        [[ $s =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: openssl rand failed" >&2; return 2; }
+        printf '%s\n' "$s"
+    elif [[ -z $value && $key == ENCRYPTION_KEY ]]; then
+        gen_fernet_key || return 2
+    else
+        return 1
+    fi
+}
+
 init_env() {  # --init <source> <target>: production-like env file with generated secrets
-    local src=${1:-} dst=${2:-} tmp line key value secret generated=() uid gid
+    local src=${1:-} dst=${2:-} tmp line key value secret rc=0 generated=() uid gid
     local re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
     [[ -n $src && -n $dst ]] || { echo "usage: env_test.sh --init <source> <target>" >&2; exit 2; }
     [[ -f $src ]] || { echo "ERROR: $src not found" >&2; exit 1; }
@@ -92,20 +122,13 @@ init_env() {  # --init <source> <target>: production-like env file with generate
             value=${BASH_REMATCH[3]}
             value=${value#[\"\']}
             value=${value%[\"\']}
-            if [[ $value == change_me* ]] \
-                || [[ -z $value && $key == POSTGRES_MONITORING_PASSWORD ]]; then
-                secret=$(gen_hex) || exit 1
+            rc=0
+            secret=$(gen_secret_for "$key" "$value") || rc=$?
+            if [[ $rc == 0 ]]; then
                 line="$key=$secret"
                 generated+=("$key")
-            elif [[ -z $value && $key == CROWDSEC_BOUNCER_KEY ]]; then
-                secret=$(openssl rand -hex 32) || exit 1
-                [[ $secret =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: openssl rand failed" >&2; exit 1; }
-                line="$key=$secret"
-                generated+=("$key")
-            elif [[ -z $value && $key == ENCRYPTION_KEY ]]; then
-                secret=$(gen_fernet_key) || exit 1
-                line="$key=$secret"
-                generated+=("$key")
+            elif [[ $rc == 2 ]]; then
+                exit 1
             elif [[ -n $uid && $key == APP_UID ]]; then
                 line="$key=$uid"
             elif [[ -n $gid && $key == APP_GID ]]; then
@@ -142,8 +165,90 @@ init_env() {  # --init <source> <target>: production-like env file with generate
     echo "  APP_UID / APP_GID are already filled (id -u/-g); change them only if another user owns the data dirs."
 }
 
+merge_env() {  # --merge <source> <target>: append missing keys, keep existing bytes intact
+    local src=${1:-} dst=${2:-} line key raw value secret rc=0 uid gid existing sep=''
+    local block='' added=() generated=() lock lockfd target_env
+    local re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    [[ -n $src && -n $dst ]] || { echo "usage: env_test.sh --merge <source> <target>" >&2; exit 2; }
+    [[ -f $src ]] || { echo "ERROR: $src not found" >&2; exit 1; }
+    [[ -f $dst ]] || { echo "ERROR: $dst not found (fresh creation: --init)" >&2; exit 1; }
+    if [[ $(realpath -m "$src") == "$(realpath -m "$dst")" ]]; then
+        echo "ERROR: source and target env files are the same file ($src)" >&2
+        exit 1
+    fi
+    # Value normalization like obs_auth.sh get_env: strip an inline " #..." comment, trim, unquote.
+    target_env=$(tr -d '\r' <"$dst" \
+        | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?PROJECT_ENVIRONMENT=//p' | tail -n1 \
+        | sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' | tr -d "\"'")
+    if [[ $target_env == test || $dst == *.env.test ]]; then
+        echo "ERROR: $dst is a test env (PROJECT_ENVIRONMENT=test / *.env.test); use make env-test" >&2
+        exit 1
+    fi
+    # Persistent lock file next to the target (file-log prune convention): the snapshot,
+    # the append and obs_auth.sh all run under this flock; it is released on process exit.
+    lock="$(dirname -- "$dst")/.$(basename -- "$dst").lock"
+    exec {lockfd}>>"$lock"
+    flock -x "$lockfd" || { echo "ERROR: could not lock $lock" >&2; exit 1; }
+    if ! { uid=$(id -u 2>/dev/null) && gid=$(id -g 2>/dev/null); }; then
+        uid='' gid=''
+        echo "WARN: id -u/-g failed: APP_UID/APP_GID are copied from $src, set them manually" >&2
+    fi
+    existing=$(tr -d '\r' <"$dst" \
+        | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' | sort -u)
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        [[ $line =~ $re ]] || continue
+        key=${BASH_REMATCH[2]} raw=${BASH_REMATCH[3]}
+        value=${raw#[\"\']}
+        value=${value%[\"\']}
+        if grep -qxF -- "$key" <<<"$existing"; then continue; fi
+        case " ${added[*]:-} " in *" $key "*) continue ;; esac
+        rc=0
+        secret=$(gen_secret_for "$key" "$value") || rc=$?
+        if [[ $rc == 0 ]]; then
+            line="$key=$secret"
+            generated+=("$key")
+        elif [[ $rc == 2 ]]; then
+            exit 1
+        elif [[ -n $uid && $key == APP_UID ]]; then
+            line="$key=$uid"
+        elif [[ -n $gid && $key == APP_GID ]]; then
+            line="$key=$gid"
+        else
+            line="$key=$raw"  # template default as is (quotes/${REF} kept)
+        fi
+        block+="$line"$'\n'
+        added+=("$key")
+    done <"$src"
+    if [[ ${#added[@]} == 0 ]]; then
+        echo "OK: $dst has all keys of $src (nothing to add)"
+        return 0
+    fi
+    # Secrets may be appended: the target must not stay group/world-readable.
+    chmod 600 -- "$dst"
+    # Existing bytes are never rewritten; add a separating newline only if the file lacks one.
+    if [[ -s $dst && -n $(tail -c1 -- "$dst") ]]; then sep=$'\n'; fi
+    printf '%s# --- added by make env (env_test.sh --merge) ---\n%s' "$sep" "$block" >>"$dst"
+    echo "Updated $dst: added ${#added[@]} missing key(s) from $src"
+    echo "Added keys: ${added[*]}"
+    echo "Generated secrets: ${generated[*]:-none}"
+    # A newly added OBS_AUTH_HASH is filled exactly like on a fresh creation (make obs-auth
+    # mechanism); an OBS_AUTH_HASH already present in the file is never touched.
+    if [[ " ${added[*]} " == *" OBS_AUTH_HASH "* ]]; then
+        if bash "$(dirname -- "${BASH_SOURCE[0]}")/obs_auth.sh" "$dst" </dev/null; then
+            echo "Generated Caddy Basic Auth: OBS_AUTH_USER / OBS_AUTH_HASH"
+        else
+            echo "WARNING: OBS_AUTH_HASH is empty: run make obs-auth before make obs-up" >&2
+        fi
+    fi
+}
+
 if [[ ${1:-} == --init ]]; then
     init_env "${2:-}" "${3:-}"
+    exit 0
+fi
+if [[ ${1:-} == --merge ]]; then
+    merge_env "${2:-}" "${3:-}"
     exit 0
 fi
 
