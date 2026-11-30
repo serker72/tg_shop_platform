@@ -48,6 +48,14 @@ def test_registry_is_consistent() -> None:
     assert set(PROMTOOL_REQS) <= REQUIREMENTS.keys()
 
 
+def test_milestone_ii_registry_complete() -> None:
+    expected = {f"R-II.{n}" for n in range(1, 20)} | {f"S-II.{n}" for n in range(1, 19)}
+    missing = expected - REQUIREMENTS.keys()
+    assert not missing, f"milestone II codes missing in tests/traceability.py: {sorted(missing)}"
+    for code in ("R-II.12", "R-II.13", "S-II.9"):
+        assert REQUIREMENTS[code].status == "deferred", code
+
+
 def test_marker_codes_exist(collected: list[dict[str, Any]]) -> None:
     unknown = {(code, t["nodeid"]) for t in collected for code in t["reqs"]} - {
         (code, t["nodeid"]) for t in collected for code in t["reqs"] if code in REQUIREMENTS

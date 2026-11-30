@@ -25,7 +25,7 @@ from app.shared_kernel.timezones import (
     validate_timezone,
 )
 
-pytestmark = pytest.mark.req("R-II.17")
+pytestmark = pytest.mark.req("R-II.17", "S-II.16")
 
 
 def test_timezone_settings_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

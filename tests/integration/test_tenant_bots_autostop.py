@@ -54,7 +54,7 @@ from app.shared_kernel.infrastructure.outbox import (
 )
 from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME, NOTICE_KEY
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.16")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.16", "S-II.15")]
 ACTOR = 42
 BEFORE = datetime(2020, 1, 1, tzinfo=UTC)
 

@@ -10,7 +10,7 @@ from app.modules.bot_manager.models import Customer
 from app.modules.iam.models import Tenant, User
 from tests.integration.conftest import Query, run_alembic
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.17")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.17", "S-II.16")]
 
 PREVIOUS = "20261118_1210"
 REVISION = "20261118_1220"

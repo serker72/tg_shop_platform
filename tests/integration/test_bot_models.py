@@ -20,7 +20,7 @@ from tests.integration.conftest import Query
 from tests.integration.conftest import run_alembic as _alembic
 from tests.integration.test_iam_models import _tenant
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.7")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.7", "S-II.13")]
 
 #: Column name of the historical schema (revision ``iam_rbac`` and older). It is glued
 #: from two literals only so that the acceptance grep ``grep -rnw "bot_id" ...`` over the

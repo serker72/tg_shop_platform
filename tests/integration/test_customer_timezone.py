@@ -10,7 +10,7 @@ from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.repository import CustomerRepository
 from tests.integration.test_iam_models import _tenant
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.17")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.17", "S-II.16")]
 
 
 async def test_set_timezone_valid_and_null_by_default(session: AsyncSession) -> None:

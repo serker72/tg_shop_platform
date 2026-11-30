@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the milestone I test report (Markdown, Russian) for the customer.
+"""Render a milestone test report (Markdown, Russian) for the customer.
 
 Inputs (``--reports`` dir, produced by ``make test-report``):
   unit.json / integration.json - ``pytest --req-report`` output (see ``tests/conftest.py``);
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import re
 import subprocess
@@ -134,7 +135,9 @@ def req_result(req: Requirement, tests: list[dict[str, Any]]) -> str:
     return "✅"
 
 
-def render(suites: list[Suite], prom: Promtool, now: datetime, output: Path) -> tuple[str, bool]:
+def render(
+    suites: list[Suite], prom: Promtool, now: datetime, output: Path, milestone: str = "I"
+) -> tuple[str, bool]:
     describe, commit, dirty = git_state(output)
     version = run("sh", "ops/scripts/version.sh")
     if not dirty:
@@ -150,7 +153,7 @@ def render(suites: list[Suite], prom: Promtool, now: datetime, output: Path) -> 
         by_req[code].append({"nodeid": PROMTOOL_NODEID, "outcome": prom_outcome, "reqs": [code]})
 
     lines = [
-        "# Веха I — отчёт о проверке автотестами",
+        f"# Веха {milestone} — отчёт о проверке автотестами",
         "",
         "> Сформирован командой `make test-report`. Не редактировать вручную.",
         "",
@@ -232,7 +235,7 @@ def render(suites: list[Suite], prom: Promtool, now: datetime, output: Path) -> 
         if req.status != "auto":
             kind = "Вручную" if req.status == "manual" else "Отложено"
             lines.append(f"- **{req.id} — {req.title}** ({kind}): {req.scope_note}")
-    lines += ["", "Частично (суженная рамка вехи I):", ""]
+    lines += ["", f"Частично (суженная рамка вехи {milestone}):", ""]
     for req in REQUIREMENTS.values():
         if req.status == "auto" and req.scope_note:
             lines.append(f"- **{req.id}:** {req.scope_note}")
@@ -245,7 +248,8 @@ def render(suites: list[Suite], prom: Promtool, now: datetime, output: Path) -> 
         "make env-test          # изолированное тестовое окружение (.env.test)",
         "make test-report       # unit + integration + promtool -> build/reports/",
         "# для сдачи: закоммитить код, затем на чистом дереве:",
-        "make test-report REPORT_MD=docs/reports/milestone-I-tests.md",
+        f"make test-report MILESTONE={milestone} "
+        f"REPORT_MD=docs/reports/milestone-{milestone}-tests.md",
         "# и закоммитить отчёт отдельным коммитом (поле Git = проверенный коммит)",
         "# по отдельности:",
         "make check             # unit-тесты в Docker (линтеры + unit через uv: make check-dev)",
@@ -270,18 +274,32 @@ def render(suites: list[Suite], prom: Promtool, now: datetime, output: Path) -> 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    description = (__doc__ or "Render a milestone test report.").splitlines()[0]
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--reports", type=Path, default=ROOT / "build" / "reports")
-    parser.add_argument("--output", type=Path, default=ROOT / "build/reports/milestone-I-tests.md")
+    parser.add_argument(
+        "--milestone",
+        default=os.environ.get("MILESTONE", "I"),
+        help="Milestone label for the header and default output file name (I, II, ...).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Report path; default: build/reports/milestone-<MILESTONE>-tests.md.",
+    )
     args = parser.parse_args()
+    output: Path = args.output or ROOT / f"build/reports/milestone-{args.milestone}-tests.md"
     suites = [
         load_suite(args.reports / "unit.json", "Unit-тесты"),
         load_suite(args.reports / "integration.json", "Интеграционные тесты"),
     ]
-    text, ok = render(suites, load_promtool(args.reports), datetime.now(UTC), args.output)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(text, "utf-8")
-    print(f"Report: {args.output} ({'OK' if ok else 'FAILED'})")
+    text, ok = render(
+        suites, load_promtool(args.reports), datetime.now(UTC), output, milestone=args.milestone
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(text, "utf-8")
+    print(f"Report: {output} ({'OK' if ok else 'FAILED'})")
     return 0 if ok else 1
 
 

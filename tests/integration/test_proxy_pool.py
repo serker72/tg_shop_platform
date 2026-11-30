@@ -58,7 +58,7 @@ from tests.integration.conftest import Query
 from tests.integration.conftest import run_alembic as _alembic
 from tests.integration.test_iam_models import _tenant
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.14")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.14", "S-II.11")]
 
 ACTOR = 777_000
 

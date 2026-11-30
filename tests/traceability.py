@@ -1,7 +1,8 @@
-"""Registry of milestone I requirements and acceptance scenarios (traceability matrix).
+"""Registry of milestone I/II requirements and acceptance scenarios (traceability matrix).
 
-Sources: ``.tasks/tg-shop-platform-tasks/PLAN.md`` sections 3.1 (R1-R8) / 3.3 (S1-S6) / 6A and
-the "Этап I" criteria of ``docs/delivery-milestones.md``. Tests reference these codes with
+Sources: ``.tasks/tg-shop-platform-tasks/PLAN.md`` sections 3.1 (R1-R8) / 3.3 (S1-S6) / 6A,
+``.tasks/tg-shop-platform-tasks/milestone-2/PLAN.md`` (R-II/S-II) and the criteria of
+``docs/delivery-milestones.md``. Tests reference these codes with
 ``@pytest.mark.req("R2", ...)``; ``tests/unit/test_traceability.py`` keeps markers and the
 registry in sync, ``ops/scripts/test_report.py`` renders the customer report from both.
 
@@ -346,6 +347,169 @@ _ITEMS: tuple[Requirement, ...] = (
         "Веха II: задача 13b — интеграционные тесты схемы/доставки и unit-тесты сервиса/UI.",
     ),
     Requirement(
+        "R-II.12",
+        "CI — непрерывная интеграция",
+        "Автоматическая сборка и прогон тестов в CI.",
+        "Отложено вместе с задачами 14–17 (CI/CD): закрывается позже по команде пользователя "
+        "(PLAN.md вехи II).",
+        "deferred",
+    ),
+    Requirement(
+        "R-II.13",
+        "CD — доставка и правила репозитория",
+        "Автоматический деплой, зеркало gitflic и rulesets защиты веток.",
+        "Отложено вместе с задачами 14–17 (CI/CD): закрывается позже по команде пользователя "
+        "(PLAN.md вехи II).",
+        "deferred",
+    ),
+    Requirement(
+        "S-II.1",
+        "Сценарий: первый суперпользователь через CLI",
+        "superuser create завершается успешно, повторный запуск не создаёт дубликат и "
+        "фиксируется в аудите; revoke снимает флаг.",
+        "Веха II: tests/integration/test_cli_superuser.py (идемпотентность, аудит, revoke, "
+        "восстановление удалённого).",
+    ),
+    Requirement(
+        "S-II.4",
+        "Сценарий: техработы и сроки хранения из панели",
+        "Режим техработ переключается из панели и действует на Master Bot и клиентские боты; "
+        "сроки хранения журналов сразу синхронизируются с partman.part_config.",
+        "Веха II: test_system_settings_service.py (maintenance/retention/guard); заглушка "
+        "техработ проверена в test_master_bot_middlewares.py и test_client_bot.py. "
+        "Живое переключение — демо.",
+    ),
+    Requirement(
+        "S-II.5",
+        "Сценарий: просмотр и экспорт журнала активности (UI)",
+        "Click-log: компактный список с пагинацией, панели draft/Apply/Cancel/Clear, "
+        "scoped-селекторы, обе сортировки, двусторонний keyset, TXT документом по applied.",
+        "Логика экранов покрыта автотестами (test_dialog_logs.py, test_activity_query.py, "
+        "test_activity_export.py — R-II.6); живой UI в Telegram — ручная проверка на демо "
+        "(docs/reports/milestone-II-demo.md), по образцу MAN-UI вехи I.",
+        "manual",
+    ),
+    Requirement(
+        "S-II.6",
+        "Сценарий: добавление бота магазина и живой ответ",
+        "Бот добавляется (getMe, шифротекст в БД), START_BOT доставляется через RabbitMQ, "
+        "бот отвечает в bot_worker, язык покупателя учитывается, событие несёт Telegram ID "
+        "бота; STOP_BOT; невалидный токен не ломает остальные боты.",
+        "Цепочка добавление→outbox→START/STOP и невалидный токен покрыты автотестами "
+        "(test_bot_control_service.py, test_bot_worker_distribution.py, test_shared_outbox.py); "
+        "живой бот в Telegram — ручная проверка на демо (docs/reports/milestone-II-demo.md).",
+        "manual",
+    ),
+    Requirement(
+        "S-II.7",
+        "Сценарий: распределение ботов по репликам",
+        "При --scale bot_worker=2 бот работает у одной реплики; после сбоя реплики вторая "
+        "перехватывает бота по истечении TTL; sum(active_bots) соответствует running.",
+        "Веха II: test_bot_worker_distribution.py (lease, crash/TTL, fanout, reconcile); "
+        "метрика active_bots — unit test_bot_runtime.py. sum(active_bots) по репликам — "
+        "стендовая проверка (демо).",
+    ),
+    Requirement(
+        "S-II.8",
+        "Сценарий: тишина воркеров — degraded и алерт",
+        "При остановке всех bot_worker готовность master_bot становится degraded (HTTP не "
+        "падает), алерт WorkerHeartbeatMissing срабатывает.",
+        "Веха II: test_worker_heartbeat.py (TTL, degraded); правило WorkerHeartbeatMissing — "
+        "promtool; firing/resolved подтверждены на dev-стенде (задача 13).",
+    ),
+    Requirement(
+        "S-II.9",
+        "Сценарий: CI/CD",
+        "Конвейер CI/CD собирает, тестирует и разворачивает платформу.",
+        "Отложено вместе с R-II.12/R-II.13 (задачи 14–17): закрывается позже по команде "
+        "пользователя.",
+        "deferred",
+    ),
+    Requirement(
+        "S-II.10",
+        "Сценарий: свежий клон — все автотесты зелёные",
+        "На свежем клоне make test-report даёт ✅ по всем auto-требованиям вехи II "
+        "(кроме deferred).",
+        "Процедура проверяется вручную на изолированном клоне (отдельный PROJECT_NAME, "
+        "порты +40000, PROJECT_DATA_DIR=/tmp); результат фиксируется в "
+        "docs/reports/milestone-II-demo.md (P2 приёмки task-18).",
+        "manual",
+    ),
+    Requirement(
+        "S-II.11",
+        "Сценарий: штрафы, карантин и лимиты прокси",
+        "Боты получают прокси с соблюдением лимита; сбой одного прокси даёт strike, два "
+        "strike — карантин и переназначение ботов; общий сбой Telegram и пул из одного "
+        "прокси не штрафуют; пустой пул — error и ProxyPoolExhausted; 401 не штрафует прокси.",
+        "Веха II: test_proxy_pool.py (strike/quarantine/correlation/лимиты, пустой пул — "
+        "exhausted), test_bot_worker_distribution.py; 401 без штрафа — unit "
+        "test_bot_runtime.py; алерты ProxyPoolExhausted/ProxyQuarantined — тесты promtool. "
+        "Живая часть (2 реальных прокси, добавление в панели, MASTER_BOT_PROXY_URL) — "
+        "ручная проверка на демо; реальные прокси не подтверждены (P4 приёмки task-18).",
+    ),
+    Requirement(
+        "S-II.12",
+        "Сценарий: планировщик при двух репликах",
+        "proxy.rehabilitate ставится не более одного раза за слот; просроченный карантин "
+        "возвращается в active; сбой публикации снимает lock; недоступность Redis даёт "
+        "scheduler_runs_total{result=error}.",
+        "Веха II: test_scheduler.py, test_proxy_rehabilitate_task.py; unit "
+        "test_scheduler.py / test_scheduler_runtime.py (R-II.15).",
+    ),
+    Requirement(
+        "S-II.13",
+        "Сценарий: Telegram ID бота в логах и уникальность токена",
+        "События Master Bot и бота магазина пишутся с telegram_bot_id (БД и файлы "
+        "bots/bot_<id>/); замена токена на токен другого бота отклоняется; повторное "
+        "добавление удалённого бота восстанавливает строку.",
+        "Веха II, авто-часть: test_bot_models.py (модель bots, шаблоны партиций логов), "
+        "test_bot_control_service.py (identity токена, аудит, lifecycle/outbox). Имя бота "
+        "в просмотре и живые события — ручная проверка (MAN-II-LIVE, демо).",
+    ),
+    Requirement(
+        "S-II.14",
+        "Сценарий: раздел «Боты» в карточке магазина (UI)",
+        "Раздел доступен только из карточки магазина и только с bots.manage: список со "
+        "статусами, добавление через инструкцию BotFather и токен (сообщение удаляется), "
+        "запуск/остановка со сменой статусов; модератор не видит чужие боты, в т. ч. "
+        "подменой callback.",
+        "Логика диалогов и RBAC покрыты автотестами (test_dialog_bots.py, "
+        "test_bot_control_service.py — R-II.8); живой UI и реальный бот — ручная проверка "
+        "на демо (docs/reports/milestone-II-demo.md).",
+        "manual",
+    ),
+    Requirement(
+        "S-II.15",
+        "Сценарий: автоостановка ботов магазина",
+        "Деактивация/удаление магазина останавливает его ботов и освобождает прокси; после "
+        "активации/восстановления боты снова доступны (прокси назначаются заново); "
+        "потерянная STOP_BOT компенсируется reconcile.",
+        "Веха II, авто-часть: test_tenant_bots_autostop.py (транзакционная остановка, "
+        "прокси), test_bot_worker_distribution.py (reconcile). «Бот перестал отвечать» "
+        "вживую и подтверждение в UI — ручная проверка (MAN-II-LIVE, демо).",
+    ),
+    Requirement(
+        "S-II.16",
+        "Сценарий: часовые пояса",
+        "Валидные IANA-значения и UTC-fallback; настройки сотрудника/магазина и профиль "
+        "покупателя без /start; эффективная зона покупатель→магазин→default; логи и TXT "
+        "в зоне сотрудника; миграция, DST и границы UTC.",
+        "Веха II: test_timezones.py (DST/UTC), test_timezone_migration.py, "
+        "test_customer_timezone.py; отображение/фильтр/TXT — test_dialog_logs.py / "
+        "test_activity_export.py (R-II.17). Живые профили — демо.",
+    ),
+    Requirement(
+        "MAN-II-LIVE",
+        "Живые проверки ботов и автоостановки (S-II.13/S-II.15)",
+        "В Telegram подтверждено: имя бота в просмотре логов, события живого бота с его "
+        "Telegram ID, бот реально перестаёт отвечать при деактивации магазина и "
+        "возобновляет работу после активации.",
+        "Ручная часть сценариев S-II.13/S-II.15: шаги демо в "
+        "docs/reports/milestone-II-demo.md (по образцу MAN-UI вехи I); авто-часть учтена "
+        "в S-II.13/S-II.15.",
+        "manual",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "
@@ -357,5 +521,6 @@ _ITEMS: tuple[Requirement, ...] = (
 
 REQUIREMENTS: dict[str, Requirement] = {item.id: item for item in _ITEMS}
 
-#: Requirements covered by the promtool alert-rule tests (not a pytest source).
-PROMTOOL_REQS: tuple[str, ...] = ("R8",)
+#: Requirements additionally covered by the promtool alert-rule tests (WorkerHeartbeatMissing,
+#: ProxyPoolExhausted/ProxyQuarantined); the report attributes the promtool result to each code.
+PROMTOOL_REQS: tuple[str, ...] = ("R8", "S-II.8", "S-II.11")

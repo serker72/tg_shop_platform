@@ -24,9 +24,11 @@ PYTEST_ARGS ?= -q
 INTEGRATION_PYTEST_ARGS ?=
 # test-report: raw results (git-ignored build/) and the customer report (Markdown)
 REPORT_DIR ?= build/reports
-# For delivery: commit the code, then make test-report REPORT_MD=docs/reports/milestone-I-tests.md
+# Milestone label of the report header and default file name (I, II); passed to test_report.py
+MILESTONE ?= I
+# For delivery: commit the code, then make test-report MILESTONE=II REPORT_MD=docs/reports/milestone-II-tests.md
 # on the clean tree and commit the report separately (it names the verified commit).
-REPORT_MD ?= $(REPORT_DIR)/milestone-I-tests.md
+REPORT_MD ?= $(REPORT_DIR)/milestone-$(MILESTONE)-tests.md
 # promtool image = the Prometheus image pinned in docker-compose.obs.yml (single source)
 PROM_DIR := ops/observability/prometheus
 PROMTOOL_IMAGE ?= $(shell sed -n 's/.*PROMETHEUS_IMAGE:-\([^}]*\)}.*/\1/p' docker-compose.obs.yml | head -n1)
@@ -385,7 +387,7 @@ SUBMAKE = $(MAKE)
 # Failing tests do not stop the chain: the report is always written, the target exits non-zero.
 # The test stack is stopped afterwards only if it was not running before (test-integration
 # itself leaves it up).
-test-report: ## Unit + integration + promtool -> REPORT_MD (build/reports/milestone-I-tests.md; delivery: REPORT_MD=docs/reports/...)
+test-report: ## Unit + integration + promtool -> REPORT_MD (MILESTONE=I|II; delivery: REPORT_MD=docs/reports/...)
 	@mkdir -p $(REPORT_DIR); \
 	rm -f $(addprefix $(REPORT_DIR)/,unit.json unit.xml integration.json integration.xml promtool.txt promtool.rc); \
 	was_up=0; \
@@ -403,7 +405,7 @@ test-report: ## Unit + integration + promtool -> REPORT_MD (build/reports/milest
 	echo "== alert rules (promtool)"; \
 	prc=0; $(SUBMAKE) --no-print-directory test-alerts > $(REPORT_DIR)/promtool.txt 2>&1 || prc=$$?; \
 	cat $(REPORT_DIR)/promtool.txt; echo $$prc > $(REPORT_DIR)/promtool.rc; [ $$prc -eq 0 ] || rc=1; \
-	uv run python ops/scripts/test_report.py --reports $(REPORT_DIR) --output $(REPORT_MD) || rc=1; \
+	uv run python ops/scripts/test_report.py --reports $(REPORT_DIR) --milestone $(MILESTONE) --output $(REPORT_MD) || rc=1; \
 	exit $$rc
 
 test-integration-down: ## Stop integration stack (PURGE=1 also removes test data dir)

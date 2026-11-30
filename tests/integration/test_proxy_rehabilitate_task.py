@@ -14,7 +14,7 @@ from app.modules.bot_manager.models import Proxy
 from app.modules.bot_manager.proxy_service import proxy_url_hash
 from app.modules.bot_manager.tasks import rehabilitate_proxies
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.15")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.15", "S-II.12")]
 
 
 def _status(name: str) -> Any:

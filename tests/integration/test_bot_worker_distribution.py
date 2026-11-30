@@ -68,7 +68,7 @@ from tests.integration.test_tenant_bots_autostop import ACTOR, Permissions, serv
 from tests.integration.test_tenant_bots_autostop import commands as pending_commands
 from tests.unit.test_process import sigterm_when
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.9")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.9", "S-II.7")]
 TOKEN = "123456:" + "A" * 35
 NEW_TOKEN = "123456:" + "B" * 35
 

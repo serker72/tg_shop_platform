@@ -144,6 +144,7 @@ async def test_auth_no_username_sync_for_ignored_user() -> None:
     sync.assert_not_awaited()
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_stub_for_regular_user() -> None:
     handler, bot = _Handler(), AsyncMock()
     data: dict[str, Any] = {SNAPSHOT_KEY: VIEWER, "bot": bot}
@@ -152,6 +153,7 @@ async def test_maintenance_stub_for_regular_user() -> None:
     bot.send_message.assert_awaited_once_with(USER.id, Texts.maintenance())
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_stub_for_callback() -> None:
     bot = AsyncMock()
     data: dict[str, Any] = {SNAPSHOT_KEY: VIEWER, "bot": bot}
@@ -160,6 +162,7 @@ async def test_maintenance_stub_for_callback() -> None:
 
 
 @pytest.mark.parametrize("snapshot", [SUPER, SETTINGS_ADMIN], ids=["superuser", "settings"])
+@pytest.mark.req("S-II.4")
 async def test_maintenance_passes_superuser_and_settings_manage(
     snapshot: PermissionSnapshot,
 ) -> None:
@@ -168,6 +171,7 @@ async def test_maintenance_passes_superuser_and_settings_manage(
     assert await MaintenanceMiddleware(_Gate(True))(handler, _message_update(), data) == "handled"
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_off_passes_everyone() -> None:
     handler = _Handler()
     data: dict[str, Any] = {SNAPSHOT_KEY: VIEWER}

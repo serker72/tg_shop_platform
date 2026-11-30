@@ -174,6 +174,7 @@ async def test_i18n_passes_through_non_private_chat() -> None:
 # --- maintenance middleware ------------------------------------------------------------
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_stub_for_every_customer() -> None:
     handler, bot = _Handler(), AsyncMock()
     data = _data(bot=bot)
@@ -182,6 +183,7 @@ async def test_maintenance_stub_for_every_customer() -> None:
     bot.send_message.assert_awaited_once_with(USER.id, STUB)
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_stub_for_callback() -> None:
     bot = AsyncMock()
     handler = _Handler()
@@ -192,6 +194,7 @@ async def test_maintenance_stub_for_callback() -> None:
     assert bot.answer_callback_query.await_args.kwargs["text"] == STUB
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_in_group_blocks_without_stub() -> None:
     handler, bot = _Handler(), AsyncMock()
     data = _data(bot=bot, event_chat=GROUP)
@@ -201,6 +204,7 @@ async def test_maintenance_in_group_blocks_without_stub() -> None:
     assert bot.mock_calls == []  # no group spam
 
 
+@pytest.mark.req("S-II.4")
 async def test_maintenance_off_passes_through() -> None:
     handler = _Handler()
     middleware = ClientMaintenanceMiddleware(_Gate(False))

@@ -26,7 +26,7 @@ from app.shared_kernel.infrastructure.database import build_engine
 from app.shared_kernel.infrastructure.storage.minio import MinIOStorage, build_minio_client
 from tests.integration._guards import assert_test_database
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.11")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.11", "S-II.8")]
 
 
 def _ensure_bucket(settings: Settings) -> None:

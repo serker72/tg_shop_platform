@@ -32,7 +32,7 @@ from app.shared_kernel.domain.exceptions import (
     ValidationError,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.5")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.5", "S-II.4")]
 
 _IDS = itertools.count(3_000_000_000 + uuid.uuid4().int % 10**8)
 RETENTION_SQL = text(

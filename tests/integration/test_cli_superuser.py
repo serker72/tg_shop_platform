@@ -23,7 +23,7 @@ from app.modules.iam.superuser import ACTION_GRANT, ACTION_REVOKE
 from app.modules.logging.models import AuditLog
 from tests.integration._cli import assert_no_password, cli_env, run_cli
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.1")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.1", "S-II.1")]
 
 _IDS = itertools.count(3_000_000_000 + uuid.uuid4().int % 10**8)
 _MODULE = "app.entrypoints.cli.superuser"

@@ -25,7 +25,7 @@ from app.modules.logging.models import AuditLog
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.8")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.8", "S-II.13")]
 TOKEN = "123456:" + "A" * 35
 NEW_TOKEN = "123456:" + "B" * 35
 PROXY = "socks5://user:password@localhost:1080"

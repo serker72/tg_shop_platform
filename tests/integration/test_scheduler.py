@@ -10,7 +10,7 @@ import pytest
 
 from app.core.scheduler import Schedule, ScheduledTask, SchedulerRunner, TaskRegistry
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.15")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-II.15", "S-II.12")]
 
 
 class _Publisher:

@@ -68,6 +68,7 @@ async def test_polling_requests_only_handled_update_types() -> None:
         await runner.stop()
 
 
+@pytest.mark.req("S-II.11")
 async def test_unauthorized_does_not_report_proxy_failure() -> None:
     method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
     session = MockedSession(TelegramUnauthorizedError(method, "invalid token"))
