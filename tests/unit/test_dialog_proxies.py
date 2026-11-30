@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID, uuid4
 
@@ -19,7 +20,11 @@ from structlog.testing import capture_logs
 from app.entrypoints.master_bot import app as master_app
 from app.entrypoints.master_bot.middlewares import AuthMiddleware, MaintenanceMiddleware
 from app.entrypoints.master_bot.texts import Texts
-from app.modules.bot_manager.models import PROXY_STATUS_ACTIVE, PROXY_STATUS_BANNED
+from app.modules.bot_manager.models import (
+    PROXY_STATUS_ACTIVE,
+    PROXY_STATUS_BANNED,
+    PROXY_STATUS_QUARANTINE,
+)
 from app.modules.bot_manager.presentation.tg_master import proxies
 from app.modules.bot_manager.presentation.tg_master.states import ProxiesSG
 from app.modules.bot_manager.proxy_service import (
@@ -35,6 +40,7 @@ from app.modules.bot_manager.proxy_service import (
 from app.modules.iam.permissions import PROXIES_MANAGE, SETTINGS_MANAGE
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError
+from app.shared_kernel.presentation.tg_master.common import set_notice
 from tests.unit._master_bot_env import ACTOR, VIEWER, Env, Forged
 
 pytestmark = pytest.mark.req("R-II.14")
@@ -62,7 +68,9 @@ def proxy() -> ProxySummary:
     )
 
 
-async def _open(*proxies: ProxySummary) -> tuple[Env, AsyncMock]:
+async def _open(
+    *proxies: ProxySummary, purpose: str | None = "Боты магазина", proxy_limit: int = 37
+) -> tuple[Env, AsyncMock]:
     service = AsyncMock(spec=ProxyPoolService)
     service.list_proxies.return_value = list(proxies)
     index = {proxy.id: proxy for proxy in proxies}
@@ -75,10 +83,13 @@ async def _open(*proxies: ProxySummary) -> tuple[Env, AsyncMock]:
     env = Env(
         PermissionSnapshot(user_id=uuid4(), global_allow=frozenset({PROXIES_MANAGE})),
         proxy_pool_service=service,
+        proxy_limit=proxy_limit,
     )
     await env.start()
     await env.press("Прокси")
-    service.list_proxies.assert_awaited_once_with(ACTOR)
+    if purpose is not None:
+        await env.press(purpose)
+        service.list_proxies.assert_awaited_once_with(ACTOR)
     return env, service
 
 
@@ -116,14 +127,16 @@ async def test_proxy_menu_requires_global_permission() -> None:
 async def test_proxy_list_and_card_render_masked_details(proxy: ProxySummary) -> None:
     legacy = replace(proxy, id=uuid4(), label=_SECRET)
     env, service = await _open(proxy, legacy)
-    details = f"{_ADDRESS} · магазин · Активен · штрафы: 2 · боты: 3/20 · бан: 02.01.2026 03:04 UTC"
-    assert f"{proxy.label} · {details}" in env.buttons()
-    assert f"— · {details}" in env.buttons()
+    details = "Боты магазина\n🟢 —\n" + (
+        f"{_ADDRESS}\nштрафы: 2\nботы: 3/20\nбан: 02.01.2026 03:04 UTC"
+    )
+    assert f"🟢 — {proxy.label} ⚡2 3/20" in env.buttons()
+    assert "🟢 — — ⚡2 3/20" in env.buttons()
     _assert_secret_is_hidden(env)
 
-    await env.press(f"— · {details}")
+    await env.press("🟢 — — ⚡2 3/20")
     service.get_proxy.assert_awaited_with(legacy.id, ACTOR)
-    assert f"— · {details}" in env.text()
+    assert env.text() == "<b>Прокси</b>\n" + details
     _assert_secret_is_hidden(env)
 
 
@@ -168,7 +181,6 @@ async def test_proxy_input_deletes_before_add_and_renders_masked(
 
     service.add.side_effect = add
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send(_SECRET)  # Wrong step: never a label.
     assert "Некорректное название" in env.text()
     _assert_secret_is_hidden(env)
@@ -193,7 +205,6 @@ async def test_proxy_input_does_not_write_when_delete_fails(
         delete.side_effect = TelegramBadRequest(DeleteMessage(chat_id=ACTOR, message_id=1), _SECRET)
     monkeypatch.setattr(Message, "delete", delete)
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send("Тестовый прокси")
     await env.send("20")
     await env.send(f"/start {_SECRET}")
@@ -218,7 +229,6 @@ async def test_maintenance_deletes_only_pending_proxy_url(
     env.client.dp.update.outer_middleware(MaintenanceMiddleware(gate))
     if case != "ordinary_window":
         await env.press("➕ Добавить прокси")
-        await env.press("Боты магазина")
         await env.send("Тестовый прокси")
         await env.send("20")
         assert "Отправьте URL прокси" in env.text()
@@ -271,7 +281,6 @@ async def test_proxy_label_step_deletes_malformed_url_but_not_ordinary_label(
     delete = AsyncMock(return_value=True)
     monkeypatch.setattr(Message, "delete", delete)
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send(text)
 
     if force_parse_error:
@@ -294,7 +303,6 @@ async def test_proxy_delete_decode_error_does_not_write_or_log_response(
     delete = AsyncMock(side_effect=ClientDecodeError(detail, ValueError(detail), {"url": _SECRET}))
     monkeypatch.setattr(Message, "delete", delete)
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send("Тестовый прокси")
     await env.send("20")
     with capture_logs() as logs:
@@ -443,7 +451,6 @@ async def test_proxy_url_on_label_step_stays_unsaved_when_telegram_refuses_delet
     )
     monkeypatch.setattr(Message, "delete", delete)
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send(_SECRET.replace("socks5://", "ftp://"))
 
     delete.assert_awaited_once()
@@ -467,7 +474,6 @@ async def test_unexpected_proxy_add_error_is_logged_without_secret_or_traceback(
 
     service.add.side_effect = fail
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send("Тестовый прокси")
     await env.send("20")
     with capture_logs() as logs:
@@ -506,7 +512,6 @@ async def test_proxy_add_errors_are_localized_without_echoing_input(
     service.add.side_effect = DomainError(_SECRET, code=code)
     label = "Тестовый прокси"
     await env.press("➕ Добавить прокси")
-    await env.press("Боты магазина")
     await env.send(label)
     await env.send("20")
     url = _SECRET.replace("socks5://", "ftp://") if code == INVALID_PROXY_URL else _SECRET
@@ -537,6 +542,16 @@ async def test_proxy_confirmation_cancel_and_old_nonce_cannot_apply(
         assert env.text().splitlines() == [
             f"Заблокировать прокси? {question}",
             f"{proxy.label} · {_ADDRESS}",
+        ]
+    else:
+        assert env.text().splitlines() == [
+            "Вернуть прокси в активный пул?",
+            "Боты магазина",
+            "⚪ Тестовый прокси",
+            _ADDRESS,
+            "штрафы: 2",
+            "боты: 3/20",
+            "бан: 02.01.2026 03:04 UTC",
         ]
     _assert_secret_is_hidden(env)
     old = env._data("pc:")
@@ -580,25 +595,65 @@ async def test_proxy_confirmation_sends_original_version_after_concurrent_change
 
 
 async def _open_add(env: Env, purpose: str = "Боты магазина") -> None:
+    if purpose != "Боты магазина":
+        await env.press("« Назад")
+        await env.press(purpose)
     await env.press("➕ Добавить прокси")
-    await env.press(purpose)
 
 
 @pytest.mark.req("R-II.18", "S-II.17")
 async def test_add_userbot_skips_capacity_and_is_strictly_one(
     monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
 ) -> None:
-    env, service = await _open(proxy)
+    userbot = replace(proxy, purpose="userbot", max_bindings=1, bot_count=0, bot_limit=1)
+    env, service = await _open(proxy, userbot, purpose=None)
     monkeypatch.setattr(Message, "delete", AsyncMock(return_value=True))
-    service.add.return_value = proxy.id
-    await _open_add(env, "Юзербот (1 сессия)")
+    service.add.return_value = userbot.id
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
+    assert env.buttons()[0] == f"🟢 — {userbot.label} ⚡2 0/1"
+    await env.press("➕ Добавить прокси")
     await env.send("Тестовый прокси")
     assert "Отправьте URL прокси" in env.text()  # capacity step skipped for userbot
     await env.send(_SECRET)
     service.add.assert_awaited_once_with(
         _SECRET, "Тестовый прокси", ACTOR, purpose="userbot", max_bindings=1
     )
+    assert "сессии: 0/1" in env.text()
     _assert_secret_is_hidden(env)
+    await env.press("« Назад")
+    assert f"🟢 — {userbot.label} ⚡2 0/1" in env.buttons()
+    assert not any("3/20" in button for button in env.buttons())
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_store_add_keeps_individual_capacity_and_returns_to_store_list(
+    monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
+) -> None:
+    # The global cap is not a maximum for the individual capacity input.
+    stored = replace(proxy, max_bindings=16, bot_limit=11)
+    env, service = await _open(stored, purpose=None, proxy_limit=11)
+    monkeypatch.setattr(Message, "delete", AsyncMock(return_value=True))
+    service.list_proxies.return_value = []
+    service.add.return_value = stored.id
+    await env.press("Боты магазина")
+    env.assert_html_heading("<b>Боты магазина</b>")
+    assert "Пул прокси пуст." in env.text()
+    await env.press("➕ Добавить прокси")
+    await env.send(stored.label or "")
+    assert "PROXY_MAX_BOTS_PER_IP=11." in env.text()
+    await env.send("16")
+    assert "Отправьте URL прокси" in env.text()
+    await env.send(_SECRET)
+    service.add.assert_awaited_once_with(
+        _SECRET, stored.label, ACTOR, purpose="store_bot", max_bindings=16
+    )
+    assert "боты: 3/11" in env.text()
+    service.list_proxies.return_value = [stored]
+    await env.press("« Назад")
+    env.assert_html_heading("<b>Боты магазина</b>")
+    assert f"🟢 — {stored.label} ⚡2 3/11" in env.buttons()
+    await env.press("« Назад")
+    env.assert_html_heading("<b>Прокси</b>")
 
 
 @pytest.mark.req("R-II.18")
@@ -611,7 +666,7 @@ async def test_capacity_input_accepts_only_positive_ascii_digits(
     service.add.return_value = proxy.id
     await _open_add(env)
     await env.send("Тестовый прокси")
-    assert "PROXY_MAX_BOTS_PER_IP" in env.text()  # the global cap is disclosed
+    assert "PROXY_MAX_BOTS_PER_IP=37." in env.text()  # the global cap is disclosed
     await env.send(bad)
     assert "Введите положительное число" in env.text()
     service.add.assert_not_awaited()
@@ -626,8 +681,7 @@ async def test_capacity_input_accepts_only_positive_ascii_digits(
 @pytest.mark.req("R-II.18")
 async def test_forged_purpose_item_is_rejected() -> None:
     # `when`/items are render-only: a forged item_id must not advance the flow.
-    env, service = await _open()
-    await env.press("➕ Добавить прокси")
+    env, service = await _open(purpose=None)
     forged = env._data("pp:store").replace("store", "bogus")
     await env.client.click(env.messages.last_message(), Forged(forged))
     assert "Выберите назначение прокси." in env.text()
@@ -639,10 +693,16 @@ async def test_edit_store_capacity_sends_version_and_new_limit(proxy: ProxySumma
     env, service = await _open(proxy)
     await _open_card(env, proxy)
     await env.press("✏️ Изменить")
-    assert "Назначение прокси: магазин." in env.text()
+    assert env.text().splitlines() == [
+        "<b>Назначение прокси</b>",
+        "Боты магазина",
+        "Выберите новое назначение.",
+        "Смена назначения занятого прокси запрещена.",
+    ]
     await env.press("Боты магазина")
     assert "Введите максимум ботов" in env.text()
-    assert "PROXY_MAX_BOTS_PER_IP" in env.text()
+    assert "PROXY_MAX_BOTS_PER_IP=37." in env.text()
+    assert "Использовать 37" in env.buttons()
     await env.send("5")
     service.update_proxy.assert_awaited_once_with(
         proxy.id, ACTOR, purpose="store_bot", max_bindings=5, expected=proxy.version
@@ -655,7 +715,7 @@ async def test_edit_to_userbot_applies_single_binding(proxy: ProxySummary) -> No
     env, service = await _open(proxy)
     await _open_card(env, proxy)
     await env.press("✏️ Изменить")
-    await env.press("Юзербот (1 сессия)")
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
     service.update_proxy.assert_awaited_once_with(
         proxy.id, ACTOR, purpose="userbot", max_bindings=1, expected=proxy.version
     )
@@ -675,7 +735,7 @@ async def test_edit_bans_are_localized(proxy: ProxySummary, code: str, notice: s
     service.update_proxy.side_effect = DomainError("internal", code=code)
     await _open_card(env, proxy)
     await env.press("✏️ Изменить")
-    await env.press("Юзербот (1 сессия)")
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
     assert notice in env.text()
     assert "internal" not in env.text()
     assert "Параметры прокси обновлены." not in env.text()
@@ -693,22 +753,185 @@ async def test_edit_window_denied_read_hides_data(proxy: ProxySummary) -> None:
     service.update_proxy.assert_not_awaited()
 
 
+async def test_edit_store_uses_current_global_capacity_snapshot(
+    monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
+) -> None:
+    env, service = await _open(proxy, proxy_limit=37)
+    await _open_card(env, proxy)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    limit = AsyncMock(return_value=43)
+    monkeypatch.setattr(proxies, "_global_capacity", limit)
+    service.require_manage.reset_mock()
+    service.get_proxy.reset_mock()
+    await env.press("Использовать 37")
+    assert service.require_manage.await_args_list[0].args == (ACTOR,)
+    assert service.get_proxy.await_args_list[0].args == (proxy.id, ACTOR)
+    assert limit.await_count == 1
+    service.update_proxy.assert_awaited_once_with(
+        proxy.id, ACTOR, purpose="store_bot", max_bindings=43, expected=proxy.version
+    )
+
+
+@pytest.mark.parametrize("failure", ["read", "write", "below_load"])
+async def test_edit_global_capacity_keeps_draft_only_on_read_failure(
+    proxy: ProxySummary, failure: str
+) -> None:
+    env, service = await _open(proxy)
+    await _open_card(env, proxy)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    edit = _stored_proxy_context(env)["dialog_data"]["edit"]
+    service.require_manage.reset_mock()
+    if failure == "read":
+        service.require_manage.side_effect = PermissionDeniedError("denied")
+    else:
+        service.update_proxy.side_effect = (
+            PermissionDeniedError("denied")
+            if failure == "write"
+            else DomainError("below load", code=PROXY_CAPACITY_BELOW_LOAD)
+        )
+    await env.press("Использовать 37")
+    assert "Параметры прокси обновлены." not in env.text()
+    if failure == "read":
+        assert _stored_proxy_context(env)["dialog_data"]["edit"] == edit
+    else:
+        assert "edit" not in _stored_proxy_context(env)["dialog_data"]
+        assert _stored_proxy_context(env)["state"] == "ProxiesSG:card"
+        assert "Параметры прокси обновлены." not in env.text()
+    assert service.require_manage.await_args_list[0].args == (ACTOR,)
+    if failure != "read":
+        service.update_proxy.assert_awaited_once_with(
+            proxy.id, ACTOR, purpose="store_bot", max_bindings=37, expected=proxy.version
+        )
+
+
+@pytest.mark.parametrize("target", ["store", "userbot"])
+async def test_edit_global_capacity_rejects_wrong_target_and_stale_callback(
+    proxy: ProxySummary, target: str
+) -> None:
+    env, service = await _open(proxy)
+    await _open_card(env, proxy)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    old_data = Forged(env._data("use_edit_cap"))
+    _stored_proxy_context(env)["dialog_data"]["edit"]["purpose"] = target
+    service.get_proxy.reset_mock()
+    await env.client.click(env.messages.last_message(), old_data)
+    assert "Использовать 37" not in env.buttons()
+    # The target check rejects before any mutation; only the getter re-reads the card.
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:edit_capacity"
+    service.update_proxy.assert_not_awaited()
+    await env.press("« Назад")
+    await env.client.click(env.messages.last_message(), old_data)
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:card"
+    service.update_proxy.assert_not_awaited()
+
+
+async def test_edit_free_userbot_to_store_uses_global_capacity(
+    monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
+) -> None:
+    userbot = replace(proxy, purpose="userbot", bot_count=0, bot_limit=1, max_bindings=1)
+    env, service = await _open(userbot, purpose="Подключение аккаунта Telegram (1 сессия)")
+    await _open_card(env, userbot)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    assert "Использовать 37" in env.buttons()
+    old_data = Forged(env._data("use_edit_cap"))
+    limit = AsyncMock(return_value=43)
+    monkeypatch.setattr(proxies, "_global_capacity", limit)
+    moved = replace(userbot, purpose="store_bot", bot_limit=43, max_bindings=43)
+    service.get_proxy.side_effect = None
+    service.get_proxy.return_value = moved
+    service.list_proxies.return_value = [moved]
+    await env.press("Использовать 37")
+    limit.assert_awaited_once()
+    service.update_proxy.assert_awaited_once_with(
+        userbot.id, ACTOR, purpose="store_bot", max_bindings=43, expected=userbot.version
+    )
+    assert "Параметры прокси обновлены." in env.text()
+    assert _stored_proxy_context(env)["dialog_data"]["pool_purpose"] == "store_bot"
+    # The old callback from the capacity step cannot re-apply from the card.
+    await env.client.click(env.messages.last_message(), old_data)
+    service.update_proxy.assert_awaited_once()
+
+
+@pytest.mark.parametrize("getter", [proxies._list, proxies._card])
+async def test_html_error_fallback_escapes_pending_notice(
+    monkeypatch: pytest.MonkeyPatch, getter: Any
+) -> None:
+    manager = AsyncMock(dialog_data={"pool_purpose": "store_bot"})
+    set_notice(manager, "Notice <>&")
+    error = DomainError("internal", code=PROXY_IN_USE)
+    monkeypatch.setattr(proxies, "_service", AsyncMock(side_effect=error))
+    monkeypatch.setattr(proxies, "_error", lambda _: "Error <>&")
+    result = await getter(manager)
+    assert result["text"] == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    assert "notice" not in manager.dialog_data
+
+
+async def test_proxy_card_without_ban_shows_dash(proxy: ProxySummary) -> None:
+    never_banned = replace(proxy, last_ban_at=None, strike_count=0)
+    env, _service_mock = await _open(never_banned)
+    await _open_card(env, never_banned)
+    assert env.text().splitlines()[-1] == "бан: —"
+
+
+async def test_edit_global_capacity_button_rechecks_permission_after_render(
+    proxy: ProxySummary,
+) -> None:
+    env, service = await _open(proxy)
+    await _open_card(env, proxy)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    service.require_manage.side_effect = PermissionDeniedError("denied")
+    await env.send("Обновить")
+    assert "Использовать 37" not in env.buttons()
+    assert "Нет доступа." in env.text()
+    service.update_proxy.assert_not_awaited()
+
+
 @pytest.mark.req("R-II.18", "S-II.17")
 async def test_userbot_card_shows_reservation_occupancy(proxy: ProxySummary) -> None:
     userbot = replace(
         proxy, purpose="userbot", max_bindings=1, reserved=True, bot_count=1, bot_limit=1
     )
-    env, _service_mock = await _open(userbot)
-    expected = f"{_ADDRESS} · юзербот · Активен · штрафы: 2 · сессии: 1/1"
-    assert any(expected in button for button in env.buttons())
+    env, _service_mock = await _open(userbot, purpose="Подключение аккаунта Telegram (1 сессия)")
+    assert "🟢 — Тестовый прокси ⚡2 1/1" in env.buttons()
+    await _open_card(env, userbot)
+    assert env.text().splitlines()[1:] == [
+        "Подключение аккаунта Telegram (1 сессия)",
+        "🟢 Тестовый прокси",
+        _ADDRESS,
+        "штрафы: 2",
+        "сессии: 1/1",
+        "бан: 02.01.2026 03:04 UTC",
+    ]
+
+
+async def test_proxy_card_escapes_dynamic_values_without_exposing_credentials(
+    proxy: ProxySummary,
+) -> None:
+    unsafe = replace(proxy, label="A&B<C", masked_url="socks5://proxy.invalid:1080?a=<b>&c=d")
+    env, _service_mock = await _open(unsafe)
+    await _open_card(env, unsafe)
+    assert env.text().splitlines()[1:] == [
+        "Боты магазина",
+        "🟢 —",
+        "socks5://proxy.invalid:1080?a=&lt;b&gt;&amp;c=d",
+        "штрафы: 2",
+        "боты: 3/20",
+        "бан: 02.01.2026 03:04 UTC",
+    ]
+    assert "user:pass" not in env.text()
+    assert "A&B<C" not in env.text()
 
 
 @pytest.mark.req("R-II.18")
 async def test_back_from_url_to_userbot_resets_stale_capacity(
     monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
 ) -> None:
-    # store -> capacity=5 -> url -> Back -> Back -> userbot: the stale capacity must not
-    # reach add() (userbot is strictly 1).
+    # Leaving the store add flow and starting a userbot add must not retain capacity=5.
     env, service = await _open(proxy)
     monkeypatch.setattr(Message, "delete", AsyncMock(return_value=True))
     service.add.return_value = proxy.id
@@ -716,12 +939,377 @@ async def test_back_from_url_to_userbot_resets_stale_capacity(
     await env.send("Тестовый прокси")
     await env.send("5")
     assert "Отправьте URL прокси" in env.text()
-    await env.press("« Назад")  # add_url -> add_label
-    await env.press("« Назад")  # add_label -> add_purpose
-    await env.press("Юзербот (1 сессия)")
+    await env.press("« Назад")  # add_url -> add_capacity
+    assert "Введите максимум ботов" in env.text()
+    await env.press("« Назад")  # add_capacity -> add_label
+    await env.press("« Назад")  # add_label -> list
+    await env.press("« Назад")  # list -> types
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
+    await env.press("➕ Добавить прокси")
     await env.send("Тестовый прокси")
     await env.send(_SECRET)
     service.add.assert_awaited_once_with(
         _SECRET, "Тестовый прокси", ACTOR, purpose="userbot", max_bindings=1
     )
     _assert_secret_is_hidden(env)
+
+
+async def test_proxy_types_filter_rows_and_reject_cross_type_selection(proxy: ProxySummary) -> None:
+    userbot = replace(
+        proxy,
+        id=uuid4(),
+        purpose="userbot",
+        label="А" * 54 + "Резерв",
+        version=ProxyVersion(PROXY_STATUS_BANNED, _MOMENT),
+        bot_count=0,
+        bot_limit=1,
+    )
+    quarantined = replace(
+        proxy,
+        id=uuid4(),
+        label="Карантин",
+        version=ProxyVersion(PROXY_STATUS_QUARANTINE, _MOMENT),
+        strike_count=12,
+        bot_count=7,
+        bot_limit=24,
+    )
+    env, service = await _open(proxy, userbot, quarantined, purpose=None)
+    env.assert_html_heading("<b>Прокси</b>")
+    assert "➕ Добавить прокси" not in env.buttons()
+    await env.press("Боты магазина")
+    assert f"🟢 — {proxy.label} ⚡2 3/20" in env.buttons()
+    assert "⚪ ⚠️ Карантин ⚡12 7/24" in env.buttons()
+    assert not any("Резерв" in button for button in env.buttons())
+    await env.forge(f"px:{proxy.id.hex}", proxy.id.hex, userbot.id.hex)
+    assert "<b>Боты магазина</b>" in env.text()
+    await env.press("« Назад")
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
+    assert f"⚪ ⛔ {'А' * 17}…Резерв ⚡2 0/1" in env.buttons()
+    assert not any("3/20" in button for button in env.buttons())
+    await env.press("➕ Добавить прокси")
+    assert "Введите название прокси" in env.text()
+    service.add.assert_not_awaited()
+
+
+async def test_proxy_type_selection_rechecks_permission() -> None:
+    env, service = await _open(purpose=None)
+    service.require_manage.side_effect = PermissionDeniedError("internal detail")
+    await env.press("Боты магазина")
+    assert "Нет доступа." in env.text()
+    service.list_proxies.assert_not_awaited()
+
+
+async def test_proxy_add_button_rechecks_permission_after_list_render(proxy: ProxySummary) -> None:
+    env, service = await _open(proxy)
+    service.require_manage.reset_mock()
+    service.require_manage.side_effect = PermissionDeniedError("internal detail")
+    service.list_proxies.side_effect = PermissionDeniedError("internal detail")
+    await env.press("➕ Добавить прокси")
+    assert service.require_manage.await_args_list[0].args == (ACTOR,)
+    assert "Нет доступа." in env.text()
+    assert "Введите название прокси" not in env.text()
+    assert "➕ Добавить прокси" not in env.buttons()
+    assert "internal detail" not in env.text()
+    service.add.assert_not_awaited()
+
+
+def _stored_proxy_context(env: Env) -> dict[str, Any]:
+    storage = env.client.dp.fsm.storage
+    assert isinstance(storage, MemoryStorage)
+    return next(
+        record.data
+        for record in storage.storage.values()
+        if str(record.data.get("state", "")).startswith("ProxiesSG:")
+    )
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_legacy_add_purpose_callback_opens_filtered_list_only_with_permission(
+    proxy: ProxySummary, allowed: bool
+) -> None:
+    env, service = await _open(proxy, purpose=None)
+    _stored_proxy_context(env)["state"] = "ProxiesSG:add_purpose"
+    if not allowed:
+        service.require_manage.side_effect = PermissionDeniedError("denied")
+    await env.press("Боты магазина")  # old persisted state and original pp:store callback
+    service.add.assert_not_awaited()
+    if allowed:
+        assert _stored_proxy_context(env)["state"] == "ProxiesSG:list"
+        assert f"🟢 — {proxy.label} ⚡2 3/20" in env.buttons()
+    else:
+        assert "Нет доступа." in env.text()
+        assert "Боты магазина" not in env.buttons()
+        service.list_proxies.assert_not_awaited()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_legacy_add_label_back_uses_current_list_transition(
+    proxy: ProxySummary, allowed: bool
+) -> None:
+    env, service = await _open(proxy)
+    await _open_add(env)
+    _stored_proxy_context(env)["dialog_data"].pop("pool_purpose")
+    assert env.buttons() == ["« Назад"]
+    legacy_data = env._data("list").removesuffix("list") + "purpose_back"
+    assert len(legacy_data.encode()) <= 64
+    service.list_proxies.reset_mock()
+    if not allowed:
+        service.require_manage.side_effect = PermissionDeniedError("denied")
+
+    await env.client.click(env.messages.last_message(), Forged(legacy_data))
+
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:list"
+    assert ("Боты магазина" in env.buttons()) is allowed
+    assert ("Нет доступа." in env.text()) is not allowed
+    service.list_proxies.assert_not_awaited()
+    service.add.assert_not_awaited()
+
+
+@pytest.mark.parametrize("window", ["list", "card"])
+async def test_old_proxy_windows_without_pool_purpose_return_to_type_picker(
+    proxy: ProxySummary, window: str
+) -> None:
+    env, service = await _open(proxy)
+    if window == "card":
+        await _open_card(env, proxy)
+    data = _stored_proxy_context(env)["dialog_data"]
+    data.pop("pool_purpose")
+    data["purpose"] = "store_bot"
+    service.list_proxies.reset_mock()
+    await env.press("« Назад" if window == "card" else "➕ Добавить прокси")
+    assert "Боты магазина" in env.buttons()
+    assert "➕ Добавить прокси" not in env.buttons()
+    service.list_proxies.assert_not_awaited()
+    await env.press("Боты магазина")
+    assert f"🟢 — {proxy.label} ⚡2 3/20" in env.buttons()
+
+
+async def test_old_proxy_list_without_pool_purpose_renders_picker_and_rechecks_permission(
+    proxy: ProxySummary,
+) -> None:
+    env, service = await _open(proxy)
+    data = _stored_proxy_context(env)["dialog_data"]
+    data.pop("pool_purpose")
+    data["purpose"] = "store_bot"
+    service.list_proxies.reset_mock()
+    await env.send("Обновить")
+    assert "Боты магазина" in env.buttons()
+    service.list_proxies.assert_not_awaited()
+    service.require_manage.side_effect = PermissionDeniedError("denied")
+    await env.press("Боты магазина")
+    assert "Нет доступа." in env.text()
+    assert "Боты магазина" not in env.buttons()
+    service.list_proxies.assert_not_awaited()
+
+
+async def test_proxy_pool_page_survives_card_back_but_resets_on_each_type_pick(
+    proxy: ProxySummary,
+) -> None:
+    store = [replace(proxy, id=uuid4(), label=f"Магазин {i}") for i in range(7)]
+    user = [
+        replace(
+            proxy, id=uuid4(), purpose="userbot", label=f"Аккаунт {i}", bot_count=0, bot_limit=1
+        )
+        for i in range(7)
+    ]
+    env, _service = await _open(*store, *user)
+    await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
+    assert any("Магазин 6" in button for button in env.buttons())
+    await _open_card(env, store[-1])
+    await env.press("« Назад")
+    assert any("Магазин 6" in button for button in env.buttons())
+    await env.press("« Назад")
+    await env.press("Боты магазина")
+    assert any("Магазин 0" in button for button in env.buttons())
+    await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
+    await env.press("« Назад")
+    await env.press("Подключение аккаунта Telegram (1 сессия)")
+    assert any("Аккаунт 0" in button for button in env.buttons())
+    assert not any("Аккаунт 6" in button for button in env.buttons())
+
+
+@pytest.mark.parametrize("userbot", [True, False])
+async def test_back_from_proxy_url_preserves_draft(proxy: ProxySummary, userbot: bool) -> None:
+    env, service = await _open(proxy)
+    await _open_add(env, "Подключение аккаунта Telegram (1 сессия)" if userbot else "Боты магазина")
+    await env.send("Черновик")
+    if not userbot:
+        await env.send("5")
+    assert "Отправьте URL прокси" in env.text()
+    await env.press("« Назад")
+    assert ("Введите название прокси" if userbot else "Введите максимум ботов") in env.text()
+    draft = _stored_proxy_context(env)["dialog_data"]
+    assert draft["label"] == "Черновик"
+    assert draft.get("capacity") == (None if userbot else 5)
+    service.add.assert_not_awaited()
+
+
+async def test_store_add_can_use_current_global_capacity(
+    monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary
+) -> None:
+    env, service = await _open(proxy, proxy_limit=37)
+    monkeypatch.setattr(Message, "delete", AsyncMock(return_value=True))
+    service.add.return_value = proxy.id
+    await _open_add(env)
+    await env.send("Черновик")
+    assert "Использовать 37" in env.buttons()
+
+    limit = AsyncMock(return_value=43)
+    monkeypatch.setattr(proxies, "_global_capacity", limit)
+    await env.press("Использовать 37")
+    assert "Отправьте URL прокси" in env.text()
+    assert _stored_proxy_context(env)["dialog_data"]["capacity"] == 43
+    limit.return_value = 59
+    await env.send(_SECRET)
+    service.add.assert_awaited_once_with(
+        _SECRET, "Черновик", ACTOR, purpose="store_bot", max_bindings=43
+    )
+
+
+async def test_use_global_capacity_rechecks_permission_after_render(proxy: ProxySummary) -> None:
+    env, service = await _open(proxy)
+    await _open_add(env)
+    await env.send("Черновик")
+    service.require_manage.reset_mock()
+    service.require_manage.side_effect = PermissionDeniedError("internal detail")
+    await env.press("Использовать 37")
+    assert service.require_manage.await_args_list[0].args == (ACTOR,)
+    assert "Нет доступа." in env.text()
+    assert "Использовать 37" not in env.buttons()
+    assert "capacity" not in _stored_proxy_context(env)["dialog_data"]
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_capacity"
+    service.add.assert_not_awaited()
+
+
+async def test_use_global_capacity_rejects_wrong_purpose_and_stale_callback(
+    proxy: ProxySummary,
+) -> None:
+    env, service = await _open(proxy)
+    await _open_add(env)
+    await env.send("Черновик")
+    old_data = Forged(env._data("use_cap"))
+    _stored_proxy_context(env)["dialog_data"]["purpose"] = "userbot"
+    await env.client.click(env.messages.last_message(), old_data)
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_capacity"
+    assert "Использовать 37" not in env.buttons()
+    await env.press("« Назад")
+    await env.client.click(env.messages.last_message(), old_data)
+    assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_label"
+    assert "capacity" not in _stored_proxy_context(env)["dialog_data"]
+    service.add.assert_not_awaited()
+
+
+async def test_old_pool_cancel_callback_closes_instead_of_showing_types(
+    proxy: ProxySummary,
+) -> None:
+    env, service = await _open(proxy)
+    assert env.buttons().count("« Назад") == 1
+    service.list_proxies.reset_mock()
+    await env.forge("types", "types", "__cancel__")
+    env.assert_html_heading("<b>Панель управления платформой</b>")
+    service.list_proxies.assert_not_awaited()
+
+
+@pytest.mark.parametrize("outcome", ["type_changed", "capacity_only", "error"])
+async def test_edit_proxy_preserves_page_unless_type_changes(
+    proxy: ProxySummary, outcome: str
+) -> None:
+    stores = [replace(proxy, id=uuid4(), label=f"Магазин {i}") for i in range(7)]
+    users = [
+        replace(proxy, id=uuid4(), purpose="userbot", label=f"Аккаунт {i}", bot_limit=1)
+        for i in range(7)
+    ]
+    env, service = await _open(*stores, *users)
+    await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
+    await _open_card(env, stores[-1])
+    await env.press("✏️ Изменить")
+    if outcome == "capacity_only":
+        await env.press("Боты магазина")
+        await env.send("8")
+    else:
+        if outcome == "error":
+            service.update_proxy.side_effect = DomainError("busy", code=PROXY_IN_USE)
+        else:
+            moved = replace(stores[-1], purpose="userbot", bot_limit=1)
+            service.list_proxies.return_value = [*stores[:-1], *users, moved]
+        await env.press("Подключение аккаунта Telegram (1 сессия)")
+    service.update_proxy.assert_awaited_once()
+    await env.press("« Назад")
+    if outcome == "type_changed":
+        assert "Аккаунт 0" in " ".join(env.buttons())
+        assert "Аккаунт 6" not in " ".join(env.buttons())
+    else:
+        assert "Магазин 6" in " ".join(env.buttons())
+        assert "Магазин 0" not in " ".join(env.buttons())
+
+
+@pytest.mark.parametrize("outcome", ["changed", "same", "stale", "read_denied", "write_denied"])
+async def test_legacy_edit_capacity_preserves_version_and_changes_pool_only_on_success(
+    monkeypatch: pytest.MonkeyPatch, proxy: ProxySummary, outcome: str
+) -> None:
+    target = proxy if outcome == "same" else replace(proxy, purpose="userbot", bot_limit=1)
+    source = "Боты магазина" if outcome == "same" else "Подключение аккаунта Telegram (1 сессия)"
+    source_rows = [replace(target, id=uuid4(), label=f"Исходный {i}") for i in range(6)]
+    stores = [replace(proxy, id=uuid4(), label=f"Магазин {i}") for i in range(7)]
+    env, service = await _open(*source_rows, target, *stores, purpose=source)
+    await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
+    await _open_card(env, target)
+    await env.press("✏️ Изменить")
+    await env.press("Боты магазина")
+    data = _stored_proxy_context(env)["dialog_data"]
+    data.pop("pool_purpose")
+    data["edit"].pop("original_purpose")
+    data["purpose"] = "store_bot"  # An unrelated add draft is not the source of truth.
+    service.get_proxy.reset_mock()
+    reset_page = AsyncMock(wraps=proxies._reset_pool_page)
+    monkeypatch.setattr(proxies, "_reset_pool_page", reset_page)
+    current = target
+    if outcome == "stale":
+        current = replace(
+            target, version=replace(target.version, updated_at=_MOMENT + timedelta(1))
+        )
+    service.get_proxy.side_effect = None
+    service.get_proxy.return_value = current
+    if outcome == "read_denied":
+        service.get_proxy.side_effect = PermissionDeniedError("denied")
+
+    async def update(
+        proxy_id: UUID, actor: int, *, purpose: str, max_bindings: int, expected: ProxyVersion
+    ) -> None:
+        service.get_proxy.assert_awaited_once_with(proxy_id, actor)
+        if outcome == "write_denied":
+            raise PermissionDeniedError("denied")
+        if expected != current.version:
+            raise DomainError("stale", code=PROXY_STATUS_CHANGED)
+        moved = replace(current, purpose=purpose, max_bindings=max_bindings, bot_limit=max_bindings)
+        service.get_proxy.return_value = moved
+        service.list_proxies.return_value = [*stores, moved, *source_rows]
+
+    service.update_proxy.side_effect = update
+    await env.send("8")
+
+    if outcome == "read_denied":
+        service.get_proxy.assert_any_await(target.id, ACTOR)
+        service.update_proxy.assert_not_awaited()
+    else:
+        service.update_proxy.assert_awaited_once_with(
+            target.id, ACTOR, purpose="store_bot", max_bindings=8, expected=target.version
+        )
+    if outcome == "changed":
+        assert data["pool_purpose"] == "store_bot"
+        reset_page.assert_awaited_once()
+        await env.press("« Назад")
+        assert "Магазин 0" in " ".join(env.buttons())
+        assert "Магазин 6" not in " ".join(env.buttons())
+    else:
+        assert "pool_purpose" not in data
+        reset_page.assert_not_awaited()
+        notice = {
+            "same": "Параметры прокси обновлены.",
+            "stale": _STALE,
+            "read_denied": "Нет доступа.",
+            "write_denied": "Нет доступа.",
+        }[outcome]
+        assert notice in env.text()
+        await env.press("« Назад")
+        assert _stored_proxy_context(env)["state"] == "ProxiesSG:types"

@@ -14,6 +14,7 @@ from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, StartMode, Window
 from aiogram_dialog.widgets.input import TextInput
@@ -51,6 +52,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
     compose,
+    compose_heading,
     denied_text,
     error_text,
     mutate,
@@ -161,7 +163,7 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     queries = await resolve(dialog_manager, IamAdminQueries)
     users = await queries.users()
     return {
-        "text": compose(dialog_manager, _("Сотрудники: {count}").format(count=len(users))),
+        "text": compose_heading(dialog_manager, _("Сотрудники: {count}").format(count=len(users))),
         "users": [(str(u.telegram_user_id), _user_label(u)) for u in users],
         "can_add": snapshot_of(dialog_manager).decide(USERS_MANAGE).allowed,
         "btn_add": _("Добавить сотрудника"),
@@ -229,7 +231,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     mutable = not is_self and not user.is_superuser
     status = mutable and snapshot.decide(USERS_MANAGE).allowed
     data.update(
-        text=compose(dialog_manager, *lines),
+        text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         is_active=status and user.is_active and not user.is_deleted,
         is_inactive=status and not user.is_active and not user.is_deleted,
         is_live=status and not user.is_deleted,
@@ -711,6 +713,7 @@ def staff_dialog() -> Dialog:
             SwitchTo(Format("{btn_add}"), id="u_add", state=StaffSG.add, when="can_add"),
             Cancel(Format("{btn_back}")),
             state=StaffSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -762,6 +765,7 @@ def staff_dialog() -> Dialog:
                 _back(StaffSG.list, "u_card_back"),
             ),
             state=StaffSG.card,
+            parse_mode=ParseMode.HTML,
             getter=card_getter,
         ),
         Window(

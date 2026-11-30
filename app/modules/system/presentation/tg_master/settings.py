@@ -36,6 +36,7 @@ from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
+    compose_heading,
     denied_text,
     error_text,
     mutate,
@@ -157,7 +158,7 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     return {
         **data,
         "allowed": True,
-        "text": compose(dialog_manager, *lines),
+        "text": compose_heading(dialog_manager, lines[0], *lines[1:]),
         "btn_maintenance": _("Выключить техработы") if on else _("Включить техработы"),
     }
 
@@ -355,6 +356,7 @@ def settings_dialog() -> Dialog:
             ),
             Cancel(Format("{btn_back}")),
             state=SettingsSG.main,
+            parse_mode=ParseMode.HTML,
             getter=main_getter,
         ),
         Window(

@@ -1,23 +1,28 @@
 """Drive the real shop and bot dialogs through aiogram-dialog test_tools."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram.enums import ParseMode
 from aiogram.fsm.state import State
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram_dialog import DialogManager
 from aiogram_dialog.api.entities import AccessSettings, Data, ShowMode, StartMode
 from aiogram_dialog.manager.manager import ManagerImpl
 from aiogram_dialog.utils import remove_intent_id
 
 from app.entrypoints.master_bot.texts import Texts
 from app.modules.bot_manager.models import Bot
+from app.modules.bot_manager.presentation.tg_master import bots
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG
-from app.modules.bot_manager.service import BotPage
+from app.modules.bot_manager.service import BotControlService, BotPage
 from app.modules.iam.permissions import BOTS_MANAGE, SEED_ROLE_PERMISSIONS, SEED_ROLES
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import EntityNotFoundError
+from app.shared_kernel.presentation.tg_master.common import NOTICE_KEY, set_notice
 from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, Forged, _tenant
 
 pytestmark = pytest.mark.req("R-II.8")
@@ -63,7 +68,7 @@ async def test_main_menu_has_no_bots_button_for_any_role(role: str) -> None:
         )
     env = Env(snapshot, [tenant])
     await env.start()
-    assert env.text() == Texts.main_menu_title()
+    assert env.text() == f"<b>{Texts.main_menu_title()}</b>"
     buttons = env.buttons()
     assert not any("Боты" in label for label in buttons)
     markup = env.messages.last_message().reply_markup
@@ -336,7 +341,7 @@ async def test_moderator_scope_rejects_foreign_start_data_and_bot_callback(
     assert "Операция недоступна" in env.text()
     service.page_for_tenant.assert_not_awaited()
     service.tenant_is_read_only.assert_not_awaited()
-    await env.press("Назад")
+    await env.press("« Назад")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_with(ACTOR, own.id, page=0)
     await env.forge("bt", own_bot.id.hex, foreign_bot_id.hex)
@@ -444,7 +449,7 @@ async def test_empty_bot_list_has_no_pager() -> None:
     await env.press("My shop (my-shop)")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_once_with(ACTOR, tenant.id, page=0)
-    assert set(env.buttons()) == {"➕ Добавить бота", "Назад"}
+    assert set(env.buttons()) == {"➕ Добавить бота", "« Назад"}
 
 
 async def test_shop_card_hides_bot_button_without_bots_manage() -> None:
@@ -477,3 +482,38 @@ async def test_read_only_bot_list_and_hidden_shop_entry() -> None:
     await env.press("🤖 Боты")
     assert "только просмотр" in env.text()
     assert "➕ Добавить бота" not in env.buttons()
+
+
+@pytest.mark.parametrize("window", [BotsSG.list, BotsSG.card], ids=["list", "card"])
+async def test_html_error_fallback_escapes_pending_notice(
+    monkeypatch: pytest.MonkeyPatch, window: State
+) -> None:
+    tenant = _tenant("My shop", "my-shop")
+    bot = Bot(id=uuid4(), status="stopped", is_active=False, name="Sample", username="sample_bot")
+    service = _service([bot])
+    env = Env(SUPER, [tenant], bot_control_service=service)
+    original_service = bots._service
+    dialog_data: dict[str, Any] | None = None
+
+    async def fail_in_target_window(manager: DialogManager) -> BotControlService:
+        nonlocal dialog_data
+        if manager.current_context().state != window:
+            return await original_service(manager)
+        dialog_data = manager.dialog_data
+        set_notice(manager, "Notice <>&")
+        raise EntityNotFoundError("Error <>&", code="bot_not_found")
+
+    monkeypatch.setattr(bots, "_service", fail_in_target_window)
+    monkeypatch.setattr(bots, "_error", str)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("My shop (my-shop)")
+    await env.press("🤖 Боты")
+    if window == BotsSG.card:
+        await env.press("⚪ Sample @sample_bot · выкл")
+        service.get_for_tenant.assert_awaited_once_with(ACTOR, tenant.id, bot.id)
+
+    assert env.text() == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    assert env.messages.last_parse_mode == ParseMode.HTML
+    assert dialog_data is not None
+    assert NOTICE_KEY not in dialog_data

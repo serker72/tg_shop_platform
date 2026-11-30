@@ -14,6 +14,7 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 import structlog
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
@@ -42,6 +43,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
     compose,
+    compose_heading,
     denied_text,
     error_text,
     mutate,
@@ -133,7 +135,7 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         _("Магазины: {count}").format(count=len(items)) if items else _("Нет доступных магазинов")
     )
     return {
-        "text": compose(dialog_manager, title),
+        "text": compose_heading(dialog_manager, title),
         "tenants": items,
         "can_manage": _can_manage(dialog_manager),
         "btn_create": _("Создать магазин"),
@@ -149,7 +151,7 @@ async def deleted_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
     tenants = await queries.deleted_tenants()
     title = _("Удалённые магазины: {count}").format(count=len(tenants))
     return {
-        "text": compose(dialog_manager, title),
+        "text": compose_heading(dialog_manager, title),
         "tenants": [(str(t.id), short(f"{t.name} ({t.slug})")) for t in tenants],
         **nav_texts(),
     }
@@ -197,7 +199,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     can_bots = snapshot_of(dialog_manager).decide("bots.manage", tenant.id).allowed
     can_mailings = snapshot_of(dialog_manager).decide("mailings.manage", tenant.id).allowed
     data.update(
-        text=compose(dialog_manager, *lines),
+        text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         can_manage=manage,
         is_live=manage and not tenant.is_deleted,
         is_active=manage and tenant.is_active and not tenant.is_deleted,
@@ -672,6 +674,7 @@ def tenants_dialog() -> Dialog:
             ),
             Cancel(Format("{btn_back}")),
             state=TenantsSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -685,6 +688,7 @@ def tenants_dialog() -> Dialog:
             ),
             _back(TenantsSG.list, "t_del_back"),
             state=TenantsSG.deleted,
+            parse_mode=ParseMode.HTML,
             getter=deleted_getter,
         ),
         Window(
@@ -728,6 +732,7 @@ def tenants_dialog() -> Dialog:
                 _back(TenantsSG.list, "t_card_back"),
             ),
             state=TenantsSG.card,
+            parse_mode=ParseMode.HTML,
             getter=card_getter,
         ),
         Window(

@@ -10,9 +10,11 @@ from __future__ import annotations
 from typing import Any, Final
 
 from aiogram import F, Router
+from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
+from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, StartMode, Window
 from aiogram_dialog.api.internal import CONTEXT_KEY
 from aiogram_dialog.widgets.kbd import Button, Column
@@ -72,7 +74,7 @@ _SECTION_DIALOGS: Final[dict[str, State]] = {
     "roles": RolesSG.list,
     "settings": SettingsSG.main,
     "logs": LogsSG.list,
-    "proxies": ProxiesSG.list,
+    "proxies": ProxiesSG.types,
 }
 
 
@@ -96,7 +98,7 @@ async def main_menu_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict
     snapshot: PermissionSnapshot = dialog_manager.middleware_data[SNAPSHOT_KEY]
     data: dict[str, Any] = {f"can_{k}": v for k, v in visible_sections(snapshot).items()}
     data.update(
-        title=Texts.main_menu_title(),
+        title=hbold(Texts.main_menu_title()),
         btn_shops=Texts.btn_shops(),
         btn_staff=Texts.btn_staff(),
         btn_roles=Texts.btn_roles(),
@@ -149,6 +151,7 @@ def build_main_menu_dialog() -> Dialog:
                 ),
             ),
             state=MainMenu.main,
+            parse_mode=ParseMode.HTML,
             getter=main_menu_getter,
         )
     )

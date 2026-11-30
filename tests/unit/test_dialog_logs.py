@@ -631,3 +631,66 @@ async def test_extreme_utc_start_bound_is_applied_and_displayed(zone: str, start
     assert f"Часовой пояс: {zone}" in env.text()
     assert f"Период: {utc_label} – " in env.text()
     assert f"{utc_label} | Master | @visitor | click" in env.text()
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_logs_back_exits_to_main_menu_without_reading_logs(revoked: bool) -> None:
+    repo = AsyncMock(spec=ActivityQueryRepository)
+    repo.search.return_value = Page([], None, None, False, 0)
+    env = Env(VIEWER, activity_repository=repo)
+    await env.start()
+    await env.press("Логи")
+    env.assert_html_heading("<b>Логи активности</b>")
+    assert "В меню" not in env.buttons()
+    if revoked:
+        env.snapshot = replace(VIEWER, role_permissions={})
+    assert env.buttons().count("« Назад") == 1
+    await env.press("« Назад")
+    env.assert_html_heading("<b>Панель управления платформой</b>")
+    assert ("Логи" in env.buttons()) is not revoked
+    repo.search.assert_awaited_once()
+
+
+def _assert_log_editor_navigation(env: Env, expected: str) -> None:
+    navigation = {"Назад", "« Назад", "Отмена", "В меню", "К фильтрам"}
+    assert [button for button in env.buttons() if button in navigation] == [expected]
+
+
+async def test_log_filter_editor_headings_and_back_actions() -> None:
+    repo = AsyncMock(spec=ActivityQueryRepository)
+    repo.search.return_value = Page([], None, None, False, 0)
+    options = AsyncMock()
+    options.page.return_value = ([], False)
+    env = Env(SUPER, activity_repository=repo, filter_options=options)
+    await env.start()
+    await env.press("Логи")
+    await env.press("Фильтры")
+    env.assert_html_heading("<b>Фильтры логов</b>")
+    _assert_log_editor_navigation(env, "Отмена")
+    await env.press("Пользователи")
+    env.assert_html_heading("<b>Пользователи</b>")
+    _assert_log_editor_navigation(env, "Назад")
+    await env.press("Telegram ID")
+    env.assert_html_heading("<b>Введите Telegram ID</b>")
+    _assert_log_editor_navigation(env, "Отмена")
+    assert "Пример: 123456789" in env.text()
+    await env.press("Отмена")
+    env.assert_html_heading("<b>Пользователи</b>")
+    _assert_log_editor_navigation(env, "Назад")
+    await env.press("Назад")
+    env.assert_html_heading("<b>Фильтры логов</b>")
+    _assert_log_editor_navigation(env, "Отмена")
+    await env.press("Боты")
+    await env.press("Бот магазина")
+    env.assert_html_heading("<b>Бот магазина</b> · 1")
+    _assert_log_editor_navigation(env, "Назад")
+    await env.press("Назад")
+    env.assert_html_heading("<b>Боты</b>")
+    _assert_log_editor_navigation(env, "Назад")
+    await env.press("Назад")
+    env.assert_html_heading("<b>Фильтры логов</b>")
+    _assert_log_editor_navigation(env, "Отмена")
+    repo.search.assert_awaited_once()
+    await env.press("Отмена")
+    env.assert_html_heading("<b>Логи активности</b>")
+    _assert_log_editor_navigation(env, "« Назад")

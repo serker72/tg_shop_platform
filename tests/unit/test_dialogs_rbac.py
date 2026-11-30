@@ -104,12 +104,28 @@ async def test_roles_section_needs_roles_manage() -> None:
 async def test_roles_list_marks_system_and_inactive() -> None:
     env = Env(
         ROLES_ADMIN,
-        roles=[make_role("Admin", "admin", system=True), make_role("Old", "old", active=False)],
+        roles=[
+            make_role("Admin", "admin", system=True),
+            make_role("Old", "old", active=False),
+            make_role("Support", "support"),
+        ],
     )
     await env.start()
+    env.assert_html_heading("<b>Панель управления платформой</b>")
     await env.press("Роли")
-    assert "Роли: 2" in env.text()
-    assert "🔒 Admin (admin)" in env.buttons() and "Old (old) ⏸" in env.buttons()
+    env.assert_html_heading("<b>Роли: 3</b>")
+    assert env.text().splitlines()[1:] == [
+        "🔒 — системная роль (набор прав только для просмотра)",
+        "⏸ — деактивирована",
+    ]
+    assert {"🔒 Admin (admin)", "Old (old) ⏸", "Support (support)"} <= set(env.buttons())
+
+
+async def test_role_card_escapes_dynamic_html_heading() -> None:
+    env = Env(ROLES_ADMIN, roles=[make_role("<i>Поддержка</i> & QA", "support")])
+    await _open_card(env, r"<i>Поддержка</i> & QA \(support\)")
+    env.assert_html_heading("<b>Роль: &lt;i&gt;Поддержка&lt;/i&gt; &amp; QA</b>")
+    assert "Slug: support" in env.text()
 
 
 # --- create / rename ---------------------------------------------------------------------

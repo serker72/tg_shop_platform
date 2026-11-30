@@ -17,6 +17,7 @@ from operator import itemgetter
 from typing import Any, Final
 from uuid import UUID
 
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.kbd import (
@@ -50,7 +51,7 @@ from app.modules.iam.service import PermissionService
 from app.modules.iam.snapshot import DecisionSource
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
-    compose,
+    compose_heading,
     denied_text,
     error_text,
     nav_texts,
@@ -124,7 +125,7 @@ def _page(manager: DialogManager, *lines: str, **data: Any) -> dict[str, Any]:
         "tenants": [],
         **_labels(),
         **data,
-        "text": compose(manager, *lines),
+        "text": compose_heading(manager, lines[0], *lines[1:]),
     }
 
 
@@ -364,6 +365,7 @@ def effective_dialog() -> Dialog:
             SwitchTo(Format("{btn_shops}"), id="ef_shops", state=EffectiveSG.tenant, when="ok"),
             Cancel(Format("{btn_back}")),
             state=EffectiveSG.list,
+            parse_mode=ParseMode.HTML,
             getter=general_getter,
         ),
         Window(
@@ -383,6 +385,7 @@ def effective_dialog() -> Dialog:
             ),
             Button(Format("{btn_general}"), id="ef_t_general", on_click=on_general),
             state=EffectiveSG.tenant,
+            parse_mode=ParseMode.HTML,
             getter=tenants_getter,
         ),
         Window(
@@ -391,6 +394,7 @@ def effective_dialog() -> Dialog:
             SwitchTo(Format("{btn_shops}"), id="efs_shops", state=EffectiveSG.tenant),
             Button(Format("{btn_general}"), id="efs_general", on_click=on_general),
             state=EffectiveSG.shop,
+            parse_mode=ParseMode.HTML,
             getter=shop_getter,
         ),
     )

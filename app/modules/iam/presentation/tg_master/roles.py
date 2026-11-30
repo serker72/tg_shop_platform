@@ -17,6 +17,7 @@ from collections import defaultdict
 from operator import itemgetter
 from typing import Any, Final, cast
 
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
@@ -47,6 +48,7 @@ from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
+    compose_heading,
     denied_text,
     error_text,
     mutate,
@@ -151,8 +153,11 @@ _EMPTY: Final[dict[str, Any]] = {
 }
 
 
-def _page(manager: DialogManager, *lines: str, **data: Any) -> dict[str, Any]:
-    return {**_EMPTY, **_labels(), **data, "text": compose(manager, *lines)}
+def _page(
+    manager: DialogManager, *lines: str, heading: bool = False, **data: Any
+) -> dict[str, Any]:
+    text = compose_heading(manager, lines[0], *lines[1:]) if heading else compose(manager, *lines)
+    return {**_EMPTY, **_labels(), **data, "text": text}
 
 
 def _denied(manager: DialogManager) -> dict[str, Any]:
@@ -198,7 +203,9 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return _page(
         dialog_manager,
         _("Роли: {count}").format(count=len(roles)),
-        _("🔒 — системная роль (набор прав только для просмотра), ⏸ — деактивирована."),
+        _("🔒 — системная роль (набор прав только для просмотра)"),
+        _("⏸ — деактивирована"),
+        heading=True,
         roles=[(str(r.id), _role_label(r)) for r in roles],
     )
 
@@ -225,6 +232,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return _page(
         dialog_manager,
         *lines,
+        heading=True,
         has_role=True,
         can_activate=custom and not role.is_active,
         can_deactivate=custom and role.is_active,
@@ -252,7 +260,7 @@ async def permissions_getter(dialog_manager: DialogManager, **kwargs: Any) -> di
             if names:
                 lines.append(f"\n{titles.get(module, module)}:")
                 lines.extend(f"• {name}" for name in names)
-        return _page(dialog_manager, *lines, has_role=True)
+        return _page(dialog_manager, *lines, heading=True, has_role=True)
     checked = set(_picker(dialog_manager).get_checked())
     editable = await _editable(dialog_manager)
     queries = await resolve(dialog_manager, IamAdminQueries)
@@ -282,6 +290,7 @@ async def permissions_getter(dialog_manager: DialogManager, **kwargs: Any) -> di
             module=titles.get(current, current)
         ),
         *fixed_lines,
+        heading=True,
         has_role=True,
         editable=True,
         modules=modules,
@@ -488,6 +497,7 @@ def roles_dialog() -> Dialog:
             SwitchTo(Format("{btn_create}"), id="r_create", state=RolesSG.create_name),
             Cancel(Format("{btn_back}")),
             state=RolesSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -542,6 +552,7 @@ def roles_dialog() -> Dialog:
                 _back(RolesSG.list, "r_card_back"),
             ),
             state=RolesSG.card,
+            parse_mode=ParseMode.HTML,
             getter=card_getter,
         ),
         Window(
@@ -583,6 +594,7 @@ def roles_dialog() -> Dialog:
             Button(Format("{btn_save}"), id="r_save", on_click=on_save, when="editable"),
             _back(RolesSG.card, "r_perms_back"),
             state=RolesSG.permissions,
+            parse_mode=ParseMode.HTML,
             getter=permissions_getter,
         ),
         Window(

@@ -4,19 +4,23 @@ import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from html import escape
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import structlog
+from aiogram.enums import ParseMode
 from aiogram.exceptions import ClientDecodeError, TelegramAPIError
 from aiogram.filters import Filter
 from aiogram.types import CallbackQuery, Message
+from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.widgets.common import ManagedScroll
 from aiogram_dialog.widgets.input import ManagedTextInput, MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, ScrollingGroup, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
+from app.core.config import Settings
 from app.core.i18n import gettext as _
 from app.core.proxy_url import PROXY_URL_SCHEMES
 from app.modules.bot_manager.models import (
@@ -44,7 +48,13 @@ from app.modules.bot_manager.proxy_service import (
 from app.modules.iam.permissions import PROXIES_MANAGE
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError
-from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    compose,
+    compose_heading,
+    resolve,
+    set_notice,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -91,7 +101,9 @@ def _error(error: DomainError) -> str:
         PROXY_STATUS_CHANGED: _("Карточка прокси устарела. Повторите действие."),
         PROXY_IN_USE: _("Нельзя сменить назначение занятого прокси."),
         PROXY_CAPACITY_BELOW_LOAD: _("Нельзя уменьшить ёмкость ниже текущей занятости."),
-        INVALID_PROXY_CAPACITY: _("Ёмкость должна быть положительным числом; для юзербота — 1."),
+        INVALID_PROXY_CAPACITY: _(
+            "Ёмкость должна быть положительным числом; для аккаунта Telegram — 1 сессия."
+        ),
         INVALID_PROXY_PURPOSE: _("Неизвестное назначение прокси."),
     }.get(error.code or "", _("Не удалось выполнить действие."))
 
@@ -105,7 +117,21 @@ def _status(status: str) -> str:
 
 
 def _purpose_name(purpose: str) -> str:
-    return {PROXY_PURPOSE_STORE_BOT: _("магазин"), PROXY_PURPOSE_USERBOT: _("юзербот")}[purpose]
+    return {
+        PROXY_PURPOSE_STORE_BOT: _("Боты магазина"),
+        PROXY_PURPOSE_USERBOT: _("Подключение аккаунта Telegram (1 сессия)"),
+    }[purpose]
+
+
+def _row(proxy: ProxySummary) -> str:
+    activity = "🟢" if proxy.status == PROXY_STATUS_ACTIVE else "⚪"
+    ban = {PROXY_STATUS_ACTIVE: "—", PROXY_STATUS_BANNED: "⛔", PROXY_STATUS_QUARANTINE: "⚠️"}[
+        proxy.status
+    ]
+    label = _display_label(proxy)
+    if len(label) > 24:
+        label = f"{label[:17]}…{label[-6:]}"
+    return f"{activity} {ban} {label} ⚡{proxy.strike_count} {proxy.bot_count}/{proxy.bot_limit}"
 
 
 def _display_label(proxy: ProxySummary) -> str:
@@ -116,17 +142,18 @@ def _display_label(proxy: ProxySummary) -> str:
         return "—"
 
 
-def _details(proxy: ProxySummary, *, html: bool) -> str:
+def _details(proxy: ProxySummary) -> str:
     moment = proxy.last_ban_at
     userbot = proxy.purpose == PROXY_PURPOSE_USERBOT
+    activity = "🟢" if proxy.status == PROXY_STATUS_ACTIVE else "⚪"
     return _(
-        "{label} · {address} · {purpose} · {status} · штрафы: {strikes} · "
-        "{kind}: {load}/{limit} · бан: {ban}"
+        "{purpose}\n{activity} {label}\n{address}\nштрафы: {strikes}\n"
+        "{kind}: {load}/{limit}\nбан: {ban}"
     ).format(
-        label=_display_label(proxy),
-        address=escape(proxy.masked_url) if html else proxy.masked_url,
-        purpose=_purpose_name(proxy.purpose),
-        status=_status(proxy.status),
+        purpose=escape(_purpose_name(proxy.purpose)),
+        activity=activity,
+        label=escape(_display_label(proxy)),
+        address=escape(proxy.masked_url),
         strikes=proxy.strike_count,
         kind=_("сессии") if userbot else _("боты"),
         load=proxy.bot_count,
@@ -147,13 +174,26 @@ async def _labels(**_kwargs: Any) -> dict[str, str]:
 
 async def _list(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
+    purpose = manager.dialog_data.get("pool_purpose")
+    if purpose not in PROXY_PURPOSES:
+        # Legacy lists may have a stale add draft, but no selected pool type.
+        return {**await _types_view(manager), "items": [], "can_add": False}
     try:
         proxies = await (await _service(manager)).list_proxies(actor_id(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "items": [], "can_add": False}
+        return {
+            "text": escape(compose(manager, _error(error))),
+            "items": [],
+            "purposes": [],
+            "can_add": False,
+        }
+    items = [(proxy.id.hex, _row(proxy)) for proxy in proxies if proxy.purpose == purpose]
     return {
-        "text": compose(manager, _("Прокси"), "" if proxies else _("Пул прокси пуст.")),
-        "items": [(proxy.id.hex, _details(proxy, html=False)) for proxy in proxies],
+        "text": compose(
+            manager, hbold(_purpose_name(purpose)), "" if items else _("Пул прокси пуст.")
+        ),
+        "items": items,
+        "purposes": [],
         "can_add": True,
     }
 
@@ -166,9 +206,14 @@ async def _current(manager: DialogManager) -> ProxySummary:
 async def _choose(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
 ) -> None:
+    if manager.dialog_data.get("pool_purpose") not in PROXY_PURPOSES:
+        await manager.switch_to(ProxiesSG.types)
+        return
     try:
         proxy_id = UUID(hex=item_id)
-        await (await _service(manager)).get_proxy(proxy_id, actor_id(manager))
+        proxy = await (await _service(manager)).get_proxy(proxy_id, actor_id(manager))
+        if proxy.purpose != manager.dialog_data.get("pool_purpose"):
+            return
     except ValueError:
         return
     except DomainError as error:
@@ -198,9 +243,9 @@ async def _card(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "actions": []}
+        return {"text": escape(compose(manager, _error(error))), "actions": []}
     return {
-        "text": compose(manager, _details(proxy, html=True)),
+        "text": compose(manager, hbold(_("Прокси")), _details(proxy)),
         "actions": [
             (key, _("Заблокировать") if action == "ban" else _("Активировать"))
             for key, action in _actions(proxy).items()
@@ -250,7 +295,7 @@ async def _confirmation(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     details = (
         f"{_display_label(proxy)} · {escape(proxy.masked_url)}"
         if pending["action"] == "ban"
-        else _details(proxy, html=True)
+        else _details(proxy)
     )
     return {
         "text": compose(manager, question, details),
@@ -290,23 +335,30 @@ async def _add(callback: CallbackQuery, widget: Button, manager: DialogManager) 
     except DomainError as error:
         await callback.answer(_error(error))
         return
-    for key in ("label", "purpose", "capacity"):
+    if manager.dialog_data.get("pool_purpose") not in PROXY_PURPOSES:
+        await manager.switch_to(ProxiesSG.types)
+        return
+    for key in ("label", "capacity"):
         manager.dialog_data.pop(key, None)
-    await manager.switch_to(ProxiesSG.add_purpose)
+    manager.dialog_data["purpose"] = manager.dialog_data["pool_purpose"]
+    await manager.switch_to(ProxiesSG.add_label)
 
 
 def _purpose_items() -> list[tuple[str, str]]:
-    return [("store", _("Боты магазина")), ("userbot", _("Юзербот (1 сессия)"))]
+    return [
+        ("store", _purpose_name(PROXY_PURPOSE_STORE_BOT)),
+        ("userbot", _purpose_name(PROXY_PURPOSE_USERBOT)),
+    ]
 
 
-async def _add_purpose_view(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+async def _types_view(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
         return {"text": compose(manager, _error(error)), "purposes": []}
     return {
-        "text": compose(manager, _("Выберите назначение прокси.")),
+        "text": compose(manager, hbold(_("Прокси")), _("Выберите назначение прокси.")),
         "purposes": _purpose_items(),
     }
 
@@ -317,17 +369,52 @@ async def _pick_purpose(
     # `when`/items are render-only: re-validate the item and the permission server-side.
     if item_id not in {"store", "userbot"}:
         return
+    if (
+        manager.current_context().state == ProxiesSG.list
+        and manager.dialog_data.get("pool_purpose") in PROXY_PURPOSES
+    ):
+        return
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
         await callback.answer(_error(error))
         return
-    # A capacity typed for a previous store choice must not leak into a userbot add.
-    manager.dialog_data.pop("capacity", None)
-    manager.dialog_data["purpose"] = (
+    manager.dialog_data["pool_purpose"] = (
         PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
     )
-    await manager.switch_to(ProxiesSG.add_label)
+    await manager.switch_to(ProxiesSG.list)
+    await _reset_pool_page(manager)
+
+
+async def _reset_pool_page(manager: DialogManager) -> None:
+    pool = cast("ManagedScroll", manager.find("pool"))
+    await pool.set_page(0)
+
+
+async def _back_from_card(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
+    purpose = manager.dialog_data.get("pool_purpose")
+    await manager.switch_to(ProxiesSG.list if purpose in PROXY_PURPOSES else ProxiesSG.types)
+
+
+async def _back_from_url(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
+    purpose = manager.dialog_data.get("purpose")
+    if purpose == PROXY_PURPOSE_STORE_BOT:
+        await manager.switch_to(ProxiesSG.add_capacity)
+    elif purpose == PROXY_PURPOSE_USERBOT:
+        await manager.switch_to(ProxiesSG.add_label)
+    else:
+        await manager.switch_to(ProxiesSG.types)
+
+
+async def _global_capacity(manager: DialogManager) -> int:
+    return (await resolve(manager, Settings)).proxy.proxy_max_bots_per_ip
+
+
+def _capacity_prompt(limit: int) -> str:
+    return _(
+        "Введите максимум ботов на прокси (только цифры, ≥ 1). "
+        "Действует также глобальный лимит PROXY_MAX_BOTS_PER_IP={limit}."
+    ).format(limit=limit)
 
 
 async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, str]:
@@ -335,19 +422,20 @@ async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, st
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error))}
+        return {"text": compose(manager, _error(error)), "use_global_capacity": ""}
+    use_global_capacity = ""
     if manager.current_context().state == ProxiesSG.add_label:
         text = _(
             "Введите название прокси (до 60 символов: буквы, цифры, пробел, дефис, подчёркивание)."
         )
     elif manager.current_context().state == ProxiesSG.add_capacity:
-        text = _(
-            "Введите максимум ботов на прокси (только цифры, ≥ 1). "
-            "Действует также глобальный лимит PROXY_MAX_BOTS_PER_IP."
-        )
+        limit = await _global_capacity(manager)
+        text = _capacity_prompt(limit)
+        if manager.dialog_data.get("purpose") == PROXY_PURPOSE_STORE_BOT:
+            use_global_capacity = _("Использовать {limit}").format(limit=limit)
     else:
         text = _("Отправьте URL прокси. Сообщение будет удалено перед сохранением.")
-    return {"text": compose(manager, text)}
+    return {"text": compose(manager, text), "use_global_capacity": use_global_capacity}
 
 
 async def _save_label(
@@ -373,6 +461,26 @@ async def _save_capacity(
     except DomainError as error:
         set_notice(manager, _error(error))
         return
+    await _advance_with_capacity(manager, value)
+
+
+async def _use_global_capacity(
+    callback: CallbackQuery, widget: Button, manager: DialogManager
+) -> None:
+    if (
+        manager.current_context().state != ProxiesSG.add_capacity
+        or manager.dialog_data.get("purpose") != PROXY_PURPOSE_STORE_BOT
+    ):
+        return
+    try:
+        await (await _service(manager)).require_manage(actor_id(manager))
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    await _advance_with_capacity(manager, await _global_capacity(manager))
+
+
+async def _advance_with_capacity(manager: DialogManager, value: int) -> None:
     manager.dialog_data["capacity"] = value
     await manager.switch_to(ProxiesSG.add_url)
 
@@ -438,7 +546,7 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
     try:
         # Do not cross the secret boundary with an exception or the original URL.
         service = await _service(manager)
-        purpose = manager.dialog_data.get("purpose", PROXY_PURPOSE_STORE_BOT)
+        purpose = manager.dialog_data["purpose"]
         proxy_id = await service.add(
             message.text or "",
             _label(manager.dialog_data["label"]),
@@ -458,7 +566,7 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
         _log.warning("proxy_url_input_failed")
         set_notice(manager, _("Не удалось выполнить действие."))
         return
-    for key in ("label", "purpose", "capacity"):
+    for key in ("label", "capacity", "purpose"):
         manager.dialog_data.pop(key, None)
     manager.dialog_data["proxy_id"] = proxy_id.hex
     await manager.switch_to(ProxiesSG.card)
@@ -471,13 +579,12 @@ async def _edit_purpose_view(dialog_manager: DialogManager, **_kwargs: Any) -> d
     except DomainError as error:
         return {"text": compose(manager, _error(error)), "purposes": []}
     return {
-        "text": compose(
+        "text": compose_heading(
             manager,
-            _("Назначение прокси: {purpose}. Выберите новое назначение.").format(
-                purpose=_purpose_name(proxy.purpose)
-            ),
+            _("Назначение прокси"),
+            _purpose_name(proxy.purpose),
+            _("Выберите новое назначение."),
             _("Смена назначения занятого прокси запрещена."),
-            _details(proxy, html=True),
         ),
         "purposes": _purpose_items(),
     }
@@ -491,11 +598,17 @@ async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
         return
     service = await _service(manager)
     expected = ProxyVersion(edit["status"], datetime.fromisoformat(edit["updated_at"]))
+    proxy_id = UUID(hex=manager.dialog_data["proxy_id"])
+    actor = actor_id(manager)
+    original = edit.get("original_purpose", manager.dialog_data.get("pool_purpose"))
     try:
+        if original not in PROXY_PURPOSES:
+            # Legacy drafts stored only the target purpose. Keep their original version.
+            original = (await service.get_proxy(proxy_id, actor)).purpose
         # The service re-checks proxies.manage, the version and the busy/capacity bans.
         await service.update_proxy(
-            UUID(hex=manager.dialog_data["proxy_id"]),
-            actor_id(manager),
+            proxy_id,
+            actor,
             purpose=edit["purpose"],
             max_bindings=max_bindings,
             expected=expected,
@@ -503,6 +616,9 @@ async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
     except DomainError as error:
         set_notice(manager, _error(error))
     else:
+        if original in PROXY_PURPOSES and original != edit["purpose"]:
+            manager.dialog_data["pool_purpose"] = edit["purpose"]
+            await _reset_pool_page(manager)
         set_notice(manager, _("Параметры прокси обновлены."))
     await manager.switch_to(ProxiesSG.card)
 
@@ -520,6 +636,7 @@ async def _edit_purpose(
     purpose = PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
     manager.dialog_data["edit"] = {
         "purpose": purpose,
+        "original_purpose": proxy.purpose,
         "status": proxy.status,
         "updated_at": proxy.version.updated_at.isoformat(),
     }
@@ -532,20 +649,47 @@ async def _edit_purpose(
 async def _edit_capacity_view(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, str]:
     manager = dialog_manager
     try:
+        await (await _service(manager)).require_manage(actor_id(manager))
         proxy = await _current(manager)
+        limit = await _global_capacity(manager)
     except DomainError as error:
-        return {"text": compose(manager, _error(error))}
+        return {"text": compose(manager, _error(error)), "use_global_capacity": ""}
+    edit = manager.dialog_data.get("edit", {})
+    # The button follows the TARGET type of the edit draft (userbot -> store included);
+    # the service still rejects changing a busy proxy or dropping below the live load.
+    use_global = (
+        _("Использовать {limit}").format(limit=limit)
+        if edit.get("purpose") == PROXY_PURPOSE_STORE_BOT
+        else ""
+    )
     return {
         "text": compose(
             manager,
-            _(
-                "Введите максимум ботов на прокси (только цифры, ≥ 1). "
-                "Действует также глобальный лимит PROXY_MAX_BOTS_PER_IP."
-            ),
+            _capacity_prompt(limit),
             _("Уменьшать ёмкость ниже текущей занятости нельзя."),
-            _details(proxy, html=True),
-        )
+            _details(proxy),
+        ),
+        "use_global_capacity": use_global,
     }
+
+
+async def _use_edit_global_capacity(
+    callback: CallbackQuery, widget: Button, manager: DialogManager
+) -> None:
+    edit = manager.dialog_data.get("edit", {})
+    if (
+        manager.current_context().state != ProxiesSG.edit_capacity
+        or edit.get("purpose") != PROXY_PURPOSE_STORE_BOT
+    ):
+        return
+    try:
+        await (await _service(manager)).require_manage(actor_id(manager))
+        await _current(manager)  # re-check read access and existence; purpose may differ
+        value = await _global_capacity(manager)
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    await _apply_edit(manager, max_bindings=value)
 
 
 async def _save_edit_capacity(
@@ -554,8 +698,28 @@ async def _save_edit_capacity(
     await _apply_edit(manager, max_bindings=value)
 
 
+def _type_picker() -> Column:
+    return Column(
+        Select(
+            Format("{item[1]}"),
+            id="pp",
+            item_id_getter=lambda item: item[0],
+            items="purposes",
+            on_click=_pick_purpose,
+        )
+    )
+
+
 def proxies_dialog() -> Dialog:
     return Dialog(
+        Window(
+            Format("{text}"),
+            _type_picker(),
+            Cancel(Format("{back}")),
+            state=ProxiesSG.types,
+            getter=_types_view,
+            parse_mode=ParseMode.HTML,
+        ),
         Window(
             Format("{text}"),
             ScrollingGroup(
@@ -572,10 +736,14 @@ def proxies_dialog() -> Dialog:
                 height=6,
                 hide_on_single_page=True,
             ),
+            _type_picker(),
             Button(Format("{add}"), id="add", on_click=_add, when="can_add"),
-            Cancel(Format("{back}")),
+            SwitchTo(Format("{back}"), id="types", state=ProxiesSG.types),
+            # Old pool messages still send __cancel__; when only hides the button.
+            Cancel(Format("{back}"), when=lambda *_: False),
             state=ProxiesSG.list,
             getter=_list,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             Format("{text}"),
@@ -589,24 +757,18 @@ def proxies_dialog() -> Dialog:
                 )
             ),
             SwitchTo(Format("{edit}"), id="edit", state=ProxiesSG.edit_purpose),
-            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.list),
+            Button(Format("{back}"), id="list", on_click=_back_from_card),
             state=ProxiesSG.card,
             getter=_card,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             Format("{text}"),
-            Column(
-                Select(
-                    Format("{item[1]}"),
-                    id="pp",
-                    item_id_getter=lambda item: item[0],
-                    items="purposes",
-                    on_click=_pick_purpose,
-                )
-            ),
-            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.list),
+            _type_picker(),
+            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.types),
             state=ProxiesSG.add_purpose,
-            getter=_add_purpose_view,
+            getter=_types_view,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             Format("{text}"),
@@ -617,7 +779,11 @@ def proxies_dialog() -> Dialog:
                 on_error=_bad_label,
                 filter=_CanEnterLabel(),
             ),
-            SwitchTo(Format("{back}"), id="purpose_back", state=ProxiesSG.add_purpose),
+            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.list),
+            # Accept Back from old add_label messages without rendering a second button.
+            SwitchTo(
+                Format("{back}"), id="purpose_back", state=ProxiesSG.list, when=lambda *_: False
+            ),
             state=ProxiesSG.add_label,
             getter=_prompt,
         ),
@@ -630,6 +796,12 @@ def proxies_dialog() -> Dialog:
                 on_error=_bad_capacity,
                 filter=_CanEnterLabel(),
             ),
+            Button(
+                Format("{use_global_capacity}"),
+                id="use_cap",
+                on_click=_use_global_capacity,
+                when="use_global_capacity",
+            ),
             SwitchTo(Format("{back}"), id="label_back", state=ProxiesSG.add_label),
             state=ProxiesSG.add_capacity,
             getter=_prompt,
@@ -637,7 +809,7 @@ def proxies_dialog() -> Dialog:
         Window(
             Format("{text}"),
             MessageInput(_receive_url),
-            SwitchTo(Format("{back}"), id="url_back", state=ProxiesSG.add_label),
+            Button(Format("{back}"), id="url_back", on_click=_back_from_url),
             state=ProxiesSG.add_url,
             getter=_prompt,
         ),
@@ -655,6 +827,7 @@ def proxies_dialog() -> Dialog:
             SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
             state=ProxiesSG.edit_purpose,
             getter=_edit_purpose_view,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             Format("{text}"),
@@ -665,9 +838,16 @@ def proxies_dialog() -> Dialog:
                 on_error=_bad_capacity,
                 filter=_CanEnterLabel(),
             ),
+            Button(
+                Format("{use_global_capacity}"),
+                id="use_edit_cap",
+                on_click=_use_edit_global_capacity,
+                when="use_global_capacity",
+            ),
             SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
             state=ProxiesSG.edit_capacity,
             getter=_edit_capacity_view,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             Format("{text}"),
@@ -681,6 +861,7 @@ def proxies_dialog() -> Dialog:
             SwitchTo(Format("{no}"), id="card", state=ProxiesSG.card),
             state=ProxiesSG.confirm,
             getter=_confirmation,
+            parse_mode=ParseMode.HTML,
         ),
         getter=_labels,
     )

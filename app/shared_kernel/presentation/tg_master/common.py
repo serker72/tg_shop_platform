@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from html import escape
 from typing import Any, Final, Protocol, runtime_checkable
 
 import structlog
+from aiogram.utils.markdown import hbold
 from aiogram_dialog import DialogManager
 from dishka.integrations.aiogram import CONTAINER_NAME
 
@@ -134,6 +136,13 @@ def compose(manager: DialogManager, *lines: str) -> str:
     notice = manager.dialog_data.pop(NOTICE_KEY, "") or ""
     body = "\n".join(line for line in lines if line)
     return f"{notice}\n\n{body}" if notice else body
+
+
+def compose_heading(manager: DialogManager, title: str, *lines: str) -> str:
+    """Like compose, but render a bold title and escape all plain-text content."""
+    notice = manager.dialog_data.pop(NOTICE_KEY, "") or ""
+    body = "\n".join((hbold(title), *(escape(line) for line in lines if line)))
+    return f"{escape(notice)}\n\n{body}" if notice else body
 
 
 def nav_texts() -> dict[str, Any]:

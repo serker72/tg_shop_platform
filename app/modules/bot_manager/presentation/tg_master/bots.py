@@ -1,10 +1,12 @@
 """Tenant-scoped bot management dialog."""
 
 from collections.abc import Awaitable, Callable
+from html import escape
 from typing import Any
 from uuid import UUID
 
 import structlog
+from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ContentType, Message
 from aiogram_dialog import Dialog, DialogManager, Window
@@ -26,7 +28,13 @@ from app.modules.bot_manager.presentation.tg_master.states import BotsSG
 from app.modules.bot_manager.service import BotControlService
 from app.modules.iam.presentation.tg_master.common import load_tenant
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
-from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    compose,
+    compose_heading,
+    resolve,
+    set_notice,
+)
 
 ICONS = {"running": "🟢", "starting": "🟡", "stopped": "⚪", "invalid_token": "🔑", "error": "🔴"}
 
@@ -89,7 +97,7 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         page = await service.page_for_tenant(actor, tenant, page=manager.dialog_data.get("page", 0))
     except DomainError as error:
         manager.dialog_data["page"] = 0
-        return {"text": compose(manager, _error(error)), "items": [], "can_mutate": False}
+        return {"text": escape(compose(manager, _error(error))), "items": [], "can_mutate": False}
     manager.dialog_data["page"] = page.index
     items = [
         (
@@ -101,7 +109,7 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     ]
     title = _("Боты (только просмотр)") if page.read_only else _("Боты")
     return {
-        "text": compose(manager, title),
+        "text": compose_heading(manager, title),
         "items": items,
         "can_mutate": not page.read_only,
         "has_prev": page.index > 0,
@@ -158,14 +166,14 @@ async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         proxy = await service.proxy_display(bot)
     except DomainError as error:
         return {
-            "text": compose(manager, _error(error)),
+            "text": escape(compose(manager, _error(error))),
             "can_mutate": False,
             "card_items": [],
             "can_start": False,
             "can_stop": False,
         }
     return {
-        "text": compose(
+        "text": compose_heading(
             manager,
             _label(bot),
             f"Telegram ID: {bot.telegram_bot_id}",
@@ -300,6 +308,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         "add": _("➕ Добавить бота"),
         "back": _("Назад"),
+        "back_root": _("« Назад"),
         "copy": _("Скопировать /newbot"),
         "enter": _("Ввести токен"),
         "token": _("Отправьте токен"),
@@ -357,8 +366,9 @@ def bots_dialog() -> Dialog:
                 on_click=_enter(BotsSG.add_instruction),
                 when="can_mutate",
             ),
-            Cancel(back),
+            Cancel(Format("{back_root}")),
             state=BotsSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -420,6 +430,7 @@ def bots_dialog() -> Dialog:
             ),
             SwitchTo(back, id="back", state=BotsSG.list),
             state=BotsSG.card,
+            parse_mode=ParseMode.HTML,
             getter=card_getter,
         ),
         Window(

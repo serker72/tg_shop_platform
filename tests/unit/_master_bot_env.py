@@ -12,16 +12,19 @@ import re
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 from aiogram import Dispatcher
+from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import InlineKeyboardButton, Message
 from aiogram_dialog import setup_dialogs
 from aiogram_dialog.test_tools import BotClient, MockMessageManager
 from aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator
 
+from app.core.config import ProxySettings, Settings
 from app.entrypoints.master_bot.menu import build_menu_router
 from app.entrypoints.master_bot.middlewares import SNAPSHOT_KEY
 from app.modules.iam.admin_service import (
@@ -188,7 +191,10 @@ class CheckedMessageManager(MockMessageManager):
     """Fails a test as soon as a rendered button carries ``callback_data`` longer than the
     Telegram limit (Telegram rejects such a keyboard with ``BUTTON_DATA_INVALID``)."""
 
+    last_parse_mode: ParseMode | str | None = None
+
     async def show_message(self, bot: Any, new_message: Any, old_message: Any) -> Any:
+        self.last_parse_mode = new_message.parse_mode
         markup = new_message.reply_markup
         for row in getattr(markup, "inline_keyboard", None) or []:
             for button in row:
@@ -260,6 +266,7 @@ class Env:
         bot: Any | None = None,
         click_log: Any | None = None,
         default_timezone: str = "UTC",
+        proxy_limit: int = 20,
     ) -> None:
         self.snapshot = snapshot
         self.store: dict[UUID, SimpleNamespace] = {t.id: t for t in tenants or []}
@@ -327,6 +334,17 @@ class Env:
             {
                 BotControlService: bot_control_service,
                 ProxyPoolService: proxy_pool_service,
+                **(
+                    {
+                        Settings: MagicMock(
+                            spec=Settings,
+                            proxy=ProxySettings(proxy_max_bots_per_ip=proxy_limit),
+                            default_timezone=default_timezone,
+                        )
+                    }
+                    if proxy_pool_service is not None
+                    else {}
+                ),
                 MailingService: mailing_service,
                 StorageService: storage,
                 TenantAdminService: self.tenants,
@@ -426,6 +444,10 @@ class Env:
 
     def text(self) -> str:
         return str(self.messages.last_message().text)
+
+    def assert_html_heading(self, expected: str) -> None:
+        assert self.messages.last_parse_mode == ParseMode.HTML
+        assert self.text().split("\n", 1)[0] == expected
 
     def buttons(self) -> list[str]:
         markup = self.messages.last_message().reply_markup

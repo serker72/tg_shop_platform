@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from html import escape
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import structlog
+from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     BufferedInputFile,
@@ -42,7 +44,13 @@ from app.modules.mailings.presentation.tg_master.states import MailingsSG
 from app.modules.mailings.service import MEDIA_MAX_BYTES, PHOTO_MAX_BYTES, MailingService
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, StorageError
 from app.shared_kernel.domain.storage import StorageService
-from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    compose,
+    compose_heading,
+    resolve,
+    set_notice,
+)
 
 PAGE_SIZE = 8
 #: R5-a: Bot API getFile limit is 20 MB; pre-check before download (service keeps 50 MB).
@@ -152,12 +160,12 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         )
     except DomainError as error:
         manager.dialog_data["page"] = 0
-        return {"text": compose(manager, _error(error)), "items": [], "can_mutate": False}
+        return {"text": escape(compose(manager, _error(error))), "items": [], "can_mutate": False}
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages - 1)
     manager.dialog_data["page"] = page
     return {
-        "text": compose(manager, _("Рассылки")),
+        "text": compose_heading(manager, _("Рассылки")),
         "items": [
             (
                 m.id.hex,
@@ -200,9 +208,9 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
         )
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "can_launch": False}
+        return {"text": escape(compose(manager, _error(error))), "can_launch": False}
     return {
-        "text": compose(
+        "text": compose_heading(
             manager,
             _("Рассылка {icon} {status}").format(
                 icon=STATUS_ICONS.get(mailing.status, "•"), status=mailing.status
@@ -525,6 +533,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         "add": _("➕ Новая рассылка"),
         "back": _("Назад"),
+        "back_root": _("« Назад"),
         "text_prompt": _("Отправьте текст рассылки:"),
         "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
         "skip_media": _("Без медиа"),
@@ -552,8 +561,9 @@ def mailings_dialog() -> Dialog:
                 Button(Format(">"), id="next", on_click=_change_page(1), when="has_next"),
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            Cancel(back),
+            Cancel(Format("{back_root}")),
             state=MailingsSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -561,6 +571,7 @@ def mailings_dialog() -> Dialog:
             Button(Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"),
             SwitchTo(back, id="back", state=MailingsSG.list),
             state=MailingsSG.report,
+            parse_mode=ParseMode.HTML,
             getter=report_getter,
         ),
         Window(

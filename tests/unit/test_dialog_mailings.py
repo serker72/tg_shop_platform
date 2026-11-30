@@ -15,11 +15,17 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram.enums import ParseMode
+from aiogram.fsm.state import State
+from aiogram_dialog import DialogManager
 
 from app.modules.iam.snapshot import PermissionSnapshot
+from app.modules.mailings.presentation.tg_master import buttons as buttons_ui
 from app.modules.mailings.presentation.tg_master import mailings as ui
-from app.modules.mailings.service import PHOTO_MAX_BYTES
+from app.modules.mailings.presentation.tg_master.states import MailingsSG
+from app.modules.mailings.service import PHOTO_MAX_BYTES, MailingService
 from app.shared_kernel.domain.exceptions import EntityNotFoundError, ValidationError
+from app.shared_kernel.presentation.tg_master.common import NOTICE_KEY, set_notice
 from tests.unit._master_bot_env import ACTOR, Env, _tenant
 
 pytestmark = pytest.mark.req("R-II.19", "S-II.18")
@@ -434,3 +440,48 @@ def test_media_cache_ttl_evicts_abandoned_entries(monkeypatch: pytest.MonkeyPatc
     assert ui._media_cache_get("tok") is None
     assert "tok" not in ui._MEDIA_CACHE
     ui._MEDIA_CACHE.clear()
+
+
+@pytest.mark.parametrize("window", [MailingsSG.list, MailingsSG.report], ids=["list", "report"])
+async def test_html_error_fallback_escapes_pending_notice(
+    monkeypatch: pytest.MonkeyPatch, window: State
+) -> None:
+    tenant = _tenant("Shop", "shop")
+    mailing = _mailing(tenant.id)
+    service = _service(tenant.id, mailings=[mailing])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    original_service = ui._service
+    dialog_data: dict[str, Any] | None = None
+
+    async def fail_in_target_window(manager: DialogManager) -> MailingService:
+        nonlocal dialog_data
+        if manager.current_context().state != window:
+            return await original_service(manager)
+        dialog_data = manager.dialog_data
+        set_notice(manager, "Notice <>&")
+        raise EntityNotFoundError("Error <>&", code="mailing_not_found")
+
+    monkeypatch.setattr(ui, "_service", fail_in_target_window)
+    monkeypatch.setattr(ui, "_error", str)
+    await _open(env, "📨 Рассылки")
+    if window == MailingsSG.report:
+        await env.press("✅ 12.12 00:00 · 4/5")
+        service.get_mailing.assert_awaited_once_with(ACTOR, mailing.id)
+
+    assert env.text() == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    assert env.messages.last_parse_mode == ParseMode.HTML
+    assert dialog_data is not None
+    assert NOTICE_KEY not in dialog_data
+
+
+async def test_buttons_html_error_fallback_escapes_pending_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = AsyncMock(dialog_data={})
+    set_notice(manager, "Notice <>&")
+    error = EntityNotFoundError("not found", code="tenant_not_found")
+    monkeypatch.setattr(buttons_ui, "_service", AsyncMock(side_effect=error))
+    monkeypatch.setattr(buttons_ui, "_error", lambda _: "Error <>&")
+    result = await buttons_ui.list_getter(manager)
+    assert result["text"] == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    assert "notice" not in manager.dialog_data

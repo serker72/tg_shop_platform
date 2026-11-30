@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, time
 from operator import itemgetter
 from typing import Any, Final
 
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
@@ -50,6 +51,7 @@ from app.modules.iam.presentation.tg_master.states import OverridesSG
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
+    compose_heading,
     denied_text,
     error_text,
     mutate,
@@ -154,9 +156,12 @@ _EMPTY: Final[dict[str, Any]] = {
 
 
 def _page(manager: DialogManager, *lines: str, **data: Any) -> dict[str, Any]:
-    text = compose(manager, *lines)
-    if len(text) > TEXT_LIMIT:
-        text = text[: TEXT_LIMIT - 1] + "…"
+    if manager.current_context().state in (OverridesSG.list, OverridesSG.item):
+        body = "\n".join(line for line in lines[1:] if line)
+        limit = max(1, TEXT_LIMIT - len(lines[0]) - 1)
+        text = compose_heading(manager, lines[0], short(body, limit))
+    else:
+        text = short(compose(manager, *lines), TEXT_LIMIT)
     return {**_EMPTY, **_labels(), **data, "text": text}
 
 
@@ -599,6 +604,7 @@ def overrides_dialog() -> Dialog:
             Button(Format("{btn_add}"), id="ov_add", on_click=on_add, when="ok"),
             Cancel(Format("{btn_back}")),
             state=OverridesSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(
@@ -609,6 +615,7 @@ def overrides_dialog() -> Dialog:
                 _back(OverridesSG.list, "ov_item_back"),
             ),
             state=OverridesSG.item,
+            parse_mode=ParseMode.HTML,
             getter=item_getter,
         ),
         Window(

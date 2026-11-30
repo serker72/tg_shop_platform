@@ -11,9 +11,10 @@ class BotsSG(StatesGroup):
 
 
 class ProxiesSG(StatesGroup):
+    types = State()
     list = State()
     card = State()
-    add_purpose = State()
+    add_purpose = State()  # Legacy state name persisted by aiogram-dialog in Redis.
     add_label = State()
     add_capacity = State()
     add_url = State()

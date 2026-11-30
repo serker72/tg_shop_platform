@@ -7,9 +7,11 @@ milestone II - the other types are created as stubs marked "available later".
 
 from __future__ import annotations
 
+from html import escape
 from typing import Any
 from uuid import UUID
 
+from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
@@ -22,7 +24,13 @@ from app.modules.mailings.models import BUTTON_TYPE_LINK, MAILING_BUTTON_TYPES
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG
 from app.modules.mailings.service import MailingService
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
-from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    compose,
+    compose_heading,
+    resolve,
+    set_notice,
+)
 
 
 def _uuid(value: object) -> UUID:
@@ -77,9 +85,9 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         service = await _service(manager)
         buttons = await service.list_buttons(actor_id(manager), _tenant(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "items": [], "can_mutate": False}
+        return {"text": escape(compose(manager, _error(error))), "items": [], "can_mutate": False}
     return {
-        "text": compose(manager, _("Кнопки рассылок")),
+        "text": compose_heading(manager, _("Кнопки рассылок")),
         "items": [(b.id.hex, _row_label(b.label, b.button_type)) for b in buttons],
         "can_mutate": True,
     }
@@ -181,6 +189,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         "add": _("➕ Добавить кнопку"),
         "back": _("Назад"),
+        "back_root": _("« Назад"),
         "yes": _("Да, удалить"),
         "no": _("Нет"),
     }
@@ -199,8 +208,9 @@ def buttons_dialog() -> Dialog:
                 page_size=0,
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            Cancel(back),
+            Cancel(Format("{back_root}")),
             state=MailingButtonsSG.list,
+            parse_mode=ParseMode.HTML,
             getter=list_getter,
         ),
         Window(

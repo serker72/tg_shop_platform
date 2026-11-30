@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-30 14:50+0300\n"
+"POT-Creation-Date: 2026-11-30 17:47+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -71,14 +71,20 @@ msgstr "Username"
 
 #, python-brace-format
 msgid ""
-"{label} · {address} · {purpose} · {status} · штрафы: {strikes} · {kind}: "
-"{load}/{limit} · бан: {ban}"
+"{purpose}\n"
+"{activity} {label}\n"
+"{address}\n"
+"штрафы: {strikes}\n"
+"{kind}: {load}/{limit}\n"
+"бан: {ban}"
 msgstr ""
 
 msgid "« Назад"
 msgstr ""
 
-msgid "Ёмкость должна быть положительным числом; для юзербота — 1."
+msgid ""
+"Ёмкость должна быть положительным числом; для аккаунта Telegram — 1 "
+"сессия."
 msgstr ""
 
 msgid "Активен"
@@ -126,9 +132,6 @@ msgstr "Боты магазина будут запущены автоматич
 msgid "Бухгалтерия"
 msgstr ""
 
-msgid "В меню"
-msgstr ""
-
 msgid ""
 "Введите ID чата числом, например -1001234567890, или «-», чтобы очистить."
 " Бот магазина должен быть участником этого чата."
@@ -148,18 +151,16 @@ msgid "Введите slug: латиница в нижнем регистре, �
 msgstr ""
 
 #, python-brace-format
-msgid ""
-"Введите {field}\n"
-"Текущее: {current}\n"
-"Пример: {example}"
+msgid "Введите {field}"
 msgstr ""
 
 msgid "Введите город, IANA zone или смещение (например +2)"
 msgstr ""
 
+#, python-brace-format
 msgid ""
 "Введите максимум ботов на прокси (только цифры, ≥ 1). Действует также "
-"глобальный лимит PROXY_MAX_BOTS_PER_IP."
+"глобальный лимит PROXY_MAX_BOTS_PER_IP={limit}."
 msgstr ""
 
 msgid "Введите название магазина (до 128 символов)"
@@ -225,6 +226,9 @@ msgid "Выберите модуль."
 msgstr ""
 
 msgid "Выберите назначение прокси."
+msgstr ""
+
+msgid "Выберите новое назначение."
 msgstr ""
 
 msgid "Выберите последний день действия (до 23:59:59 UTC) или «Бессрочно»."
@@ -362,6 +366,10 @@ msgstr ""
 msgid "Изменить"
 msgstr ""
 
+#, python-brace-format
+msgid "Использовать {limit}"
+msgstr ""
+
 msgid "Истёкшие персональные права:"
 msgstr ""
 
@@ -485,8 +493,7 @@ msgstr ""
 msgid "Название: от 1 до 128 символов."
 msgstr ""
 
-#, python-brace-format
-msgid "Назначение прокси: {purpose}. Выберите новое назначение."
+msgid "Назначение прокси"
 msgstr ""
 
 msgid "Настройки"
@@ -732,6 +739,9 @@ msgid "Персональные права сотрудника {id}"
 msgstr ""
 
 msgid "Подкатегория"
+msgstr ""
+
+msgid "Подключение аккаунта Telegram (1 сессия)"
 msgstr ""
 
 msgid "Поиск"
@@ -1038,6 +1048,12 @@ msgid "Текущее значение: {value}"
 msgstr ""
 
 #, python-brace-format
+msgid ""
+"Текущее: {current}\n"
+"Пример: {example}"
+msgstr ""
+
+#, python-brace-format
 msgid "Технические работы: {state}"
 msgstr ""
 
@@ -1160,9 +1176,6 @@ msgstr ""
 msgid "Этот slug уже занят (в том числе удалённым магазином)."
 msgstr ""
 
-msgid "Юзербот (1 сессия)"
-msgstr ""
-
 msgid "Язык не найден или отключён."
 msgstr ""
 
@@ -1229,9 +1242,6 @@ msgstr ""
 msgid "истекло"
 msgstr ""
 
-msgid "магазин"
-msgstr ""
-
 msgid "магазин вне вашей области"
 msgstr ""
 
@@ -1283,7 +1293,7 @@ msgstr ""
 msgid "удалён — прав нет"
 msgstr ""
 
-msgid "юзербот"
+msgid "⏸ — деактивирована"
 msgstr ""
 
 msgid "⏹ Остановить"
@@ -1322,7 +1332,7 @@ msgstr ""
 msgid "🔑 Заменить токен"
 msgstr ""
 
-msgid "🔒 — системная роль (набор прав только для просмотра), ⏸ — деактивирована."
+msgid "🔒 — системная роль (набор прав только для просмотра)"
 msgstr ""
 
 msgid "🔘 Кнопки рассылок"
@@ -1436,5 +1446,53 @@ msgstr ""
 #~ "{label} · {address} · {status} · "
 #~ "штрафы: {strikes} · боты: {load}/{limit} "
 #~ "· бан: {ban}"
+#~ msgstr ""
+
+#~ msgid "Ёмкость должна быть положительным числом; для юзербота — 1."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Введите {field}\n"
+#~ "Текущее: {current}\n"
+#~ "Пример: {example}"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Введите максимум ботов на прокси (только"
+#~ " цифры, ≥ 1). Действует также "
+#~ "глобальный лимит PROXY_MAX_BOTS_PER_IP."
+#~ msgstr ""
+
+#~ msgid "Назначение прокси: {purpose}. Выберите новое назначение."
+#~ msgstr ""
+
+#~ msgid "Юзербот (1 сессия)"
+#~ msgstr ""
+
+#~ msgid "магазин"
+#~ msgstr ""
+
+#~ msgid "юзербот"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "🔒 — системная роль (набор прав "
+#~ "только для просмотра), ⏸ — "
+#~ "деактивирована."
+#~ msgstr ""
+
+#~ msgid "В меню"
+#~ msgstr ""
+
+#~ msgid "К фильтрам"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "{label} · {address} · {purpose} · "
+#~ "{status} · штрафы: {strikes} · {kind}:"
+#~ " {load}/{limit} · бан: {ban}"
+#~ msgstr ""
+
+#~ msgid "Назначение прокси: {purpose}."
 #~ msgstr ""
 

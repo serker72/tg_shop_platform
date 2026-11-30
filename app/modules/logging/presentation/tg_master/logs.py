@@ -297,7 +297,7 @@ def _buttons() -> dict[str, str]:
         **_titles(),
         "filters": _("Фильтры"),
         "export": _("Экспорт TXT"),
-        "close": _("В меню"),
+        "close": _("« Назад"),
         "cancel": _("Отмена"),
         "apply": _("Применить"),
         "clear": _("Очистить"),
@@ -424,11 +424,15 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
         timezone = await _staff_timezone(manager) if field in DATE_FIELDS else None
         if timezone is not None and current is not None:
             current = _local_bound(current, timezone)
-        result["screen"] = escape(
-            _("Введите {field}\nТекущее: {current}\nПример: {example}").format(
-                field=_titles()[field],
-                current=_bounded(current, 60) if current is not None else "—",
-                example=EXAMPLES[field],
+        result["screen"] = (
+            "<b>"
+            + escape(_("Введите {field}").format(field=_titles()[field]))
+            + "</b>\n"
+            + escape(
+                _("Текущее: {current}\nПример: {example}").format(
+                    current=_bounded(current, 60) if current is not None else "—",
+                    example=EXAMPLES[field],
+                )
             )
         )
         if timezone is not None:
@@ -457,7 +461,7 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
             items=[(option.key, _bounded(option.label, 48)) for option in rows],
             choice_prev=offset > 0,
             choice_next=more,
-            screen=escape(_titles()[kind])
+            screen=f"<b>{escape(_titles()[kind])}</b>"
             + f" · {offset // OPTION_PAGE_SIZE + 1}"
             + ("" if rows else "\n" + escape(_("Нет вариантов"))),
         )
@@ -465,7 +469,7 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
         return result
     if category not in CATEGORIES:
         raise ValueError("invalid category")
-    result["screen"] = escape(_titles()[str(category)])
+    result["screen"] = f"<b>{escape(_titles()[str(category)])}</b>"
     try:
         frozen = _freeze(values)
         _validated, labels = await _filter(manager, frozen, scope)
@@ -548,12 +552,13 @@ async def _input(message: Message, widget: MessageInput, manager: DialogManager)
 
 
 async def _main(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    await _require(manager)
-    data = manager.dialog_data
     key = button.widget_id
     if key == "close":
         await manager.done()
-    elif key == "filters":
+        return
+    await _require(manager)
+    data = manager.dialog_data
+    if key == "filters":
         data["draft"] = dict(_applied(manager))
         await manager.switch_to(LogsSG.filters)
     elif key == "sort":
