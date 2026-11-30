@@ -103,9 +103,10 @@ class OutageState:
 
 @dataclass(frozen=True, slots=True)
 class ProxyPoolSnapshot:
-    """One read of the pool: proxy rows per status, free bot slots, bot rows per status."""
+    """One read of the pool: proxy rows per (status, purpose), free store-bot slots,
+    bot rows per status."""
 
-    counts: dict[str, int]
+    counts: dict[tuple[str, str], int]
     free_capacity: int
     bots: dict[str, int] = field(default_factory=dict)
 
@@ -134,7 +135,7 @@ class ProxyPoolState:
 
     def update(
         self,
-        counts: Mapping[str, int],
+        counts: Mapping[tuple[str, str], int],
         free_capacity: int,
         bots: Mapping[str, int] | None = None,
     ) -> None:

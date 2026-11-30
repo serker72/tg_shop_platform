@@ -13,8 +13,12 @@ class BotsSG(StatesGroup):
 class ProxiesSG(StatesGroup):
     list = State()
     card = State()
+    add_purpose = State()
     add_label = State()
+    add_capacity = State()
     add_url = State()
+    edit_purpose = State()
+    edit_capacity = State()
     confirm = State()
 
 

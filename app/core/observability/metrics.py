@@ -206,7 +206,7 @@ class WorkerHeartbeatCollector(Collector):
 
 
 class ProxyPoolCollector(Collector):
-    """``proxies{status}``, ``proxy_free_capacity`` and ``bots{status}`` from
+    """``proxies{status,purpose}``, ``proxy_free_capacity`` and ``bots{status}`` from
     :class:`ProxyPoolState` (``master_bot`` only).
 
     Reads only the in-memory snapshot filled by the background ``ProxyPoolMonitor``: the
@@ -222,10 +222,12 @@ class ProxyPoolCollector(Collector):
         if snapshot is None:
             return
         counts = GaugeMetricFamily(
-            "proxies", "Proxy pool rows by status (soft-deleted excluded).", labels=["status"]
+            "proxies",
+            "Proxy pool rows by status and purpose (soft-deleted excluded).",
+            labels=["status", "purpose"],
         )
-        for status, value in sorted(snapshot.counts.items()):
-            counts.add_metric([status], value)
+        for (status, purpose), value in sorted(snapshot.counts.items()):
+            counts.add_metric([status, purpose], value)
         yield counts
         bots = GaugeMetricFamily(
             "bots", "Tenant bots by status (soft-deleted excluded).", labels=["status"]
@@ -235,7 +237,7 @@ class ProxyPoolCollector(Collector):
         yield bots
         yield GaugeMetricFamily(
             "proxy_free_capacity",
-            "Free bot slots across active proxies (per-proxy clamp at zero).",
+            "Free bot slots across active store_bot proxies (per-proxy clamp at zero).",
             value=snapshot.free_capacity,
         )
 

@@ -11,7 +11,14 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.bot_manager.models import PROXY_STATUS_ACTIVE, PROXY_STATUS_QUARANTINE, Bot, Proxy
+from app.modules.bot_manager.models import (
+    PROXY_PURPOSE_STORE_BOT,
+    PROXY_PURPOSE_USERBOT,
+    PROXY_STATUS_ACTIVE,
+    PROXY_STATUS_QUARANTINE,
+    Bot,
+    Proxy,
+)
 
 __all__ = ["ProxyRepository"]
 
@@ -67,9 +74,14 @@ class ProxyRepository:
         ).one_or_none()
 
     async def active_ids(self) -> list[UUID]:
+        """ACTIVE ``store_bot`` proxies only: failure correlation ignores userbots (D3-a)."""
         stmt = (
             select(Proxy.id)
-            .where(Proxy.status == PROXY_STATUS_ACTIVE, Proxy.is_deleted.is_(false()))
+            .where(
+                Proxy.purpose == PROXY_PURPOSE_STORE_BOT,
+                Proxy.status == PROXY_STATUS_ACTIVE,
+                Proxy.is_deleted.is_(false()),
+            )
             .order_by(Proxy.id)
         )
         return list(await self._session.scalars(stmt))
@@ -79,9 +91,11 @@ class ProxyRepository:
         return (
             select(Proxy)
             .where(
+                Proxy.purpose == PROXY_PURPOSE_STORE_BOT,
                 Proxy.status == PROXY_STATUS_ACTIVE,
                 Proxy.is_deleted.is_(false()),
-                load < max_bots,
+                # Effective limit (D1-a): the env value stays the global IP cap.
+                load < func.least(max_bots, Proxy.max_bindings),
             )
             .order_by(Proxy.strike_count, load, Proxy.id)
         )
@@ -134,11 +148,41 @@ class ProxyRepository:
         )
         return tuple(sorted((await self._session.scalars(stmt)).all()))
 
+    async def reserve_userbot(self, owner_id: UUID) -> Proxy | None:
+        """Atomically claim a free ACTIVE userbot proxy (``FOR UPDATE SKIP LOCKED``).
+
+        The row lock is held until the service commits, so parallel reservations of the
+        same proxy never both succeed; ``SKIP LOCKED`` moves contenders to the next row.
+        """
+        stmt = (
+            select(Proxy)
+            .where(
+                Proxy.purpose == PROXY_PURPOSE_USERBOT,
+                Proxy.status == PROXY_STATUS_ACTIVE,
+                Proxy.reserved_by.is_(None),
+                Proxy.is_deleted.is_(false()),
+            )
+            .order_by(Proxy.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        proxy = (await self._session.scalars(stmt)).first()
+        if proxy is None:
+            return None
+        proxy.reserved_by = owner_id
+        await self._session.flush()
+        return proxy
+
     async def rehabilitate(self, banned_before: datetime) -> int:
-        """Idempotent: quarantine older than ``banned_before`` -> active, strikes reset."""
+        """Idempotent: ``store_bot`` quarantine older than ``banned_before`` -> active.
+
+        Released userbot proxies stay in quarantine until an operator activates them.
+        """
         stmt = (
             update(Proxy)
             .where(
+                Proxy.purpose == PROXY_PURPOSE_STORE_BOT,
                 Proxy.status == PROXY_STATUS_QUARANTINE,
                 Proxy.last_ban_at < banned_before,
             )

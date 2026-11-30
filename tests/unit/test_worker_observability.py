@@ -187,14 +187,22 @@ def test_proxy_pool_collector_snapshot_and_absent() -> None:
     assert b"proxies" not in render_metrics(registry)
     assert b"proxy_free_capacity" not in render_metrics(registry)
     state.update(
-        {"active": 2, "quarantine": 1, "banned": 0},
+        {
+            ("active", "store_bot"): 2,
+            ("quarantine", "store_bot"): 1,
+            ("banned", "store_bot"): 0,
+            ("active", "userbot"): 0,
+            ("quarantine", "userbot"): 3,
+            ("banned", "userbot"): 0,
+        },
         17,
         {"stopped": 4, "starting": 0, "running": 3, "invalid_token": 1, "error": 0},
     )
     text = render_metrics(registry).decode()
-    assert 'proxies{status="active"} 2.0' in text
-    assert 'proxies{status="quarantine"} 1.0' in text
-    assert 'proxies{status="banned"} 0.0' in text
+    assert 'proxies{purpose="store_bot",status="active"} 2.0' in text
+    assert 'proxies{purpose="store_bot",status="quarantine"} 1.0' in text
+    assert 'proxies{purpose="store_bot",status="banned"} 0.0' in text
+    assert 'proxies{purpose="userbot",status="quarantine"} 3.0' in text
     assert "proxy_free_capacity 17.0" in text
     assert 'bots{status="running"} 3.0' in text
     assert 'bots{status="stopped"} 4.0' in text
@@ -228,10 +236,14 @@ async def test_proxy_pool_monitor_counts_and_per_proxy_clamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = [
-        (SimpleNamespace(status="active"), 25),  # overloaded: clamped to 0, not -5
-        (SimpleNamespace(status="active"), 3),
-        (SimpleNamespace(status="quarantine"), 7),  # not active: no free slots counted
-        (SimpleNamespace(status="banned"), 0),
+        (SimpleNamespace(status="active", purpose="store_bot", max_bindings=20), 25),
+        (SimpleNamespace(status="active", purpose="store_bot", max_bindings=20), 3),
+        (SimpleNamespace(status="quarantine", purpose="store_bot", max_bindings=20), 7),
+        (SimpleNamespace(status="banned", purpose="store_bot", max_bindings=20), 0),
+        # userbot proxies never contribute free store capacity (D3-a)
+        (SimpleNamespace(status="active", purpose="userbot", max_bindings=1), 0),
+        # effective limit LEAST(env cap, max_bindings) (D1-a): 5 - 3 = 2 free slots
+        (SimpleNamespace(status="active", purpose="store_bot", max_bindings=5), 3),
     ]
 
     async def fake_list(self: ProxyRepository) -> list[Any]:
@@ -245,8 +257,15 @@ async def test_proxy_pool_monitor_counts_and_per_proxy_clamp(
     assert await monitor.check_once()
     snapshot = state.current()
     assert snapshot is not None
-    assert snapshot.counts == {"active": 2, "quarantine": 1, "banned": 1}
-    assert snapshot.free_capacity == 17
+    assert snapshot.counts == {
+        ("active", "store_bot"): 3,
+        ("quarantine", "store_bot"): 1,
+        ("banned", "store_bot"): 1,
+        ("active", "userbot"): 1,
+        ("quarantine", "userbot"): 0,
+        ("banned", "userbot"): 0,
+    }
+    assert snapshot.free_capacity == 19  # 0 (overloaded clamp) + 17 + 2
     assert snapshot.bots == {
         "stopped": 2,
         "starting": 0,
@@ -260,7 +279,7 @@ async def test_proxy_pool_monitor_failure_and_timeout_keep_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = ProxyPoolState(clock=Clock())
-    state.update({"active": 1, "quarantine": 0, "banned": 0}, 5)
+    state.update({("active", "store_bot"): 1}, 5)
 
     async def broken(self: ProxyRepository) -> list[Any]:
         raise SQLAlchemyError("down")
@@ -288,7 +307,7 @@ async def test_proxy_pool_monitor_recovers_after_absent(
     state = ProxyPoolState(clock=clock)
 
     async def fake_list(self: ProxyRepository) -> list[Any]:
-        return [(SimpleNamespace(status="active"), 1)]
+        return [(SimpleNamespace(status="active", purpose="store_bot", max_bindings=20), 1)]
 
     monkeypatch.setattr(ProxyRepository, "list_with_load", fake_list)
     monitor = ProxyPoolMonitor(_factory([("running", 1)]), state, max_bots_per_ip=20)

@@ -25,10 +25,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.config import ProxySettings
 from app.modules.bot_manager.lease import BotLease
 from app.modules.bot_manager.metrics import FAILURE_VERDICTS, LabeledCounter
-from app.modules.bot_manager.models import Bot, Proxy
+from app.modules.bot_manager.models import (
+    PROXY_PURPOSE_STORE_BOT,
+    PROXY_PURPOSE_USERBOT,
+    Bot,
+    Proxy,
+)
 from app.modules.bot_manager.proxy_health import ProxyHealthTracker, strike_key
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.modules.bot_manager.proxy_service import (
+    INVALID_PROXY_CAPACITY,
+    INVALID_PROXY_PURPOSE,
+    PROXY_CAPACITY_BELOW_LOAD,
+    PROXY_IN_USE,
     PROXY_NOT_FOUND,
     PROXY_STATUS_CHANGED,
     NoProxyAvailableError,
@@ -119,7 +128,9 @@ class Pool:
             redis, window_seconds=settings.proxy_strike_window_seconds, ok_throttle_seconds=0
         )
 
-    async def call(self, method: str, *args: Any, tracker: Any = None, perms: Any = None) -> Any:
+    async def call(
+        self, method: str, *args: Any, tracker: Any = None, perms: Any = None, **kwargs: Any
+    ) -> Any:
         async with self.factory() as session:
             service = ProxyPoolService(
                 session,
@@ -128,7 +139,7 @@ class Pool:
                 permissions=perms,
                 verdicts=self.verdicts,
             )
-            return await getattr(service, method)(*args)
+            return await getattr(service, method)(*args, **kwargs)
 
     async def sql(self, statement: str, **params: Any) -> Any:
         async with self.factory() as session:
@@ -143,17 +154,21 @@ async def _seed(
     proxies: int,
     bots: int,
     strikes: list[int] | None = None,
+    purposes: list[str] | None = None,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     async with factory() as session:
         tenant = await _tenant(session)
         proxy_rows = []
         for index in range(proxies):
             url = f"socks5://user:pass@10.9.0.{index + 1}:1080"
+            purpose = (purposes or [PROXY_PURPOSE_STORE_BOT] * proxies)[index]
             proxy_rows.append(
                 Proxy(
                     url=url,
                     url_hash=proxy_url_hash(url),
                     strike_count=(strikes or [0] * proxies)[index],
+                    purpose=purpose,
+                    max_bindings=1 if purpose == PROXY_PURPOSE_USERBOT else 20,
                 )
             )
         bot_rows = [
@@ -420,7 +435,7 @@ async def test_proxy_reads_require_permission_and_return_masked_live_load(
     perms = _Allow()
     (other, deleted), (live, soft_deleted, unbound, elsewhere) = await _seed(factory, 2, 4)
     url = "socks5://fixture-login:fixture-pass@proxy.invalid:1080"
-    proxy = await pool.call("add", url, "Fixture proxy", ACTOR, perms=perms)
+    proxy = await pool.call("add", url, "Fixture proxy", ACTOR, perms=perms, max_bindings=20)
     await pool.sql("UPDATE proxies SET is_deleted = true WHERE id = :p", p=deleted)
     await pool.sql(
         "UPDATE bots SET proxy_id = :p WHERE id IN (:a, :b)", p=proxy, a=live, b=soft_deleted
@@ -704,3 +719,383 @@ def test_staff_permissions_drops_global_access_assignments(
         (users["super"][0], "system", "global_access", shop, users["super"][1]),
         (users["senior"][0], "system", "global_access", shop, users["senior"][1]),
     ]
+
+
+# --- task 13a: purposes, capacity and userbot reservation (R-II.18) ------------------------
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_store_selection_never_sees_userbot(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    (userbot,), (bot,) = await _seed(factory, 1, 1, purposes=[PROXY_PURPOSE_USERBOT])
+    with pytest.raises(NoProxyAvailableError):
+        await pool.call("assign_proxy", bot)
+    assert await pool.call("get_available_proxy") is None
+    assert await pool.sql("SELECT proxy_id FROM bots WHERE id = :b", b=bot) == [(None,)]
+    # Failure correlation ignores userbot proxies: not in the store ACTIVE set.
+    assert (await pool.call("report_failure", userbot, TimeoutError())).verdict == "deduplicated"
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_userbot_reservation_never_sees_store(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    (store, userbot), (bot,) = await _seed(
+        factory, 2, 1, purposes=[PROXY_PURPOSE_STORE_BOT, PROXY_PURPOSE_USERBOT]
+    )
+    perms = _Allow()
+    assert await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms) == userbot
+    with pytest.raises(NoProxyAvailableError):  # store proxy is not a reservation candidate
+        await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms)
+    assert await pool.call("assign_proxy", bot) == store  # and vice versa
+    with pytest.raises(PermissionDeniedError):
+        await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=_Deny())
+    with pytest.raises(PermissionDeniedError):
+        await pool.call("release_userbot_proxy", userbot, ACTOR, perms=_Deny())
+    with pytest.raises(PermissionDeniedError):
+        await pool.call("update_proxy", store, ACTOR, perms=_Deny(), max_bindings=5)
+    assert set(perms.slugs) == {"proxies.manage"}
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_parallel_userbot_reservation_single_winner(
+    factory: Any, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = ProxyRepository.reserve_userbot
+
+    async def slow(self: ProxyRepository, owner_id: uuid.UUID) -> Proxy | None:
+        proxy = await original(self, owner_id)
+        await asyncio.sleep(0.05)  # widen the lock window before the service commits
+        return proxy
+
+    monkeypatch.setattr(ProxyRepository, "reserve_userbot", slow)
+    pool = Pool(factory, redis, _settings())
+    (proxy,), _ = await _seed(factory, 1, 0, purposes=[PROXY_PURPOSE_USERBOT])
+    perms = _Allow()
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            *(
+                pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms)
+                for _ in range(10)
+            ),
+            return_exceptions=True,
+        ),
+        60,
+    )
+    kinds = sorted(type(r).__name__ for r in results)
+    assert kinds == ["NoProxyAvailableError"] * 9 + ["UUID"]
+    rows = await pool.sql("SELECT reserved_by FROM proxies WHERE id = :p", p=proxy)
+    assert rows[0][0] is not None
+    winners = [r for r in results if isinstance(r, uuid.UUID)]
+    assert winners == [proxy]
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_userbot_release_quarantine_without_auto_activation(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    (userbot, store), _ = await _seed(
+        factory, 2, 0, purposes=[PROXY_PURPOSE_USERBOT, PROXY_PURPOSE_STORE_BOT]
+    )
+    perms = _Allow()
+    owner = uuid.uuid4()
+    await pool.call("reserve_userbot_proxy", owner, ACTOR, perms=perms)
+    card = await pool.call("get_proxy", userbot, ACTOR, perms=perms)
+    assert (card.purpose, card.bot_count, card.bot_limit, card.reserved) == ("userbot", 1, 1, True)
+    await pool.call("release_userbot_proxy", userbot, ACTOR, perms=perms)
+    rows = await pool.sql("SELECT status, reserved_by FROM proxies WHERE id = :p", p=userbot)
+    assert tuple(rows[0]) == ("quarantine", None)
+    await pool.call("release_userbot_proxy", userbot, ACTOR, perms=perms)  # idempotent
+    # Old quarantine: the store proxy rehabilitates, the userbot proxy does NOT.
+    await pool.sql(
+        "UPDATE proxies SET status = 'quarantine', "
+        "last_ban_at = now() - interval '30 days' WHERE id = :p",
+        p=store,
+    )
+    await pool.sql(
+        "UPDATE proxies SET last_ban_at = now() - interval '30 days' WHERE id = :p", p=userbot
+    )
+    assert await pool.call("rehabilitate", datetime.now(UTC)) == 1
+    rows = await pool.sql("SELECT status FROM proxies WHERE id = :p", p=userbot)
+    assert rows[0][0] == "quarantine"
+    # Ban of a reserved userbot proxy also clears the marker; no auto-activation.
+    await pool.call("activate", userbot, ACTOR, perms=perms)
+    await pool.call("reserve_userbot_proxy", owner, ACTOR, perms=perms)
+    await pool.call("ban", userbot, ACTOR, perms=perms)
+    rows = await pool.sql("SELECT status, reserved_by FROM proxies WHERE id = :p", p=userbot)
+    assert tuple(rows[0]) == ("banned", None)
+    audit = await pool.sql(
+        "SELECT action FROM audit_logs WHERE entity_id = :p ORDER BY created_at", p=userbot
+    )
+    assert [r[0] for r in audit] == [
+        "proxy.reserve",
+        "proxy.release",
+        "proxy.activate",
+        "proxy.reserve",
+        "proxy.ban",
+    ]
+
+
+@pytest.mark.req("R-II.18")
+async def test_effective_limit_least_env_and_max_bindings(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings(proxy_max_bots_per_ip=5))
+    (proxy,), bots = await _seed(factory, 1, 4)
+    await pool.sql("UPDATE proxies SET max_bindings = 2 WHERE id = :p", p=proxy)
+    assert await pool.call("assign_proxy", bots[0]) == proxy
+    assert await pool.call("assign_proxy", bots[1]) == proxy
+    with pytest.raises(NoProxyAvailableError):
+        await pool.call("assign_proxy", bots[2])
+    assert await pool.call("assign_proxy", bots[1]) == proxy  # sticky keep=True at the limit
+    card = await pool.call("get_proxy", proxy, ACTOR, perms=_Allow())
+    assert (card.bot_count, card.bot_limit, card.max_bindings) == (2, 2, 2)
+    # Occupancy above a lowered capacity: even the sticky bot must leave (keep=True).
+    await pool.sql("UPDATE proxies SET max_bindings = 1 WHERE id = :p", p=proxy)
+    with pytest.raises(NoProxyAvailableError):
+        await pool.call("assign_proxy", bots[1])
+    # The env value stays a cap: lower env wins over a larger max_bindings.
+    strict = Pool(factory, redis, _settings(proxy_max_bots_per_ip=1))
+    await pool.sql("UPDATE proxies SET max_bindings = 20 WHERE id = :p", p=proxy)
+    with pytest.raises(NoProxyAvailableError):
+        await strict.call("assign_proxy", bots[2])
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_update_proxy_rejects_busy_purpose_change_and_capacity_drop(
+    factory: Any, redis: Any
+) -> None:
+    pool = Pool(factory, redis, _settings())
+    perms = _Allow()
+    (store, userbot), bots = await _seed(
+        factory, 2, 2, purposes=[PROXY_PURPOSE_STORE_BOT, PROXY_PURPOSE_USERBOT]
+    )
+    for bot in bots:
+        assert await pool.call("assign_proxy", bot) == store
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", store, ACTOR, perms=perms, purpose="userbot")
+    assert exc.value.code == PROXY_IN_USE
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", store, ACTOR, perms=perms, max_bindings=1)
+    assert exc.value.code == PROXY_CAPACITY_BELOW_LOAD
+    await pool.call("update_proxy", store, ACTOR, perms=perms, max_bindings=2)  # == load is ok
+    await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms)
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", userbot, ACTOR, perms=perms, purpose="store_bot")
+    assert exc.value.code == PROXY_IN_USE
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", userbot, ACTOR, perms=perms, max_bindings=2)
+    assert exc.value.code == INVALID_PROXY_CAPACITY
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", store, ACTOR, perms=perms, purpose="bogus")
+    assert exc.value.code == INVALID_PROXY_PURPOSE
+    # A free userbot proxy may become a store proxy with an explicit capacity.
+    await pool.call("release_userbot_proxy", userbot, ACTOR, perms=perms)
+    await pool.call("activate", userbot, ACTOR, perms=perms)
+    await pool.call(
+        "update_proxy", userbot, ACTOR, perms=perms, purpose="store_bot", max_bindings=7
+    )
+    card = await pool.call("get_proxy", userbot, ACTOR, perms=perms)
+    assert (card.purpose, card.max_bindings, card.bot_limit) == ("store_bot", 7, 2)
+    assert await pool.sql(
+        "SELECT payload->>'purpose' FROM audit_logs "
+        "WHERE entity_id = :p AND action = 'proxy.update'",
+        p=userbot,
+    ) == [("store_bot",)]
+
+
+@pytest.mark.req("R-II.18")
+async def test_add_validates_purpose_and_capacity(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    perms = _Allow()
+    url = "socks5://u:pass@add-check.invalid:1080"
+    with pytest.raises(DomainError) as exc:
+        await pool.call("add", url, None, ACTOR, perms=perms, purpose="bogus")
+    assert exc.value.code == INVALID_PROXY_PURPOSE
+    with pytest.raises(DomainError) as exc:
+        await pool.call("add", url, None, ACTOR, perms=perms, purpose="userbot", max_bindings=2)
+    assert exc.value.code == INVALID_PROXY_CAPACITY
+    with pytest.raises(DomainError) as exc:
+        await pool.call("add", url, None, ACTOR, perms=perms, max_bindings=0)
+    assert exc.value.code == INVALID_PROXY_CAPACITY
+    proxy = await pool.call("add", url, None, ACTOR, perms=perms, purpose="userbot")
+    card = await pool.call("get_proxy", proxy, ACTOR, perms=perms)
+    assert (card.purpose, card.max_bindings, card.bot_count, card.bot_limit, card.reserved) == (
+        "userbot",
+        1,
+        0,
+        1,
+        False,
+    )
+
+
+@pytest.mark.req("R-II.18")
+async def test_purpose_check_constraints_in_db(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    for position, (purpose, bindings, reserved) in enumerate(
+        [
+            ("userbot", 2, False),
+            ("bogus", 1, False),
+            ("store_bot", 0, False),
+            ("store_bot", 1, True),  # ck_proxies_reserved_by_userbot_only
+        ]
+    ):
+        # The 4th case must fail on the reservation CHECK itself, not on anything else.
+        expected = "ck_proxies_reserved_by_userbot_only" if reserved else None
+        with pytest.raises(DBAPIError, match=expected):
+            await pool.sql(
+                "INSERT INTO proxies (id, url, url_hash, purpose, max_bindings, reserved_by) "
+                "VALUES (gen_random_uuid(), 'enc', :hash, :purpose, :bindings, "
+                + ("gen_random_uuid()" if reserved else "NULL")
+                + ")",
+                hash=f"check-{position}",
+                purpose=purpose,
+                bindings=bindings,
+            )
+
+
+@pytest.mark.req("R-II.18")
+def test_proxy_purpose_backfill_and_revision_ring(migrated_scratch_db: tuple[str, Query]) -> None:
+    """Old rows keep bindings and get max_bindings=20; new rows default to 1; ring is symmetric."""
+    url, query = migrated_scratch_db
+    columns = (
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_name = 'proxies' AND column_name IN ('purpose', 'max_bindings', 'reserved_by')"
+    )
+    _alembic(url, command.downgrade, "20261127_1200")
+    assert query(columns) == []
+    proxy_id = "00000000-0000-0000-0000-0000000000d1"
+    query(
+        "INSERT INTO proxies (id, url, url_hash) "
+        f"VALUES ('{proxy_id}', 'socks5://old:1080', 'backfill-hash')"
+    )
+    query(
+        "INSERT INTO tenants (id, slug, name) "
+        "VALUES ('00000000-0000-0000-0000-0000000000a3', 'bf-shop', 'BF')"
+    )
+    query(
+        "INSERT INTO bots (id, tenant_id, telegram_bot_id, encrypted_token, token_hash, proxy_id) "
+        "VALUES ('00000000-0000-0000-0000-0000000000b2', "
+        f"'00000000-0000-0000-0000-0000000000a3', 990000101, 'enc', 'bf-hash', '{proxy_id}')"
+    )
+    _alembic(url, command.upgrade, "head")
+    assert query("SELECT purpose, max_bindings, reserved_by FROM proxies") == [
+        ("store_bot", 20, None)
+    ]
+    assert query("SELECT proxy_id::text FROM bots") == [(proxy_id,)]  # bindings intact
+    assert {r[0] for r in query(columns)} == {"purpose", "max_bindings", "reserved_by"}
+    assert {
+        r[0]
+        for r in query(
+            "SELECT conname FROM pg_constraint "
+            "WHERE conrelid = 'proxies'::regclass AND contype = 'c'"
+        )
+    } == {
+        "ck_proxies_status",
+        "ck_proxies_strike_count_non_negative",
+        "ck_proxies_purpose",
+        "ck_proxies_max_bindings_positive",
+        "ck_proxies_userbot_single_binding",
+        "ck_proxies_reserved_by_userbot_only",
+    }
+    query(
+        "INSERT INTO proxies (id, url, url_hash) "
+        "VALUES ('00000000-0000-0000-0000-0000000000d2', 'socks5://new:1080', 'new-hash')"
+    )
+    assert query(
+        "SELECT purpose, max_bindings FROM proxies "
+        "WHERE id = '00000000-0000-0000-0000-0000000000d2'"
+    ) == [("store_bot", 1)]
+    _alembic(url, command.downgrade, "20261127_1200")
+    assert query(columns) == []
+    assert query("SELECT proxy_id::text FROM bots") == [(proxy_id,)]
+    _alembic(url, command.upgrade, "head")
+    assert query("SELECT purpose, max_bindings FROM proxies ORDER BY url_hash") == [
+        ("store_bot", 20),
+        ("store_bot", 20),
+    ]
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_reserve_skips_occupied_quarantine_banned_and_release_keeps_ban(
+    factory: Any, redis: Any
+) -> None:
+    pool = Pool(factory, redis, _settings())
+    (free, quarantined, banned, occupied), _ = await _seed(
+        factory, 4, 0, purposes=[PROXY_PURPOSE_USERBOT] * 4
+    )
+    perms = _Allow()
+    await pool.sql("UPDATE proxies SET status = 'quarantine' WHERE id = :p", p=quarantined)
+    await pool.sql("UPDATE proxies SET status = 'banned' WHERE id = :p", p=banned)
+    await pool.sql("UPDATE proxies SET reserved_by = gen_random_uuid() WHERE id = :p", p=occupied)
+    assert await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms) == free
+    with pytest.raises(NoProxyAvailableError):
+        await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms)
+    # Release without a marker is a no-op: a manual ban stays banned, nothing is stamped.
+    await pool.call("release_userbot_proxy", banned, ACTOR, perms=perms)
+    await pool.call("release_userbot_proxy", quarantined, ACTOR, perms=perms)
+    rows = await pool.sql(
+        "SELECT status, reserved_by, last_ban_at FROM proxies WHERE id = :p", p=banned
+    )
+    assert tuple(rows[0]) == ("banned", None, None)
+    rows = await pool.sql("SELECT status, last_ban_at FROM proxies WHERE id = :p", p=quarantined)
+    assert tuple(rows[0]) == ("quarantine", None)
+
+
+@pytest.mark.req("R-II.18")
+async def test_update_proxy_stale_version_rejected(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    (proxy,), _ = await _seed(factory, 1, 0)
+    perms = _Allow()
+    card = await pool.call("get_proxy", proxy, ACTOR, perms=perms)
+    stale = ProxyVersion(card.status, card.version.updated_at - timedelta(seconds=1))
+    with pytest.raises(DomainError) as exc:
+        await pool.call("update_proxy", proxy, ACTOR, perms=perms, max_bindings=5, expected=stale)
+    assert exc.value.code == PROXY_STATUS_CHANGED
+    assert await pool.sql("SELECT max_bindings FROM proxies WHERE id = :p", p=proxy) == [(20,)]
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_parallel_reserve_and_ban_never_leaves_double_marker(
+    factory: Any, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = ProxyRepository.reserve_userbot
+
+    async def slow(self: ProxyRepository, owner_id: uuid.UUID) -> Proxy | None:
+        proxy = await original(self, owner_id)
+        await asyncio.sleep(0.05)  # widen the lock window before the service commits
+        return proxy
+
+    monkeypatch.setattr(ProxyRepository, "reserve_userbot", slow)
+    pool = Pool(factory, redis, _settings())
+    (proxy,), _ = await _seed(factory, 1, 0, purposes=[PROXY_PURPOSE_USERBOT])
+    perms = _Allow()
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms),
+            pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms),
+            pool.call("ban", proxy, ACTOR, perms=perms),
+            return_exceptions=True,
+        ),
+        60,
+    )
+    assert len([r for r in results if isinstance(r, uuid.UUID)]) <= 1
+    # Whatever the interleaving, the ban serializes on the row lock and clears the marker.
+    rows = await pool.sql("SELECT status, reserved_by FROM proxies WHERE id = :p", p=proxy)
+    assert tuple(rows[0]) == ("banned", None)
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_release_and_reserve_interleaving(factory: Any, redis: Any) -> None:
+    pool = Pool(factory, redis, _settings())
+    (a, b), _ = await _seed(factory, 2, 0, purposes=[PROXY_PURPOSE_USERBOT] * 2)
+    perms = _Allow()
+    first = await pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms)
+    other = b if first == a else a
+    released, reserved = await asyncio.wait_for(
+        asyncio.gather(
+            pool.call("release_userbot_proxy", first, ACTOR, perms=perms),
+            pool.call("reserve_userbot_proxy", uuid.uuid4(), ACTOR, perms=perms),
+        ),
+        60,
+    )
+    assert released is None
+    assert reserved == other  # the released row is quarantined: never re-reserved
+    rows = await pool.sql("SELECT status, reserved_by FROM proxies WHERE id = :p", p=first)
+    assert tuple(rows[0]) == ("quarantine", None)

@@ -20,7 +20,14 @@ from sqlalchemy import false, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.bot_manager.metrics import ProxyPoolState
-from app.modules.bot_manager.models import BOT_STATUSES, PROXY_STATUS_ACTIVE, PROXY_STATUSES, Bot
+from app.modules.bot_manager.models import (
+    BOT_STATUSES,
+    PROXY_PURPOSE_STORE_BOT,
+    PROXY_PURPOSES,
+    PROXY_STATUS_ACTIVE,
+    PROXY_STATUSES,
+    Bot,
+)
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 
 if TYPE_CHECKING:
@@ -76,13 +83,17 @@ class ProxyPoolMonitor:
         except (SQLAlchemyError, OSError, TimeoutError) as error:
             _log.warning("proxy_pool_metrics_check_failed", error=type(error).__name__)
             return False
-        counts: dict[str, int] = dict.fromkeys(PROXY_STATUSES, 0)
+        counts: dict[tuple[str, str], int] = dict.fromkeys(
+            ((status, purpose) for status in PROXY_STATUSES for purpose in PROXY_PURPOSES), 0
+        )
         free = 0
         for proxy, load in rows:
-            counts[proxy.status] = counts.get(proxy.status, 0) + 1
-            if proxy.status == PROXY_STATUS_ACTIVE:
+            key = (proxy.status, proxy.purpose)
+            counts[key] = counts.get(key, 0) + 1
+            if proxy.purpose == PROXY_PURPOSE_STORE_BOT and proxy.status == PROXY_STATUS_ACTIVE:
+                # Store pool only (D3-a); effective limit LEAST(env cap, max_bindings) (D1-a).
                 # Per-proxy clamp: an overloaded proxy never offsets free slots elsewhere.
-                free += max(0, self._max_bots - load)
+                free += max(0, min(self._max_bots, proxy.max_bindings) - load)
         bots: dict[str, int] = dict.fromkeys(BOT_STATUSES, 0)
         for status, cnt in bot_rows:
             bots[status] = int(cnt)

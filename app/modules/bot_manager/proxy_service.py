@@ -32,6 +32,9 @@ from app.core.proxy_url import mask_proxy_url, validate_proxy_url
 from app.modules.bot_manager.lease import BotLease
 from app.modules.bot_manager.metrics import LabeledCounter, proxy_failure_verdicts_total
 from app.modules.bot_manager.models import (
+    PROXY_PURPOSE_STORE_BOT,
+    PROXY_PURPOSE_USERBOT,
+    PROXY_PURPOSES,
     PROXY_STATUS_ACTIVE,
     PROXY_STATUS_BANNED,
     PROXY_STATUS_QUARANTINE,
@@ -56,9 +59,13 @@ from app.shared_kernel.infrastructure.generational_cache import REDIS_ERRORS
 
 __all__ = [
     "BOT_NOT_FOUND",
+    "INVALID_PROXY_CAPACITY",
+    "INVALID_PROXY_PURPOSE",
     "INVALID_PROXY_URL",
     "NO_PROXY_AVAILABLE",
+    "PROXY_CAPACITY_BELOW_LOAD",
     "PROXY_EXISTS",
+    "PROXY_IN_USE",
     "PROXY_NOT_FOUND",
     "PROXY_STATUS_CHANGED",
     "FailureVerdict",
@@ -80,6 +87,10 @@ NO_PROXY_AVAILABLE: Final = "no_proxy_available"
 PROXY_EXISTS: Final = "proxy_exists"
 PROXY_NOT_FOUND: Final = "proxy_not_found"
 PROXY_STATUS_CHANGED: Final = "proxy_status_changed"
+INVALID_PROXY_PURPOSE: Final = "invalid_proxy_purpose"
+INVALID_PROXY_CAPACITY: Final = "invalid_proxy_capacity"
+PROXY_IN_USE: Final = "proxy_in_use"
+PROXY_CAPACITY_BELOW_LOAD: Final = "proxy_capacity_below_load"
 _LAST_ERROR_MAX: Final = 500
 #: Re-reads of ``bots.proxy_id`` when it changes concurrently during ``assign_proxy``.
 _ASSIGN_ATTEMPTS: Final = 3
@@ -104,6 +115,9 @@ class ProxySummary:
     bot_count: int
     bot_limit: int
     last_ban_at: datetime | None
+    purpose: str
+    max_bindings: int
+    reserved: bool
 
     @property
     def status(self) -> str:
@@ -260,7 +274,11 @@ class ProxyPoolService:
         """Keep an active assigned proxy, or select an unattempted free candidate."""
         if current_id is not None:
             current = await self._repo.get(current_id)
-            if current is not None and current.status == PROXY_STATUS_ACTIVE:
+            if (
+                current is not None
+                and current.status == PROXY_STATUS_ACTIVE
+                and current.purpose == PROXY_PURPOSE_STORE_BOT
+            ):
                 return current
         return await self._repo.pick_available(
             self._settings.proxy_max_bots_per_ip, exclude=exclude
@@ -274,7 +292,9 @@ class ProxyPoolService:
             if (
                 proxy is None
                 or proxy.status != PROXY_STATUS_ACTIVE
-                or await self._repo.bot_count(proxy.id) >= self._settings.proxy_max_bots_per_ip
+                or proxy.purpose != PROXY_PURPOSE_STORE_BOT
+                or await self._repo.bot_count(proxy.id)
+                >= min(self._settings.proxy_max_bots_per_ip, proxy.max_bindings)
             ):
                 raise NoProxyAvailableError
             if proxy.url != assignment.url:
@@ -295,12 +315,17 @@ class ProxyPoolService:
     ) -> _Bind:
         """In a savepoint: lock the proxy, recount, lock the bot, re-check its proxy and
         bind. A rejected proxy releases its lock (savepoint rollback)."""
-        limit = self._settings.proxy_max_bots_per_ip
         try:
             async with self._session.begin_nested():
                 proxy = await self._repo.get(proxy_id, for_update=True)
-                if proxy is None or proxy.status != PROXY_STATUS_ACTIVE:
+                if (
+                    proxy is None
+                    or proxy.status != PROXY_STATUS_ACTIVE
+                    or proxy.purpose != PROXY_PURPOSE_STORE_BOT
+                ):
                     raise _Abort(_Bind.UNAVAILABLE)
+                # Effective limit (D1-a): env value is the global IP cap.
+                limit = min(self._settings.proxy_max_bots_per_ip, proxy.max_bindings)
                 count = await self._repo.bot_count(proxy_id)
                 # ``keep``: the bot is already counted - stay while not overfull.
                 if count > limit or (not keep and count >= limit):
@@ -323,6 +348,7 @@ class ProxyPoolService:
         self, bot_id: UUID, *, before_bind: Callable[[Bot], Awaitable[None]] | None = None
     ) -> UUID:
         """Assign without starting or committing a transaction."""
+        # Global cap for the candidate SQL; the per-proxy LEAST is applied in the repository.
         limit = self._settings.proxy_max_bots_per_ip
         for _ in range(_ASSIGN_ATTEMPTS):
             row = await self._repo.bot_proxy_id(bot_id)
@@ -427,7 +453,7 @@ class ProxyPoolService:
         async with self._transaction():
             active = await self._repo.active_ids()
         if proxy_id not in active:
-            return FailureVerdict("deduplicated")  # already quarantined / banned
+            return FailureVerdict("deduplicated")  # quarantined / banned / not a store_bot proxy
         if len(active) == 1:
             _log.warning("proxy_single_failure", proxy_id=str(proxy_id), reason=reason)
             return FailureVerdict("single_proxy")
@@ -467,6 +493,7 @@ class ProxyPoolService:
         """At most one strike per window (Redis ``SET NX EX``); ``>=
         PROXY_STRIKES_TO_QUARANTINE`` -> quarantine + all bots unbound.
 
+        Only ``store_bot`` proxies are ever struck: a userbot proxy gives ``applied=False``.
         Redis unavailable: ``allow_fallback=True`` (direct call) dedups by ``last_strike_at``
         in PostgreSQL, ``False`` (from :meth:`report_failure`) re-raises. A failed
         transaction frees the taken dedup key (best effort).
@@ -502,6 +529,10 @@ class ProxyPoolService:
             proxy = await self._repo.get(proxy_id, for_update=True)
             if proxy is None or proxy.status != PROXY_STATUS_ACTIVE:
                 return StrikeResult(applied=False)
+            if proxy.purpose != PROXY_PURPOSE_STORE_BOT:
+                # Strikes/quarantine belong to the store pool only (D3-a); userbot
+                # health is never punished automatically, even via a direct call.
+                return StrikeResult(applied=False)
             now = self._clock()
             if pg_dedup and proxy.last_strike_at is not None:
                 if now - proxy.last_strike_at < window:
@@ -516,6 +547,9 @@ class ProxyPoolService:
             if quarantined:
                 proxy.status = PROXY_STATUS_QUARANTINE
                 proxy.last_ban_at = now
+                if proxy.purpose == PROXY_PURPOSE_USERBOT:
+                    # Defensive (the guard above excludes userbots): never keep a marker.
+                    proxy.reserved_by = None
                 released = await self._repo.release_bots(proxy_id)
             await self._session.flush()
             await self._audit(
@@ -553,15 +587,23 @@ class ProxyPoolService:
         await self._require(actor)
 
     def _summary(self, proxy: Proxy, count: int) -> ProxySummary:
+        userbot = proxy.purpose == PROXY_PURPOSE_USERBOT
+        reserved = proxy.reserved_by is not None
         return ProxySummary(
             id=proxy.id,
             label=proxy.label,
             masked_url=mask_proxy_url(proxy.url),
             version=ProxyVersion(proxy.status, proxy.updated_at),
             strike_count=proxy.strike_count,
-            bot_count=count,
-            bot_limit=self._settings.proxy_max_bots_per_ip,
+            # userbot occupancy is the reservation marker (0/1), not the bot COUNT.
+            bot_count=(1 if reserved else 0) if userbot else count,
+            bot_limit=(
+                1 if userbot else min(self._settings.proxy_max_bots_per_ip, proxy.max_bindings)
+            ),
             last_ban_at=proxy.last_ban_at,
+            purpose=proxy.purpose,
+            max_bindings=proxy.max_bindings,
+            reserved=reserved,
         )
 
     async def list_proxies(self, actor: int) -> list[ProxySummary]:
@@ -580,26 +622,142 @@ class ProxyPoolService:
         if expected is not None and expected != ProxyVersion(proxy.status, proxy.updated_at):
             raise DomainError("Proxy changed since confirmation", code=PROXY_STATUS_CHANGED)
 
-    async def add(self, url: str, label: str | None, actor: int) -> UUID:
+    async def add(
+        self,
+        url: str,
+        label: str | None,
+        actor: int,
+        *,
+        purpose: str = PROXY_PURPOSE_STORE_BOT,
+        max_bindings: int = 1,
+    ) -> UUID:
         """Add a proxy; the URL is normalized (scheme/host lower-cased) before hashing."""
         await self._require(actor)
         try:
             value = validate_proxy_url(url)
         except ValueError as error:
             raise ValidationError(str(error), code=INVALID_PROXY_URL) from None
+        if purpose not in PROXY_PURPOSES:
+            raise ValidationError("Unknown proxy purpose", code=INVALID_PROXY_PURPOSE)
+        if max_bindings < 1 or (purpose == PROXY_PURPOSE_USERBOT and max_bindings != 1):
+            raise ValidationError("Invalid max_bindings", code=INVALID_PROXY_CAPACITY)
         digest = proxy_url_hash(value)
         clean_label = label.strip() or None if label else None
         async with self._transaction():
             if await self._repo.by_url_hash(digest) is not None:
                 raise EntityAlreadyExistsError("Proxy already exists", code=PROXY_EXISTS)
-            proxy = await self._repo.add(Proxy(url=value, url_hash=digest, label=clean_label))
+            proxy = await self._repo.add(
+                Proxy(
+                    url=value,
+                    url_hash=digest,
+                    label=clean_label,
+                    purpose=purpose,
+                    max_bindings=max_bindings,
+                )
+            )
             await self._audit(
                 "proxy.add",
                 proxy,
-                {"proxy": mask_proxy_url(value), "label": clean_label},
+                {
+                    "proxy": mask_proxy_url(value),
+                    "label": clean_label,
+                    "purpose": purpose,
+                    "max_bindings": max_bindings,
+                },
                 actor=actor,
             )
         return proxy.id
+
+    async def update_proxy(
+        self,
+        proxy_id: UUID,
+        actor: int,
+        *,
+        purpose: str | None = None,
+        max_bindings: int | None = None,
+        expected: ProxyVersion | None = None,
+    ) -> None:
+        """Edit purpose/capacity; a busy proxy keeps its purpose, capacity never drops
+        below the live occupancy. userbot capacity is strictly 1."""
+        await self._require(actor)
+        async with self._transaction():
+            proxy = await self._locked_proxy(proxy_id)
+            self._check_version(proxy, expected)
+            target_purpose = proxy.purpose if purpose is None else purpose
+            if target_purpose not in PROXY_PURPOSES:
+                raise ValidationError("Unknown proxy purpose", code=INVALID_PROXY_PURPOSE)
+            if target_purpose != proxy.purpose and (
+                proxy.reserved_by is not None or await self._repo.bot_count(proxy_id) > 0
+            ):
+                raise DomainError("Proxy is in use", code=PROXY_IN_USE)
+            if target_purpose == PROXY_PURPOSE_USERBOT:
+                if max_bindings is not None and max_bindings != 1:
+                    raise ValidationError(
+                        "Userbot proxy allows exactly one binding", code=INVALID_PROXY_CAPACITY
+                    )
+                target_bindings = 1
+            else:
+                target_bindings = proxy.max_bindings if max_bindings is None else max_bindings
+                if target_bindings < 1:
+                    raise ValidationError(
+                        "max_bindings must be positive", code=INVALID_PROXY_CAPACITY
+                    )
+                if target_bindings < await self._repo.bot_count(proxy_id):
+                    raise DomainError("Capacity below current load", code=PROXY_CAPACITY_BELOW_LOAD)
+            if (target_purpose, target_bindings) == (proxy.purpose, proxy.max_bindings):
+                return
+            before = {"purpose": proxy.purpose, "max_bindings": proxy.max_bindings}
+            proxy.purpose = target_purpose
+            proxy.max_bindings = target_bindings
+            await self._session.flush()
+            await self._audit(
+                "proxy.update",
+                proxy,
+                {"before": before, "purpose": target_purpose, "max_bindings": target_bindings},
+                actor=actor,
+            )
+
+    async def reserve_userbot_proxy(self, owner_id: UUID, actor: int) -> UUID:
+        """Atomically reserve a free ACTIVE userbot proxy (1:1, marker variant A).
+
+        ``FOR UPDATE SKIP LOCKED`` in the repository: parallel reservations of the same
+        proxy never both succeed. Milestone III replaces the marker with a sessions FK.
+        """
+        await self._require(actor)
+        async with self._transaction():
+            proxy = await self._repo.reserve_userbot(owner_id)
+            if proxy is None:
+                raise NoProxyAvailableError("No free userbot proxy")
+            await self._audit("proxy.reserve", proxy, {"owner_id": str(owner_id)}, actor=actor)
+        return proxy.id
+
+    async def release_userbot_proxy(
+        self, proxy_id: UUID, actor: int, *, expected: ProxyVersion | None = None
+    ) -> None:
+        """Release the reservation: marker cleared, quarantine, NO automatic re-activation.
+
+        Without a marker this is a no-op regardless of status: a manual BANNED stays
+        banned (R-II.14), an ACTIVE free proxy is not quarantined by a stray release.
+        """
+        await self._require(actor)
+        async with self._transaction():
+            proxy = await self._locked_proxy(proxy_id)
+            self._check_version(proxy, expected)
+            if proxy.purpose != PROXY_PURPOSE_USERBOT:
+                raise ValidationError("Proxy is not a userbot proxy", code=INVALID_PROXY_PURPOSE)
+            if proxy.reserved_by is None:
+                return
+            owner = proxy.reserved_by
+            proxy.reserved_by = None
+            proxy.status = PROXY_STATUS_QUARANTINE
+            proxy.last_ban_at = self._clock()
+            await self._session.flush()
+            await self._audit(
+                "proxy.release",
+                proxy,
+                {"owner_id": str(owner) if owner is not None else None},
+                actor=actor,
+            )
 
     async def ban(
         self, proxy_id: UUID, actor: int, *, expected: ProxyVersion | None = None
@@ -614,6 +772,9 @@ class ProxyPoolService:
             before = proxy.status
             proxy.status = PROXY_STATUS_BANNED
             proxy.last_ban_at = self._clock()
+            if proxy.purpose == PROXY_PURPOSE_USERBOT:
+                # A banned userbot proxy loses its reservation; no auto-activation.
+                proxy.reserved_by = None
             released = await self._repo.release_bots(proxy_id)
             await self._session.flush()
             await self._audit(

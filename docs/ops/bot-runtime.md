@@ -22,9 +22,30 @@
   приводятся к нижнему регистру до хеширования, поэтому `SOCKS5://Host:1` и `socks5://host:1` — один прокси);
   прокси `https://` не поддерживаются `aiohttp-socks`/`python-socks`.
 - Бот привязывается через `bots.proxy_id`; нагрузка прокси — `COUNT` его живых ботов (не
-  хранится). `assign_proxy` блокирует строку прокси (`FOR UPDATE`) и пересчитывает, поэтому лимит
-  `PROXY_MAX_BOTS_PER_IP` соблюдается при параллельных назначениях. Привязка липкая (sticky): ACTIVE-прокси,
-  не превысивший лимит, сохраняется. Порядок выбора: меньше страйков (strikes), затем меньше нагрузка, затем id.
+  хранится). `assign_proxy` блокирует строку прокси (`FOR UPDATE`) и пересчитывает, поэтому
+  effective-лимит `LEAST(PROXY_MAX_BOTS_PER_IP, proxies.max_bindings)` соблюдается при
+  параллельных назначениях (env-переменная остаётся глобальным IP-cap). Привязка липкая (sticky):
+  ACTIVE-прокси, не превысивший лимит, сохраняется. Порядок выбора: меньше страйков (strikes), затем меньше нагрузка, затем id.
+
+### Назначение и ёмкость (task 13a, R-II.18)
+- `proxies.purpose` — `store_bot` (боты магазинов, default) или `userbot` (выделенное
+  подключение юзербота, строго 1:1). Подбор/выдача ботов магазинов видит только `store_bot`
+  ACTIVE; корреляция сбоев (`report_failure`) и `proxy_free_capacity` — тоже только `store_bot`.
+- `proxies.max_bindings` — ёмкость прокси (CHECK `>= 1`; для `userbot` CHECK строго `= 1`).
+  Новые строки получают default 1; миграция backfill существующих строк — `max_bindings=20`
+  (действовавший лимит), привязки `bots.proxy_id` не сбрасываются.
+- Резервирование userbot (вариант А, маркер `proxies.reserved_by UUID NULL`):
+  `ProxyPoolService.reserve_userbot_proxy(owner_id, actor)` атомарно захватывает свободный
+  ACTIVE userbot-прокси (`SELECT … WHERE purpose='userbot' AND status='active' AND
+  reserved_by IS NULL AND NOT is_deleted ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+  затем `reserved_by=<owner_id>`). Конкурентные захваты дают ровно один успех.
+- `release_userbot_proxy` (освобождение/удаление сессии) и `ban` снимают `reserved_by`;
+  освобождение переводит прокси в `quarantine` БЕЗ автоактивации: плановый `rehabilitate`
+  работает только со `store_bot`, вернуть userbot-прокси в ACTIVE можно лишь вручную.
+  В вехе III маркер заменяется на `tenant_userbot_sessions.proxy_id UNIQUE` (task-03 III).
+- Редактирование в панели: смена `purpose` у занятого прокси (живые боты или `reserved_by`)
+  запрещена; уменьшение `max_bindings` ниже фактической занятости запрещено. Все операции —
+  с серверной проверкой `proxies.manage`.
 - Нет свободного ACTIVE-прокси -> `NoProxyAvailableError` (бот не запускается).
 - Логи, ошибки и `repr` показывают только `scheme://host:port` (`mask_proxy_url`).
 
@@ -43,8 +64,9 @@
   метрика/алерт; решение принимает оператор (забанить / заменить прокси).
 - `strike_count >= PROXY_STRIKES_TO_QUARANTINE` -> `quarantine`, `last_ban_at=now`, все его
   боты отвязываются (их id возвращаются для перезапуска с другим прокси).
-- `rehabilitate` (задача планировщика, task 03b) возвращает прокси, находящиеся в карантине дольше
-  `PROXY_QUARANTINE_DAYS`, в ACTIVE с `strike_count=0` (идемпотентно). `banned` — только вручную.
+- `rehabilitate` (задача планировщика, task 03b) возвращает **store_bot**-прокси, находящиеся в
+  карантине дольше `PROXY_QUARANTINE_DAYS`, в ACTIVE с `strike_count=0` (идемпотентно).
+  Освобождённые userbot-прокси остаются в карантине до ручного решения. `banned` — только вручную.
 - `probe_handshake` отличает мёртвый прокси (`proxy_dead`: не удаётся подключение/авторизация на прокси) от
   блокировки Telegram (`telegram_blocked`: туннель открыт, TLS/HTTP к `api.telegram.org` не проходит).
 
@@ -57,8 +79,8 @@
 | `proxy_probe_total{result}` (`ok`, `proxy_dead`, `telegram_blocked`) | `bot_worker` | счётчик в процессе | `sum by (result) (rate(...))` |
 | `telegram_outage` (0/1) | только `master_bot` | кеш в памяти результата `EXISTS proxy:outage`, опрос каждые 15 с | `max(telegram_outage)` |
 | `worker_heartbeat_live{component}` (`bot_worker`, `scheduler`; 0/1) | только `master_bot` | кеш `has_live_heartbeat` (ZCOUNT), опрос каждые 15 с | `max by (component)` |
-| `proxies{status}` (`active`, `quarantine`, `banned`) | только `master_bot` | read-only SELECT пула (`ProxyRepository.list_with_load`), опрос каждые 15 с | `max by (status)` |
-| `proxy_free_capacity` | только `master_bot` | сумма свободных слотов active-прокси (`PROXY_MAX_BOTS_PER_IP − load`, clamp ≥ 0 на прокси) | `max` |
+| `proxies{status,purpose}` (`active`, `quarantine`, `banned` × `store_bot`, `userbot`) | только `master_bot` | read-only SELECT пула (`ProxyRepository.list_with_load`), опрос каждые 15 с | `max by (status, purpose)` |
+| `proxy_free_capacity` | только `master_bot` | сумма свободных слотов active **store_bot**-прокси (`LEAST(PROXY_MAX_BOTS_PER_IP, max_bindings) − load`, clamp ≥ 0 на прокси) | `max` |
 | `bots{status}` (`stopped`, `starting`, `running`, `invalid_token`, `error`) | только `master_bot` | read-only `COUNT` bots по статусам (not deleted), тот же цикл 15 с | `max by (status)` |
 
 Все значения меток экспортируются с `0`. Состояние outage общее: любой воркер устанавливает
@@ -108,8 +130,8 @@ docker compose up -d --scale bot_worker=N   # container_name у bot_worker не�
 |---|---|---|---|
 | `AppMetricsAbsent` | `absent(up{job="app", service="master_bot"})` | critical | 5m |
 | `WorkerHeartbeatMissing` | `max by (env, host) (worker_heartbeat_live{component="bot_worker"}) == 0` или `count by (env, host) (up{service="master_bot"} == 1) unless on (env, host) count by (env, host) (worker_heartbeat_live{component="bot_worker"})` | critical | 1m |
-| `ProxyPoolExhausted` | `proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active"} > 0)` или `sum by (env, host, service) (increase(bots_no_proxy_total[5m])) > 0` | critical | 2m |
-| `ProxyQuarantined` | `proxies{status="quarantine"} > 0` | warning | 5m |
+| `ProxyPoolExhausted` | `proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active", purpose="store_bot"} > 0)` или `sum by (env, host, service) (increase(bots_no_proxy_total[5m])) > 0` | critical | 2m |
+| `ProxyQuarantined` | `proxies{status="quarantine", purpose!="userbot"} > 0` (вечный карантин освобождённых userbot-прокси не алертит) | warning | 5m |
 | `SchedulerTaskFailing` | `sum by (env, host, task) (increase(scheduler_runs_total{result="error"}[5m])) > 0` | warning | — |
 | `TelegramUnreachable` | `max by (env, host) (telegram_outage) == 1` | critical | 5m |
 
@@ -128,7 +150,7 @@ promtool-тесты: `ops/observability/prometheus/tests/rules_test.yml` (`make 
 | `MASTER_BOT_USE_PROXY` | `false` | Master Bot через `MASTER_BOT_PROXY_URL` |
 | `MASTER_BOT_PROXY_URL` | пусто | секрет (`APP_SECRETS`), обязателен при включённом флаге |
 | `TENANTS_USE_PROXY` | `false` | боты магазинов через пул `proxies` |
-| `PROXY_MAX_BOTS_PER_IP` | `20` | ботов на один прокси |
+| `PROXY_MAX_BOTS_PER_IP` | `20` | глобальный IP-cap; effective-лимит прокси = `LEAST(env, proxies.max_bindings)` |
 | `PROXY_STRIKES_TO_QUARANTINE` | `2` | страйков до карантина |
 | `PROXY_QUARANTINE_DAYS` | `7` | длительность карантина |
 | `PROXY_STRIKE_WINDOW_SECONDS` | `3600` | окно дедупликации страйков и TTL отметок состояния |

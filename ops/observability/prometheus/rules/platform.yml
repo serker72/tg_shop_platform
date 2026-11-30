@@ -181,7 +181,7 @@ groups:
           description: "The kernel OOM killer fired on host {{ $labels.host }} (env={{ $labels.env }}) in the last 5 minutes. Which container: docker-events in Loki ({service=\"docker-events\"}) or docker inspect -f '{{ \"{{\" }}.State.OOMKilled{{ \"}}\" }}' <container>."
 
   # Bot runtime (task 13). All series confirmed on the dev stack via /api/v1/series:
-  # worker_heartbeat_live{component}, proxies{status}, proxy_free_capacity (master_bot),
+  # worker_heartbeat_live{component}, proxies{status,purpose}, proxy_free_capacity (master_bot),
   # scheduler_runs_total{task,result}, bots_no_proxy_total, proxy_probe_total (bot_worker),
   # telegram_outage (master_bot). Never filter by instance: old static values
   # (master_bot:8080) stay in retention; new ones are compose container names.
@@ -229,7 +229,7 @@ groups:
       # blocked (bots_no_proxy_total grows) — an idle empty pool does not fire.
       - alert: ProxyPoolExhausted
         expr: >-
-          (proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active"} > 0))
+          (proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active", purpose="store_bot"} > 0))
           or sum by (env, host, service) (increase(bots_no_proxy_total[5m])) > 0
         for: 2m
         labels:
@@ -242,8 +242,9 @@ groups:
             TENANTS_USE_PROXY=true an empty pool also blocks starts. Add or activate
             proxies in the Master Bot panel (proxies.manage).
 
+      # Released userbot proxies stay quarantined by design (no auto-return): excluded.
       - alert: ProxyQuarantined
-        expr: proxies{status="quarantine"} > 0
+        expr: proxies{status="quarantine", purpose!="userbot"} > 0
         for: 5m
         labels:
           severity: warning

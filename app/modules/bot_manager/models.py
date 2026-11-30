@@ -42,6 +42,9 @@ __all__ = [
     "BOT_STATUS_RUNNING",
     "BOT_STATUS_STARTING",
     "BOT_STATUS_STOPPED",
+    "PROXY_PURPOSES",
+    "PROXY_PURPOSE_STORE_BOT",
+    "PROXY_PURPOSE_USERBOT",
     "PROXY_STATUSES",
     "PROXY_STATUS_ACTIVE",
     "PROXY_STATUS_BANNED",
@@ -74,6 +77,11 @@ PROXY_STATUSES: tuple[str, ...] = (
     PROXY_STATUS_QUARANTINE,
     PROXY_STATUS_BANNED,
 )
+
+PROXY_PURPOSE_STORE_BOT: Final = "store_bot"
+PROXY_PURPOSE_USERBOT: Final = "userbot"
+#: Allowed ``proxies.purpose`` values (DB CHECK ``ck_proxies_purpose``).
+PROXY_PURPOSES: tuple[str, ...] = (PROXY_PURPOSE_STORE_BOT, PROXY_PURPOSE_USERBOT)
 
 
 class Bot(BusinessEntity, Base):
@@ -138,6 +146,15 @@ class Proxy(BusinessEntity, Base):
             name="status",
         ),
         CheckConstraint("strike_count >= 0", name="strike_count_non_negative"),
+        CheckConstraint(
+            "purpose IN (" + ", ".join(f"'{value}'" for value in PROXY_PURPOSES) + ")",
+            name="purpose",
+        ),
+        CheckConstraint("max_bindings >= 1", name="max_bindings_positive"),
+        CheckConstraint("purpose <> 'userbot' OR max_bindings = 1", name="userbot_single_binding"),
+        CheckConstraint(
+            "purpose = 'userbot' OR reserved_by IS NULL", name="reserved_by_userbot_only"
+        ),
     )
 
     url: Mapped[str] = mapped_column(EncryptedString(), nullable=False)
@@ -150,6 +167,15 @@ class Proxy(BusinessEntity, Base):
     last_strike_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_ban_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Pool partition (task 13a): shop bots or a dedicated userbot connection (1:1).
+    purpose: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=PROXY_PURPOSE_STORE_BOT
+    )
+    #: Per-proxy capacity; the effective limit is LEAST(PROXY_MAX_BOTS_PER_IP, max_bindings).
+    #: userbot proxies are strictly 1 (DB CHECK ``ck_proxies_userbot_single_binding``).
+    max_bindings: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    #: userbot reservation marker (owner id); replaced by a sessions FK in milestone III.
+    reserved_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     def __repr__(self) -> str:
         # Never include ``url`` / ``url_hash``: the URL carries the proxy credentials.

@@ -736,7 +736,7 @@
       "title": "Pool proxies by status",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 0, "y": 57, "w": 12, "h": 8 },
-      "description": "proxies{status} — строки пула по статусам (master_bot, опрос PG 15 с); алерт ProxyQuarantined.",
+      "description": "proxies{status,purpose} — строки пула по статусам и назначению store_bot/userbot (master_bot, опрос PG 15 с); алерт ProxyQuarantined (без userbot).",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -751,8 +751,8 @@
       },
       "targets": [
         {
-          "expr": "max by (status) (proxies{env=~\"$env\", host=~\"$host\"})",
-          "legendFormat": "{{status}}",
+          "expr": "max by (status, purpose) (proxies{env=~\"$env\", host=~\"$host\"})",
+          "legendFormat": "{{status}} / {{purpose}}",
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
@@ -764,7 +764,7 @@
       "title": "Proxy free capacity",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "x": 12, "y": 57, "w": 12, "h": 8 },
-      "description": "proxy_free_capacity — свободные слоты active-прокси (clamp ≥ 0); алерт ProxyPoolExhausted.",
+      "description": "proxy_free_capacity — свободные слоты active store_bot прокси (LEAST(PROXY_MAX_BOTS_PER_IP, max_bindings) − load, clamp ≥ 0); алерт ProxyPoolExhausted.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",

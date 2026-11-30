@@ -370,7 +370,7 @@ tests:
     input_series:
       - series: 'proxy_free_capacity{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "5 5 0x20"
-      - series: 'proxies{status="active", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+      - series: 'proxies{status="active", purpose="store_bot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "2x22"
     alert_rule_test:
       - eval_time: 3m
@@ -389,8 +389,26 @@ tests:
     input_series:
       - series: 'proxy_free_capacity{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "0x20"
-      - series: 'proxies{status="active", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+      - series: 'proxies{status="active", purpose="store_bot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "0x20"
+      - series: 'bots_no_proxy_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProxyPoolExhausted
+        exp_alerts: []
+
+  # Only userbot proxies are ACTIVE: store free capacity is 0 and no starts are blocked
+  # -> the store-pool alert must NOT fire (purpose split, task 13a).
+  - interval: 1m
+    input_series:
+      - series: 'proxy_free_capacity{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0x20"
+      # The collector zero-fills every (status, purpose) pair: the store series exists as 0.
+      - series: 'proxies{status="active", purpose="store_bot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "0x20"
+      - series: 'proxies{status="active", purpose="userbot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "2x20"
       - series: 'bots_no_proxy_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1"}'
         values: "0x20"
     alert_rule_test:
@@ -419,7 +437,7 @@ tests:
   # ProxyQuarantined: quarantine persists 5m -> warning; rehabilitate resolves it.
   - interval: 1m
     input_series:
-      - series: 'proxies{status="quarantine", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+      - series: 'proxies{status="quarantine", purpose="store_bot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "0 0 1x20"
     alert_rule_test:
       - eval_time: 6m
@@ -428,16 +446,26 @@ tests:
       - eval_time: 8m
         alertname: ProxyQuarantined
         exp_alerts:
-          - exp_labels: {severity: warning, status: quarantine, job: app, service: master_bot, instance: mb-1, env: loc, host: vps1}
+          - exp_labels: {severity: warning, status: quarantine, purpose: store_bot, job: app, service: master_bot, instance: mb-1, env: loc, host: vps1}
             exp_annotations:
               summary: 'Proxy in quarantine'
               description: 'Proxy quarantine persists for 5 minutes (env=loc, 1 prox(ies)): bots are unbound, the rehabilitate task returns them after PROXY_QUARANTINE_DAYS. Master Bot proxy panel: ban or replace the proxy.'
   - interval: 1m
     input_series:
-      - series: 'proxies{status="quarantine", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+      - series: 'proxies{status="quarantine", purpose="store_bot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
         values: "0 0 1x8 0x20"
     alert_rule_test:
       - eval_time: 13m
+        alertname: ProxyQuarantined
+        exp_alerts: []
+
+  # Released userbot proxies stay quarantined by design (no auto-return): never alert.
+  - interval: 1m
+    input_series:
+      - series: 'proxies{status="quarantine", purpose="userbot", job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 10m
         alertname: ProxyQuarantined
         exp_alerts: []
 

@@ -125,6 +125,8 @@ async def test_proxy_pool_monitor_real_pg(settings: Settings, clean_db: Any) -> 
     assert await monitor.check_once()
     snapshot = state.current()
     assert snapshot is not None
-    assert snapshot.counts == dict.fromkeys(PROXY_STATUSES, 0)
+    assert snapshot.counts == {
+        (status, purpose): 0 for status in PROXY_STATUSES for purpose in ("store_bot", "userbot")
+    }
     assert snapshot.bots == dict.fromkeys(BOT_STATUSES, 0)
     assert snapshot.free_capacity == 0
