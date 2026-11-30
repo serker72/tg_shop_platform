@@ -216,6 +216,8 @@ class CustomerRepository:
                 "username": stmt.excluded.username,
                 "language_code": func.coalesce(stmt.excluded.language_code, Customer.language_code),
                 "first_bot_id": func.coalesce(Customer.first_bot_id, stmt.excluded.first_bot_id),
+                # T1-a (task 13b): /start reactivates a customer blocked by a bot.
+                "is_active": true(),
                 "updated_at": func.now(),
             },
         )

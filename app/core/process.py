@@ -210,10 +210,12 @@ async def run_service(
     from app.modules.bot_manager.worker import WORKER_HEARTBEAT
     from app.modules.iam.ioc import IamProvider
     from app.modules.logging.ioc import LoggingProvider
+    from app.modules.mailings.ioc import MailingsProvider
     from app.modules.system.ioc import SystemProvider
     from app.shared_kernel.infrastructure.providers import (
         DatabaseProvider,
         RedisProvider,
+        StorageProvider,
     )
 
     settings = get_settings()
@@ -225,11 +227,13 @@ async def run_service(
     container = make_async_container(
         DatabaseProvider(),
         RedisProvider(),
+        StorageProvider(),
         LoggingProvider(),
         MasterBotLogsProvider(),
         ObservabilityProvider(),
         IamProvider(),
         BotManagerProvider(),
+        MailingsProvider(),
         SystemProvider(),
         context={Settings: settings},
     )

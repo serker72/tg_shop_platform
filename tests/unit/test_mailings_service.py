@@ -1,0 +1,192 @@
+"""Unit tests of the mailing constructor / atomic launch (task 13b, R-II.19)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+
+from app.modules.bot_manager.repository import BotRepository
+from app.modules.iam.permissions import MAILINGS_MANAGE
+from app.modules.mailings import service as svc
+from app.modules.mailings.models import (
+    MAILING_STATUS_DRAFT,
+    MAILING_STATUS_QUEUED,
+    Mailing,
+)
+from app.modules.mailings.publisher import MailingPublisher
+from app.modules.mailings.repository import MailingRepository
+from app.shared_kernel.domain.exceptions import (
+    EntityNotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
+
+pytestmark = pytest.mark.req("R-II.19")
+
+ACTOR = 4242
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    tenant = SimpleNamespace(id=uuid4(), is_active=True, is_deleted=False)
+    session = AsyncMock()
+    result = Mock()
+    result.one_or_none.return_value = tenant
+    session.scalars.return_value = result
+    repo = AsyncMock(spec=MailingRepository)
+    bots = AsyncMock(spec=BotRepository)
+    monkeypatch.setattr(svc, "MailingRepository", lambda _s: repo)
+    monkeypatch.setattr(svc, "BotRepository", lambda _s: bots)
+    permissions = AsyncMock()
+    publisher = AsyncMock(spec=MailingPublisher)
+    publisher.supports_transactional = True
+    storage = AsyncMock()
+    service = svc.MailingService(
+        session, permissions=permissions, publisher=publisher, storage=storage
+    )
+    return SimpleNamespace(
+        tenant=tenant,
+        session=session,
+        repo=repo,
+        bots=bots,
+        permissions=permissions,
+        publisher=publisher,
+        storage=storage,
+        service=service,
+    )
+
+
+async def test_create_button_validates_link_url_and_checks_right(env: SimpleNamespace) -> None:
+    with pytest.raises(ValidationError, match="http"):
+        await env.service.create_button(
+            ACTOR, env.tenant.id, label="Shop", button_type="link", target_value="ftp://x"
+        )
+    env.permissions.require.assert_awaited_with(ACTOR, MAILINGS_MANAGE, env.tenant.id)
+    env.repo.add_button.assert_not_awaited()
+
+
+async def test_create_button_stub_type_is_allowed(env: SimpleNamespace) -> None:
+    env.repo.add_button.side_effect = lambda button: button
+    button = await env.service.create_button(
+        ACTOR, env.tenant.id, label="Каталог", button_type="category", target_value="42"
+    )
+    assert button.button_type == "category" and button.target_value == "42"
+
+
+async def test_create_mailing_requires_own_tenant_bot(env: SimpleNamespace) -> None:
+    env.bots.get_for_tenant.return_value = None
+    with pytest.raises(EntityNotFoundError):
+        await env.service.create_mailing(ACTOR, env.tenant.id, text="Hi", bot_id=uuid4())
+    env.bots.get_for_tenant.assert_awaited_once()
+    assert env.bots.get_for_tenant.await_args.args[0] == env.tenant.id
+
+
+async def test_create_mailing_photo_size_limit(env: SimpleNamespace) -> None:
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=uuid4())
+    env.repo.buttons_by_ids.return_value = []
+    with pytest.raises(ValidationError) as exc:
+        await env.service.create_mailing(
+            ACTOR,
+            env.tenant.id,
+            text="Hi",
+            bot_id=uuid4(),
+            media_type="photo",
+            media=b"x" * (svc.PHOTO_MAX_BYTES + 1),
+            media_filename="a.jpg",
+        )
+    assert exc.value.code == "media_too_large"
+    env.storage.save.assert_not_awaited()
+
+
+async def test_create_mailing_saves_media_under_tenant_key(env: SimpleNamespace) -> None:
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=uuid4())
+    env.repo.buttons_by_ids.return_value = []
+
+    def _add(mailing: Mailing) -> Mailing:
+        if mailing.id is None:
+            mailing.id = uuid4()
+        return mailing
+
+    env.repo.add.side_effect = _add
+    mailing = await env.service.create_mailing(
+        ACTOR,
+        env.tenant.id,
+        text="Hi",
+        bot_id=uuid4(),
+        media_type="photo",
+        media=b"img",
+        media_filename="a.jpg",
+    )
+    key = env.storage.save.await_args.args[0]
+    assert key == f"mailings/{env.tenant.id}/{mailing.id}/a.jpg"
+    assert mailing.media_ref == key
+    env.session.commit.assert_awaited_once()
+
+
+def _draft(tenant_id: object, snapshot: list[dict[str, object]]) -> Mailing:
+    mailing = Mailing(tenant_id=tenant_id, bot_id=uuid4(), text="Hi", created_by=uuid4())
+    mailing.id = uuid4()
+    mailing.status = MAILING_STATUS_DRAFT
+    mailing.buttons_snapshot = snapshot
+    return mailing
+
+
+async def test_launch_refreshes_snapshot_and_appends_outbox_atomically(
+    env: SimpleNamespace,
+) -> None:
+    button_id = uuid4()
+    gone_id = uuid4()
+    mailing = _draft(
+        env.tenant.id,
+        [
+            {
+                "id": str(button_id),
+                "label": "old",
+                "button_type": "link",
+                "target_value": "https://old",
+            },
+            {
+                "id": str(gone_id),
+                "label": "gone",
+                "button_type": "link",
+                "target_value": "https://gone",
+            },
+        ],
+    )
+    env.repo.get.return_value = mailing
+    env.repo.buttons_by_ids.return_value = [
+        SimpleNamespace(id=button_id, label="new", button_type="link", target_value="https://new")
+    ]
+    env.repo.freeze_recipients.return_value = 7
+
+    launched = await env.service.launch(ACTOR, mailing.id)
+
+    assert launched.status == MAILING_STATUS_QUEUED
+    assert launched.total_recipients == 7
+    assert launched.buttons_snapshot == [
+        {"id": str(button_id), "label": "new", "button_type": "link", "target_value": "https://new"}
+    ]
+    env.publisher.publish_transactional.assert_awaited_once_with(mailing.id, env.session)
+    env.session.commit.assert_awaited_once()
+
+
+async def test_relaunch_is_idempotent(env: SimpleNamespace) -> None:
+    mailing = _draft(env.tenant.id, [])
+    mailing.status = MAILING_STATUS_QUEUED
+    env.repo.get.return_value = mailing
+    again = await env.service.launch(ACTOR, mailing.id)
+    assert again is mailing
+    env.publisher.publish_transactional.assert_not_awaited()
+    env.session.commit.assert_not_awaited()
+
+
+async def test_launch_requires_permission(env: SimpleNamespace) -> None:
+    mailing = _draft(env.tenant.id, [])
+    env.repo.get.return_value = mailing
+    env.permissions.require.side_effect = PermissionDeniedError("denied", code="permission_denied")
+    with pytest.raises(PermissionDeniedError):
+        await env.service.launch(ACTOR, mailing.id)
+    env.publisher.publish_transactional.assert_not_awaited()

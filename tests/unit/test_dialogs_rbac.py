@@ -75,7 +75,7 @@ async def _open_card(env: Env, label: str) -> None:
 
 
 def test_permission_modules_cover_catalogue() -> None:
-    assert len(PERMISSION_NAMES) == 32
+    assert len(PERMISSION_NAMES) == 33
     assert sum(len(slugs) for slugs in MODULES.values()) == len(SEED_PERMISSIONS)
     assert set(MODULES) <= set(module_titles())
     assert all(module_of(s) == m for m, slugs in MODULES.items() for s in slugs)
@@ -164,7 +164,7 @@ async def test_multiselect_saves_exact_slugs() -> None:
     env.role_perms[role.id] = frozenset({PRODUCTS_VIEW, LOGS_VIEW})
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    assert "отмечено 2 из 32" in env.text()
+    assert "отмечено 2 из 33" in env.text()
     await env.press("✅ Просмотр товаров")  # uncheck
     await env.press("▫️ Создание товаров")  # check
     await env.press(".*Роли 0/1", regex=True)  # switch module, selection is kept

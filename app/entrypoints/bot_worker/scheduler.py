@@ -25,9 +25,15 @@ from app.entrypoints.bot_worker.commands import (
     declare_bot_command_topology,
     register_bot_command_consumer,
 )
+from app.entrypoints.bot_worker.mailings import (
+    declare_mailing_topology,
+    register_mailing_consumer,
+)
 from app.modules.bot_manager.commands import BOT_COMMAND_EXCHANGE, BOT_COMMAND_FANOUT
 from app.modules.bot_manager.tasks import register_proxy_tasks
 from app.modules.bot_manager.worker import BotWorker
+from app.modules.mailings.metrics import MailingsMetrics
+from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import SharedOutboxRelay
 
 BOT_RUNTIME_READINESS = "bot_runtime"
@@ -112,6 +118,17 @@ async def scheduler_component(
             broker_stack.push_async_exit(close_broker)
             await broker.connect()
         await declare_bot_command_topology(broker)
+        # Mailings (task 13b): durable shared queue, competing consumers; registered
+        # before broker.start() and NOT gated by bot_runtime (delivery needs no polling).
+        await declare_mailing_topology(broker)
+        register_mailing_consumer(
+            broker,
+            session_factory=session_factory,
+            redis=redis,
+            settings=settings,
+            storage=await ctx.container.get(StorageService),
+            metrics=MailingsMetrics(ctx.metrics.registry),
+        )
         relay = SharedOutboxRelay(
             outbox_broker=await ctx.container.get(OutboxBroker),
             rabbit_broker=broker,

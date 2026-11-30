@@ -539,6 +539,42 @@ tests:
             exp_annotations:
               summary: 'No app metrics from master_bot (up absent)'
               description: 'up{job="app", service="master_bot"} is absent for 5 minutes: Alloy docker discovery lost the app targets (docker-socket-proxy 403 / PROJECT_NAME mismatch), so ServiceDown (up == 0) cannot fire. Check make agent-logs and the docker-socket-proxy permissions.'
+
+  # MailingsFailing: FAILED mailings in 15m -> warning; none -> quiet.
+  - interval: 1m
+    input_series:
+      - series: 'mailings_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1", result="FAILED"}'
+        values: "0x5 1x20"
+      - series: 'mailings_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1", result="COMPLETED"}'
+        values: "0 5x20"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MailingsFailing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: MailingsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'Customer mailings failing'
+              description: 'mailings_total{result="FAILED"} grew by 1 in 15 minutes (env=loc): invalid sender token, an unavailable bot, or the transient requeue cap exhausted. Check bot_worker logs (mailing_invalid_token, mailing_transient_exhausted) and the bot.mailings.dlq queue; the creator got a FAILED report. Remaining recipients are marked FAILED.'
+
+  # MailingSendErrorsTransient: transient send errors in 15m -> warning.
+  - interval: 1m
+    input_series:
+      - series: 'mailing_send_errors_total{job="app", service="bot_worker", instance="bw-1", env="loc", host="vps1", reason="transient"}'
+        values: "0x5 2x20"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MailingSendErrorsTransient
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: MailingSendErrorsTransient
+        exp_alerts:
+          - exp_labels: {severity: warning, env: loc, host: vps1}
+            exp_annotations:
+              summary: 'Mailing transient delivery errors'
+              description: 'mailing_send_errors_total{reason="transient"} grew by 2 in 15 minutes (env=loc): network / Telegram server / storage / Redis failures during delivery. Commands requeue with a bounded attempt counter (cap 3); after the cap the mailing fails. Check connectivity, MinIO and Redis health.'
   - interval: 1m
     input_series:
       - series: 'up{job="app", service="master_bot", instance="mb-1", env="loc", host="vps1"}'

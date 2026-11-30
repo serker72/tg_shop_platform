@@ -283,3 +283,29 @@ groups:
             proxy_dead vs telegram_blocked via
             sum by (result) (increase(proxy_probe_total[15m])). The gauge may flap and
             resets on the first successful poll.
+
+      - alert: MailingsFailing
+        expr: sum by (env, host) (increase(mailings_total{result="FAILED"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Customer mailings failing"
+          description: >-
+            mailings_total{result="FAILED"} grew by {{ $value | printf "%.0f" }} in 15 minutes
+            (env={{ $labels.env }}): invalid sender token, an unavailable bot, or the
+            transient requeue cap exhausted. Check bot_worker logs (mailing_invalid_token,
+            mailing_transient_exhausted) and the bot.mailings.dlq queue; the creator got a
+            FAILED report. Remaining recipients are marked FAILED.
+
+      - alert: MailingSendErrorsTransient
+        expr: sum by (env, host) (increase(mailing_send_errors_total{reason="transient"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mailing transient delivery errors"
+          description: >-
+            mailing_send_errors_total{reason="transient"} grew by
+            {{ $value | printf "%.0f" }} in 15 minutes (env={{ $labels.env }}): network /
+            Telegram server / storage / Redis failures during delivery. Commands requeue
+            with a bounded attempt counter (cap 3); after the cap the mailing fails. Check
+            connectivity, MinIO and Redis health.

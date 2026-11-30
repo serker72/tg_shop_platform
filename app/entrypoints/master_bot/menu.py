@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import CommandStart
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -44,6 +44,11 @@ from app.modules.iam.presentation.tg_master.common import STAFF_VIEW_PERMISSIONS
 from app.modules.iam.presentation.tg_master.staff import open_self_timezone, self_timezone_user
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.logging.presentation.tg_master import LogsSG, logs_dialog
+from app.modules.mailings.presentation.tg_master import (
+    MailingsSG,
+    buttons_dialog,
+    mailings_dialog,
+)
 from app.modules.system.presentation.tg_master import SettingsSG, settings_dialog
 
 __all__ = ["MENU_PERMISSIONS", "MainMenu", "build_menu_router", "main_menu_getter"]
@@ -108,6 +113,11 @@ async def _section_soon(callback: CallbackQuery, button: Button, manager: Dialog
     await callback.answer(Texts.section_soon())
 
 
+async def _preview_stub(callback: CallbackQuery) -> None:
+    """Non-link preview buttons: an alert only, no navigation (task 13b)."""
+    await callback.answer(_("Доступно в следующих версиях."), show_alert=True)
+
+
 async def _open_section(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     """Re-check the section rights: ``when`` hides a button but a forged callback still
     reaches this handler."""
@@ -161,6 +171,7 @@ async def _outside_secret_input(message: Message, **data: Any) -> bool:
         BotsSG.add_token,
         BotsSG.replace_token,
         ProxiesSG.add_url,
+        MailingsSG.create_media,
     )
 
 
@@ -177,4 +188,7 @@ def build_menu_router() -> Router:
     router.include_router(logs_dialog())
     router.include_router(bots_dialog())
     router.include_router(proxies_dialog())
+    router.include_router(buttons_dialog())
+    router.include_router(mailings_dialog())
+    router.callback_query.register(_preview_stub, F.data.startswith("preview_btn:"))
     return router

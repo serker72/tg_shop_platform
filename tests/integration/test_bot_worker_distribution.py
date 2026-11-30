@@ -56,6 +56,7 @@ from app.modules.logging.events import ActivityEvent
 from app.modules.logging.ioc import LoggingProvider
 from app.modules.logging.models import UserActivity
 from app.modules.logging.ports import ActivityLogger
+from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import SharedOutboxRelay, build_outbox_broker
 from tests.integration._guards import (
     assert_test_database,
@@ -234,6 +235,7 @@ class Fleet:
             OutboxBroker: build_outbox_broker(self.engine),
             ActivityLogger: Mock(spec=ActivityLogger),
             async_sessionmaker[AsyncSession]: self.db,
+            StorageService: Mock(),
         }
         container = AsyncMock(spec=AsyncContainer)
         container.get.side_effect = deps.__getitem__
@@ -811,6 +813,7 @@ async def test_sigterm_drains_eager_activity_logger(
         AsyncEngine: fleet.engine,
         OutboxBroker: outbox,
         async_sessionmaker[AsyncSession]: fleet.db,
+        StorageService: Mock(),
     }
     provider = Provider(scope=Scope.APP)
     for dependency in deps:

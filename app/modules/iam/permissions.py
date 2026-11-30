@@ -39,6 +39,7 @@ __all__ = [
     "IAM_RBAC_PERMISSIONS",
     "LATER_PERMISSIONS",
     "LOGS_VIEW",
+    "MAILINGS_MANAGE",
     "MODERATORS_MANAGE",
     "ORDERS_MANAGE",
     "ORDERS_VIEW",
@@ -108,6 +109,8 @@ LOGS_VIEW = "logs.view"
 TENANTS_MANAGE = "tenants.manage"
 #: Bots of a shop: add / start / stop / restart / replace token / delete (per shop).
 BOTS_MANAGE = "bots.manage"
+#: Customer mailings of a shop: buttons / launch / history / reports (per shop, task 13b).
+MAILINGS_MANAGE = "mailings.manage"
 
 #: ``(slug, name)`` rows seeded by the ``iam_rbac`` revision.
 IAM_RBAC_PERMISSIONS: tuple[tuple[str, str], ...] = (
@@ -146,6 +149,7 @@ LATER_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (LOGS_VIEW, "Просмотр логов"),  # revision staff_permissions
     (TENANTS_MANAGE, "Управление магазинами"),  # revision staff_permissions
     (BOTS_MANAGE, "Управление ботами"),  # revision staff_permissions
+    (MAILINGS_MANAGE, "Управление рассылками"),  # revision 20261212_1210 (mailings_manage)
 )
 #: The whole permission catalogue at ``head``.
 SEED_PERMISSIONS: tuple[tuple[str, str], ...] = IAM_RBAC_PERMISSIONS + LATER_PERMISSIONS
@@ -201,6 +205,7 @@ _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
         REVIEWS_MANAGE,
         PREORDERS_MANAGE,
         BOTS_MANAGE,
+        MAILINGS_MANAGE,
     }
 )
 

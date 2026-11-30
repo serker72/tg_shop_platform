@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-30 12:07+0300\n"
+"POT-Creation-Date: 2026-11-30 14:50+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,6 +16,9 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
+
+msgid " · доступно позже"
+msgstr ""
 
 msgid ""
 "1. Откройте @BotFather.\n"
@@ -80,6 +83,9 @@ msgstr ""
 msgid "Без изменений."
 msgstr ""
 
+msgid "Без медиа"
+msgstr ""
+
 msgid "Без смещения используется этот часовой пояс; можно указать смещение или Z."
 msgstr ""
 
@@ -87,6 +93,9 @@ msgid "Бессрочно"
 msgstr ""
 
 msgid "Бот магазина"
+msgstr ""
+
+msgid "Бот не найден."
 msgstr ""
 
 msgid "Бот уже добавлен и привязан к удалённому магазину."
@@ -196,6 +205,12 @@ msgstr ""
 msgid "Все права (суперпользователь)."
 msgstr ""
 
+msgid "Выберите бота-отправителя:"
+msgstr ""
+
+msgid "Выберите кнопки рассылки:"
+msgstr ""
+
 msgid "Выберите магазин."
 msgstr ""
 
@@ -209,6 +224,9 @@ msgid "Выберите последний день действия (до 23:59
 msgstr ""
 
 msgid "Выберите право."
+msgstr ""
+
+msgid "Выберите тип кнопки:"
 msgstr ""
 
 msgid "Выберите часовой пояс"
@@ -285,11 +303,18 @@ msgstr ""
 msgid "Добро пожаловать! Выберите язык:"
 msgstr ""
 
+msgid "Доступно в следующих версиях."
+msgstr ""
+
 #, python-brace-format
 msgid "Ещё в магазинах вне вашей области: {count}"
 msgstr ""
 
 msgid "Заблокирован"
+msgstr ""
+
+#, python-brace-format
+msgid "Заблокировано: {n}"
 msgstr ""
 
 msgid "Заблокировать"
@@ -337,6 +362,21 @@ msgid "Истёкшие:"
 msgstr ""
 
 msgid "Карточка прокси устарела. Повторите действие."
+msgstr ""
+
+msgid "Категория"
+msgstr ""
+
+msgid "Кнопка не найдена."
+msgstr ""
+
+msgid "Кнопка создана."
+msgstr ""
+
+msgid "Кнопка удалена."
+msgstr ""
+
+msgid "Кнопки рассылок"
 msgstr ""
 
 msgid "Конец периода"
@@ -398,6 +438,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Магазины: {count}"
+msgstr ""
+
+msgid "Медиа потеряно, загрузите снова."
 msgstr ""
 
 msgid "Модератор"
@@ -468,6 +511,12 @@ msgstr ""
 msgid "Не удалось выполнить действие."
 msgstr ""
 
+msgid "Не удалось отправить предпросмотр. Повторите."
+msgstr ""
+
+msgid "Не удалось удалить сообщение. Повторите ввод."
+msgstr ""
+
 msgid "Не удалось удалить сообщение. Удалите его вручную и повторите ввод."
 msgstr ""
 
@@ -484,6 +533,12 @@ msgid "Недостаточно прав для этого действия."
 msgstr ""
 
 msgid "Неизвестное назначение прокси."
+msgstr ""
+
+msgid "Неизвестный тип кнопки."
+msgstr ""
+
+msgid "Неизвестный тип медиа."
 msgstr ""
 
 msgid "Некорректное действие, повторите."
@@ -561,6 +616,12 @@ msgstr ""
 msgid "Нужен положительный числовой Telegram ID (до 19 цифр)."
 msgstr ""
 
+msgid "Нужна ссылка http(s), например https://example.com."
+msgstr ""
+
+msgid "Нужно фото, видео, GIF или файл."
+msgstr ""
+
 #, python-brace-format
 msgid "Область: {scope}"
 msgstr ""
@@ -583,13 +644,35 @@ msgstr ""
 msgid "Отмена"
 msgstr ""
 
+#, python-brace-format
+msgid "Отправлено: {n}"
+msgstr ""
+
+msgid "Отправьте ID цели (заглушка, доступно в следующих версиях):"
+msgstr ""
+
 msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
+msgstr ""
+
+msgid "Отправьте название кнопки:"
 msgstr ""
 
 msgid "Отправьте новый токен"
 msgstr ""
 
+msgid "Отправьте ссылку (http/https):"
+msgstr ""
+
+msgid "Отправьте текст рассылки:"
+msgstr ""
+
 msgid "Отправьте токен"
+msgstr ""
+
+msgid "Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."
+msgstr ""
+
+msgid "Очередь недоступна, попробуйте позже."
 msgstr ""
 
 msgid "Очистить"
@@ -597,6 +680,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Ошибка: {error}"
+msgstr ""
+
+#, python-brace-format
+msgid "Ошибок: {n}"
 msgstr ""
 
 msgid "Панель управления платформой"
@@ -633,6 +720,9 @@ msgstr ""
 msgid "Персональные права сотрудника {id}"
 msgstr ""
 
+msgid "Подкатегория"
+msgstr ""
+
 msgid "Поиск"
 msgstr ""
 
@@ -643,6 +733,10 @@ msgid "Показать сначала старые"
 msgstr ""
 
 msgid "Покупки включены"
+msgstr ""
+
+#, python-brace-format
+msgid "Получателей: {n}"
 msgstr ""
 
 msgid "Пользователи"
@@ -696,6 +790,9 @@ msgstr ""
 msgid "Предзаказы"
 msgstr ""
 
+msgid "Предпросмотр отправлен выше. Запустить рассылку?"
+msgstr ""
+
 msgid "Привязки к магазинам сняты: у роли доступ ко всем магазинам."
 msgstr ""
 
@@ -739,6 +836,31 @@ msgid "Разрешить или запретить это право?"
 msgstr ""
 
 #, python-brace-format
+msgid "Рассылка {icon} {status}"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Рассылка завершена ({status}): отправлено {sent}, заблокировано "
+"{blocked}, ошибок {failed} из {total}."
+msgstr ""
+
+msgid "Рассылка не найдена."
+msgstr ""
+
+msgid "Рассылка поставлена в очередь."
+msgstr ""
+
+msgid "Рассылка уже была запущена."
+msgstr ""
+
+msgid "Рассылка уже запущена, редактирование недоступно."
+msgstr ""
+
+msgid "Рассылки"
+msgstr ""
+
+#, python-brace-format
 msgid "Результаты поиска: {query}"
 msgstr ""
 
@@ -746,6 +868,9 @@ msgid "Рефералы"
 msgstr ""
 
 msgid "Реферальная программа"
+msgstr ""
+
+msgid "Розыгрыш"
 msgstr ""
 
 msgid "Роли"
@@ -861,6 +986,9 @@ msgstr ""
 msgid "Срок: {when}"
 msgstr ""
 
+msgid "Ссылка"
+msgstr ""
+
 msgid "Статистика"
 msgstr ""
 
@@ -891,6 +1019,9 @@ msgstr ""
 msgid "Такой сотрудник уже есть."
 msgstr ""
 
+msgid "Текст рассылки пуст."
+msgstr ""
+
 #, python-brace-format
 msgid "Текущее значение: {value}"
 msgstr ""
@@ -900,6 +1031,9 @@ msgid "Технические работы: {state}"
 msgstr ""
 
 msgid "Тип действия"
+msgstr ""
+
+msgid "Товар"
 msgstr ""
 
 msgid "Товары"
@@ -915,6 +1049,9 @@ msgid "Удалить"
 msgstr ""
 
 msgid "Удалить бота?"
+msgstr ""
+
+msgid "Удалить кнопку?"
 msgstr ""
 
 msgid "Удалить магазин? Его можно будет восстановить."
@@ -942,7 +1079,19 @@ msgstr ""
 msgid "Удалённые магазины: {count}"
 msgstr ""
 
+msgid "Укажите название кнопки."
+msgstr ""
+
+msgid "Укажите цель кнопки."
+msgstr ""
+
 msgid "Уменьшать ёмкость ниже текущей занятости нельзя."
+msgstr ""
+
+msgid "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
+msgstr ""
+
+msgid "Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."
 msgstr ""
 
 msgid "Фактические права"
@@ -968,6 +1117,9 @@ msgid "Хранение user_activity (мес.)"
 msgstr ""
 
 msgid "Хранение файловых логов (дн.)"
+msgstr ""
+
+msgid "Хранилище недоступно. Повторите предпросмотр."
 msgstr ""
 
 msgid "Часовой пояс"
@@ -1130,13 +1282,28 @@ msgstr ""
 msgid "✏️ Изменить"
 msgstr ""
 
+msgid "✏️ Редактировать"
+msgstr ""
+
 msgid "➕ Добавить бота"
+msgstr ""
+
+msgid "➕ Добавить кнопку"
 msgstr ""
 
 msgid "➕ Добавить прокси"
 msgstr ""
 
+msgid "➕ Новая рассылка"
+msgstr ""
+
+msgid "📨 Рассылки"
+msgstr ""
+
 msgid "🔄 Перезапустить"
+msgstr ""
+
+msgid "🔄 Повторить предпросмотр"
 msgstr ""
 
 msgid "🔑 Заменить токен"
@@ -1145,7 +1312,13 @@ msgstr ""
 msgid "🔒 — системная роль (набор прав только для просмотра), ⏸ — деактивирована."
 msgstr ""
 
+msgid "🔘 Кнопки рассылок"
+msgstr ""
+
 msgid "🗑 Удалить"
+msgstr ""
+
+msgid "🚀 Запустить"
 msgstr ""
 
 msgid "🤖 Боты"

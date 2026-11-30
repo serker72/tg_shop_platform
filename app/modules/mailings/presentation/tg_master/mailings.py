@@ -1,0 +1,629 @@
+"""Tenant-scoped mailing constructor, preview, launch, history and reports (task 13b).
+
+Preview is a separate message sent as the shop bot would deliver it (link buttons are
+URLs, stub types carry a compact ``preview_btn:{type}:{target}`` callback answered with
+``show_alert=True``). The action window under it is rendered with
+``ShowMode.DELETE_AND_SEND``; the preview ``message_id`` lives in ``dialog_data`` and is
+deleted on exit / launch / editing (also on dialog close). Every getter/handler checks
+``mailings.manage`` and the tenant scope on the server through the service.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import OrderedDict
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import structlog
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    ContentType,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.api.entities import ShowMode
+from aiogram_dialog.widgets.input import MessageInput, TextInput
+from aiogram_dialog.widgets.kbd import Button, Cancel, ListGroup, Row, SwitchTo
+from aiogram_dialog.widgets.text import Format
+
+from app.core.i18n import gettext as _
+from app.modules.iam.presentation.tg_master.common import load_tenant
+from app.modules.mailings.models import (
+    BUTTON_TYPE_LINK,
+    MAILING_STATUS_DRAFT,
+    MAILING_STATUS_QUEUED,
+)
+from app.modules.mailings.presentation.tg_master.states import MailingsSG
+from app.modules.mailings.service import MEDIA_MAX_BYTES, PHOTO_MAX_BYTES, MailingService
+from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, StorageError
+from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+
+PAGE_SIZE = 8
+#: R5-a: Bot API getFile limit is 20 MB; pre-check before download (service keeps 50 MB).
+UI_MEDIA_MAX_BYTES = 20 * 1024 * 1024
+STATUS_ICONS = {"DRAFT": "📝", "QUEUED": "🕓", "RUNNING": "🚀", "COMPLETED": "✅", "FAILED": "🔴"}
+#: Draft media bytes of the current process (Master Bot is one process); the token lives
+#: in dialog_data, the bytes never enter Redis FSM. LRU-capped, popped on save/close (F7).
+_MEDIA_CACHE: OrderedDict[str, tuple[str, str, bytes, float]] = OrderedDict()
+_MEDIA_CACHE_CAP = 64
+#: F7: drop abandoned draft media after this many seconds (worst-case memory bound).
+_MEDIA_CACHE_TTL = 3600.0
+_log = structlog.get_logger(__name__)
+
+
+def _media_cache_get(token: str | None) -> tuple[str, str, bytes, float] | None:
+    if not token:
+        return None
+    entry = _MEDIA_CACHE.get(token)
+    if entry is None:
+        return None
+    if entry[3] <= time.monotonic():
+        _MEDIA_CACHE.pop(token, None)
+        return None
+    return entry
+
+
+def _media_cache_put(token: str, media_type: str, filename: str, data: bytes) -> None:
+    now = time.monotonic()
+    for stale in [k for k, v in _MEDIA_CACHE.items() if v[3] <= now]:
+        _MEDIA_CACHE.pop(stale, None)
+    _MEDIA_CACHE[token] = (media_type, filename, data, now + _MEDIA_CACHE_TTL)
+    _MEDIA_CACHE.move_to_end(token)
+    while len(_MEDIA_CACHE) > _MEDIA_CACHE_CAP:
+        _MEDIA_CACHE.popitem(last=False)
+
+
+def _uuid(value: object) -> UUID:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        raise EntityNotFoundError("Not found", code="mailing_not_found") from None
+
+
+def _tenant(manager: DialogManager) -> UUID:
+    data = manager.start_data
+    return _uuid(data.get("tenant_id") if isinstance(data, dict) else None)
+
+
+async def _service(manager: DialogManager) -> MailingService:
+    if await load_tenant(manager, _tenant(manager)) is None:
+        raise EntityNotFoundError("Tenant not found", code="tenant_not_found")
+    return await resolve(manager, MailingService)
+
+
+def _error(error: DomainError) -> str:
+    return {
+        "mailing_not_found": _("Рассылка не найдена."),
+        "mailing_not_draft": _("Рассылка уже запущена, редактирование недоступно."),
+        "bot_not_found": _("Бот не найден."),
+        "mailing_button_not_found": _("Кнопка не найдена."),
+        "invalid_mailing_text": _("Текст рассылки пуст."),
+        "invalid_media": _("Нужно фото, видео, GIF или файл."),
+        "media_lost": _("Медиа потеряно, загрузите снова."),
+        "invalid_media_type": _("Неизвестный тип медиа."),
+        "media_too_large": _("Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."),
+        "tenant_not_found": _("Магазин не найден."),
+        "tenant_inactive": _("Магазин доступен только для просмотра."),
+        "transactional_outbox_required": _("Очередь недоступна, попробуйте позже."),
+        "permission_denied": _("Нет доступа."),
+    }.get(error.code if error.code is not None else "", _("Операция недоступна."))
+
+
+def _bot(manager: DialogManager) -> Any:
+    return manager.middleware_data["bot"]
+
+
+def _chat_id(manager: DialogManager) -> int:
+    return int(manager.middleware_data["event_chat"].id)
+
+
+async def _delete_preview(manager: DialogManager) -> None:
+    message_id = manager.dialog_data.pop("preview_message_id", None)
+    if message_id is None:
+        return
+    try:
+        await _bot(manager).delete_message(_chat_id(manager), message_id)
+    except TelegramAPIError:
+        _log.warning("mailing_preview_delete_failed", message_id=message_id)
+
+
+def _drop_media(manager: DialogManager) -> None:
+    token = manager.dialog_data.pop("media_token", None)
+    if token is not None:
+        _MEDIA_CACHE.pop(token, None)
+
+
+# --- history and report ------------------------------------------------------------------
+
+
+async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    page = max(0, int(manager.dialog_data.get("page", 0)))
+    try:
+        service = await _service(manager)
+        items, total = await service.list_mailings(
+            actor_id(manager), _tenant(manager), limit=PAGE_SIZE, offset=page * PAGE_SIZE
+        )
+    except DomainError as error:
+        manager.dialog_data["page"] = 0
+        return {"text": compose(manager, _error(error)), "items": [], "can_mutate": False}
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(page, pages - 1)
+    manager.dialog_data["page"] = page
+    return {
+        "text": compose(manager, _("Рассылки")),
+        "items": [
+            (
+                m.id.hex,
+                f"{STATUS_ICONS.get(m.status, '•')} {m.created_at:%d.%m %H:%M} · "
+                f"{m.sent_count}/{m.total_recipients}",
+            )
+            for m in items
+        ],
+        "can_mutate": True,
+        "has_prev": page > 0,
+        "has_next": page + 1 < pages,
+    }
+
+
+def _change_page(step: int) -> Any:
+    async def handler(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+        manager.dialog_data["page"] = max(0, int(manager.dialog_data.get("page", 0)) + step)
+
+    return handler
+
+
+async def choose_mailing(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    try:
+        service = await _service(manager)
+        mailing = await service.get_mailing(
+            actor_id(manager), _uuid(getattr(manager, "item_id", None))
+        )
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data["mailing_id"] = mailing.id.hex
+    await manager.switch_to(MailingsSG.report)
+
+
+async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        mailing = await service.get_mailing(
+            actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
+        )
+    except DomainError as error:
+        return {"text": compose(manager, _error(error)), "can_launch": False}
+    return {
+        "text": compose(
+            manager,
+            _("Рассылка {icon} {status}").format(
+                icon=STATUS_ICONS.get(mailing.status, "•"), status=mailing.status
+            ),
+            _("Получателей: {n}").format(n=mailing.total_recipients),
+            _("Отправлено: {n}").format(n=mailing.sent_count),
+            _("Заблокировано: {n}").format(n=mailing.blocked_count),
+            _("Ошибок: {n}").format(n=mailing.failed_count),
+        ),
+        "can_launch": mailing.status == MAILING_STATUS_DRAFT,
+    }
+
+
+async def launch_saved(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        service = await _service(manager)
+        mailing = await service.launch(
+            actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
+        )
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    set_notice(manager, _queued_notice(mailing.status))
+    await manager.switch_to(MailingsSG.list)
+
+
+def _queued_notice(status: str) -> str:
+    return (
+        _("Рассылка поставлена в очередь.")
+        if status == MAILING_STATUS_QUEUED
+        else _("Рассылка уже была запущена.")
+    )
+
+
+# --- creation ------------------------------------------------------------------------------
+
+
+async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    for key in ("draft_text", "bot_id", "button_ids", "draft_mailing_id"):
+        manager.dialog_data.pop(key, None)
+    _drop_media(manager)
+    await manager.switch_to(MailingsSG.create_text)
+
+
+async def text_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    manager.dialog_data["draft_text"] = value
+    await manager.switch_to(MailingsSG.create_media)
+
+
+async def _download_media(message: Message) -> tuple[str, str, bytes]:
+    if message.photo:
+        file_id, media_type, filename = message.photo[-1].file_id, "photo", "photo.jpg"
+        file_size = message.photo[-1].file_size
+    elif message.video:
+        file_id, media_type = message.video.file_id, "video"
+        filename = message.video.file_name or "video.mp4"
+        file_size = message.video.file_size
+    elif message.animation:
+        file_id, media_type = message.animation.file_id, "animation"
+        filename = message.animation.file_name or "animation.mp4"
+        file_size = message.animation.file_size
+    elif message.document:
+        file_id, media_type = message.document.file_id, "document"
+        filename = message.document.file_name or "file"
+        file_size = message.document.file_size
+    else:
+        raise ValueError(_("Нужно фото, видео, GIF или файл."))
+    if file_size and file_size > UI_MEDIA_MAX_BYTES:
+        raise ValueError(_("Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."))
+    bot = message.bot
+    if bot is None:
+        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+    file = await bot.get_file(file_id)
+    if not file.file_path:
+        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+    stream = await bot.download_file(file.file_path)
+    if stream is None:
+        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+    data = bytes(stream.read())
+    limit = PHOTO_MAX_BYTES if media_type == "photo" else MEDIA_MAX_BYTES
+    if len(data) > limit:
+        raise ValueError(_("Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."))
+    return media_type, filename, data
+
+
+async def media_received(message: Message, widget: MessageInput, manager: DialogManager) -> None:
+    try:
+        await message.delete()
+    except TelegramAPIError:
+        set_notice(manager, _("Не удалось удалить сообщение. Повторите ввод."))
+        return
+    try:
+        media_type, filename, data = await _download_media(message)
+    except ValueError as error:
+        set_notice(manager, str(error))
+        return
+    except TelegramAPIError:
+        set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
+        return
+    _drop_media(manager)
+    token = uuid4().hex
+    _media_cache_put(token, media_type, filename, data)
+    manager.dialog_data["media_token"] = token
+    await manager.switch_to(MailingsSG.create_buttons)
+
+
+async def skip_media(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    _drop_media(manager)
+    await manager.switch_to(MailingsSG.create_buttons)
+
+
+async def buttons_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        templates = await service.list_buttons(actor_id(manager), _tenant(manager))
+    except DomainError as error:
+        return {"text": compose(manager, _error(error)), "items": [], "can_next": False}
+    selected = set(manager.dialog_data.get("button_ids", []))
+    return {
+        "text": compose(manager, _("Выберите кнопки рассылки:")),
+        "items": [
+            (
+                b.id.hex,
+                ("✅ " if b.id.hex in selected else "")
+                + f"{b.label} · {b.button_type}"
+                + ("" if b.button_type == BUTTON_TYPE_LINK else _(" · доступно позже")),
+            )
+            for b in templates
+        ],
+        "can_next": True,
+    }
+
+
+async def toggle_button(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    item_id = str(getattr(manager, "item_id", ""))
+    selected = list(manager.dialog_data.get("button_ids", []))
+    if item_id in selected:
+        selected.remove(item_id)
+    else:
+        selected.append(item_id)
+    manager.dialog_data["button_ids"] = selected
+
+
+async def buttons_next(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await manager.switch_to(MailingsSG.create_bot)
+
+
+async def bot_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        bots = await service.list_bots(actor_id(manager), _tenant(manager))
+    except DomainError as error:
+        return {"text": compose(manager, _error(error)), "items": []}
+    return {
+        "text": compose(manager, _("Выберите бота-отправителя:")),
+        "items": [
+            (
+                b.id.hex,
+                " ".join(filter(None, (b.name, f"@{b.username}" if b.username else None)))
+                or str(b.telegram_bot_id),
+            )
+            for b in bots
+        ],
+    }
+
+
+async def _save_draft(manager: DialogManager) -> Any:
+    service = await _service(manager)
+    token = manager.dialog_data.get("media_token")
+    media = _media_cache_get(token)
+    if token and media is None:
+        raise DomainError("Media lost", code="media_lost")
+    kwargs: dict[str, Any] = {
+        "text": str(manager.dialog_data.get("draft_text", "")),
+        "bot_id": _uuid(manager.dialog_data.get("bot_id")),
+        "button_ids": [_uuid(x) for x in manager.dialog_data.get("button_ids", [])],
+        "media_type": media[0] if media else "text",
+        "media": media[2] if media else None,
+        "media_filename": media[1] if media else None,
+    }
+    draft_id = manager.dialog_data.get("draft_mailing_id")
+    if draft_id:
+        mailing = await service.update_draft(actor_id(manager), _uuid(draft_id), **kwargs)
+    else:
+        mailing = await service.create_mailing(actor_id(manager), _tenant(manager), **kwargs)
+        manager.dialog_data["draft_mailing_id"] = mailing.id.hex
+    _drop_media(manager)  # F7: pop after save; the preview reads bytes from storage
+    return mailing
+
+
+async def choose_bot(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    manager.dialog_data["bot_id"] = str(getattr(manager, "item_id", ""))
+    try:
+        await _save_draft(manager)
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    await _delete_preview(manager)
+    await manager.switch_to(MailingsSG.preview, show_mode=ShowMode.DELETE_AND_SEND)
+
+
+def _preview_keyboard(snapshot: list[dict[str, Any]]) -> InlineKeyboardMarkup | None:
+    rows = []
+    for entry in snapshot:
+        if entry.get("button_type") == BUTTON_TYPE_LINK:
+            rows.append([InlineKeyboardButton(text=entry["label"], url=entry["target_value"])])
+            continue
+        prefix = f"preview_btn:{entry['button_type']}:"
+        budget = 64 - len(prefix.encode())
+        target = entry["target_value"].encode()[:budget].decode(errors="ignore")
+        rows.append([InlineKeyboardButton(text=entry["label"], callback_data=prefix + target)])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def _preview_media(manager: DialogManager, mailing: Any) -> bytes | None:
+    token = manager.dialog_data.get("media_token")
+    media = _media_cache_get(token)
+    if media is not None:
+        return media[2]
+    if mailing.media_ref:
+        storage = await resolve(manager, cast(Any, StorageService))
+        data: bytes = await storage.get(mailing.media_ref)
+        return data
+    return None
+
+
+async def _send_preview(manager: DialogManager, mailing: Any) -> int | None:
+    bot, chat_id = _bot(manager), _chat_id(manager)
+    keyboard = _preview_keyboard(mailing.buttons_snapshot)
+    try:
+        if mailing.media_type == "text":
+            sent = await bot.send_message(chat_id, mailing.text, reply_markup=keyboard)
+        else:
+            data = await _preview_media(manager, mailing)
+            filename = (mailing.media_ref or "file").rsplit("/", 1)[-1]
+            sent = await getattr(bot, f"send_{mailing.media_type}")(
+                chat_id,
+                BufferedInputFile(data or b"", filename=filename),
+                caption=mailing.text,
+                reply_markup=keyboard,
+            )
+    except TelegramAPIError:
+        set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
+        return None
+    except StorageError:  # F5: MinIO unavailable must not crash the preview getter
+        set_notice(manager, _("Хранилище недоступно. Повторите предпросмотр."))
+        return None
+    return int(sent.message_id)
+
+
+async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        mailing = await service.get_mailing(
+            actor_id(manager), _uuid(manager.dialog_data.get("draft_mailing_id"))
+        )
+    except DomainError as error:
+        return {"text": compose(manager, _error(error)), "can_launch": False, "can_retry": True}
+    if not manager.dialog_data.get("preview_message_id"):
+        message_id = await _send_preview(manager, mailing)
+        if message_id is None:
+            return {
+                "text": compose(manager, _("Не удалось отправить предпросмотр. Повторите.")),
+                "can_launch": False,
+                "can_retry": True,
+            }
+        manager.dialog_data["preview_message_id"] = message_id
+    return {
+        "text": compose(manager, _("Предпросмотр отправлен выше. Запустить рассылку?")),
+        "can_launch": True,
+        "can_retry": False,
+    }
+
+
+async def retry_preview(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """F6: explicit way out of a failed preview (no dead end)."""
+    await _delete_preview(manager)
+    await manager.switch_to(MailingsSG.preview)
+
+
+async def launch_draft(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        service = await _service(manager)
+        draft_id = _uuid(manager.dialog_data.get("draft_mailing_id"))
+        await _delete_preview(manager)
+        mailing = await service.launch(actor_id(manager), draft_id)
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data.pop("draft_mailing_id", None)
+    _drop_media(manager)
+    set_notice(manager, _queued_notice(mailing.status))
+    await manager.switch_to(MailingsSG.list)
+
+
+async def edit_draft(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _delete_preview(manager)
+    await manager.switch_to(MailingsSG.create_text)
+
+
+async def exit_preview(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _delete_preview(manager)
+    _drop_media(manager)
+    await manager.done()
+
+
+async def _on_close(_result: Any, manager: DialogManager) -> None:
+    await _delete_preview(manager)
+    _drop_media(manager)
+
+
+async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    return {"notice": compose(dialog_manager, "")}
+
+
+async def labels(**_kwargs: Any) -> dict[str, str]:
+    return {
+        "add": _("➕ Новая рассылка"),
+        "back": _("Назад"),
+        "text_prompt": _("Отправьте текст рассылки:"),
+        "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
+        "skip_media": _("Без медиа"),
+        "next": _("Далее"),
+        "launch": _("🚀 Запустить"),
+        "edit": _("✏️ Редактировать"),
+        "retry": _("🔄 Повторить предпросмотр"),
+    }
+
+
+def mailings_dialog() -> Dialog:
+    back = Format("{back}")
+    return Dialog(
+        Window(
+            Format("{text}"),
+            ListGroup(
+                Button(Format("{item[1]}"), id="ml", on_click=choose_mailing),
+                id="pg",
+                items="items",
+                item_id_getter=lambda x: x[0],
+                page_size=0,
+            ),
+            Row(
+                Button(Format("<"), id="prev", on_click=_change_page(-1), when="has_prev"),
+                Button(Format(">"), id="next", on_click=_change_page(1), when="has_next"),
+            ),
+            Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
+            Cancel(back),
+            state=MailingsSG.list,
+            getter=list_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Button(Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"),
+            SwitchTo(back, id="back", state=MailingsSG.list),
+            state=MailingsSG.report,
+            getter=report_getter,
+        ),
+        Window(
+            Format("{notice}{text_prompt}"),
+            TextInput(id="ml_text", on_success=text_received),
+            SwitchTo(back, id="back", state=MailingsSG.list),
+            state=MailingsSG.create_text,
+            getter=prompt_getter,
+        ),
+        Window(
+            Format("{notice}{media_prompt}"),
+            MessageInput(
+                media_received,
+                content_types=[
+                    ContentType.PHOTO,
+                    ContentType.VIDEO,
+                    ContentType.ANIMATION,
+                    ContentType.DOCUMENT,
+                ],
+            ),
+            Button(Format("{skip_media}"), id="ml_skip", on_click=skip_media),
+            SwitchTo(back, id="back", state=MailingsSG.list),
+            state=MailingsSG.create_media,
+            getter=prompt_getter,
+        ),
+        Window(
+            Format("{text}"),
+            ListGroup(
+                Button(Format("{item[1]}"), id="ml_btn", on_click=toggle_button),
+                id="ml_btns",
+                items="items",
+                item_id_getter=lambda x: x[0],
+                page_size=0,
+            ),
+            Button(Format("{next}"), id="ml_next", on_click=buttons_next, when="can_next"),
+            SwitchTo(back, id="back", state=MailingsSG.list),
+            state=MailingsSG.create_buttons,
+            getter=buttons_getter,
+        ),
+        Window(
+            Format("{text}"),
+            ListGroup(
+                Button(Format("{item[1]}"), id="ml_bot", on_click=choose_bot),
+                id="ml_bots",
+                items="items",
+                item_id_getter=lambda x: x[0],
+                page_size=0,
+            ),
+            SwitchTo(back, id="back", state=MailingsSG.list),
+            state=MailingsSG.create_bot,
+            getter=bot_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Row(
+                Button(Format("{launch}"), id="ml_go", on_click=launch_draft, when="can_launch"),
+                Button(Format("{edit}"), id="ml_edit", on_click=edit_draft, when="can_launch"),
+            ),
+            Button(Format("{retry}"), id="ml_retry", on_click=retry_preview, when="can_retry"),
+            Button(back, id="ml_exit", on_click=exit_preview),
+            state=MailingsSG.preview,
+            getter=preview_getter,
+        ),
+        getter=labels,
+        on_close=_on_close,
+    )

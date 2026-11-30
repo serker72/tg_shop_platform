@@ -544,6 +544,21 @@ class BotWorkerSettings(BaseSettings):
     )
 
 
+class MailingSettings(BaseSettings):
+    """Customer mailings delivery in ``bot_worker`` (task 13b), no env prefix.
+
+    ``MAILING_BATCH_SIZE`` (default 100) bounds one recipients page: short transactions,
+    bounded memory and a natural file_id cache scope (batch, bot). ``MAILING_RATE_PER_SECOND``
+    (default 20) is the distributed per-bot send rate: below Telegram's ~30 msg/s per-bot
+    ceiling with headroom for RetryAfter pauses and other traffic of the same bot.
+    """
+
+    model_config = _base_config("")
+
+    batch_size: int = Field(default=100, ge=1, validation_alias="MAILING_BATCH_SIZE")
+    rate_per_second: int = Field(default=20, ge=1, validation_alias="MAILING_RATE_PER_SECOND")
+
+
 class SchedulerSettings(BaseSettings):
     """Background scheduler of ``bot_worker`` (``app/core/scheduler``), no env prefix.
 
@@ -579,6 +594,7 @@ _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "proxy": ProxySettings,
     "scheduler": SchedulerSettings,
     "bot_worker": BotWorkerSettings,
+    "mailing": MailingSettings,
     "telegram": TelegramSettings,
 }
 
@@ -610,6 +626,7 @@ class Settings(BaseSettings):
     proxy: ProxySettings = Field(default_factory=ProxySettings)
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
     bot_worker: BotWorkerSettings = Field(default_factory=BotWorkerSettings)
+    mailing: MailingSettings = Field(default_factory=MailingSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
 
     @field_validator("default_timezone")

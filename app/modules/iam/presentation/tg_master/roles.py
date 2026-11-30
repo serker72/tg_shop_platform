@@ -60,7 +60,7 @@ __all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles
 
 PAGE_SIZE: Final = 10
 PERMS_WIDGET: Final = "r_perms"
-#: Permission slug -> Russian description of the catalogue (32 rows).
+#: Permission slug -> Russian description of the catalogue (33 rows).
 PERMISSION_NAMES: Final[dict[str, str]] = dict(SEED_PERMISSIONS)
 
 
@@ -98,6 +98,7 @@ def module_titles() -> dict[str, str]:
         "proxies": _("Прокси"),
         "logs": _("Логи"),
         "bots": _("Боты"),
+        "mailings": _("Рассылки"),
     }
 
 

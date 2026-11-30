@@ -21,6 +21,7 @@ from app.core.process import ServiceContext, serve_components
 from app.core.scheduler import Schedule, ScheduledTask, SchedulerRunner, TaskRegistry
 from app.entrypoints.bot_worker import scheduler as component_mod
 from app.modules.bot_manager import tasks as tasks_mod
+from app.shared_kernel.domain.storage import StorageService
 from tests.unit.test_process import WAIT_TIMEOUT, sigterm_when, wait_until
 from tests.unit.test_scheduler import FakeRedis, RecordingPublisher
 
@@ -196,11 +197,18 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     async def declare(*args: Any) -> None:
         calls.append("topology")
 
+    async def declare_mailings(*args: Any) -> None:
+        calls.append("mailing_topology")
+
+    def register_mailings(*args: Any, **kwargs: Any) -> None:
+        # Task 13b: the mailings consumer is active even without a runtime adapter.
+        calls.append("mailing_consumer")
+
     class Relay:
         task = None
 
         def __init__(self, **kwargs: Any) -> None:
-            assert calls == ["topology"]
+            assert calls == ["topology", "mailing_topology", "mailing_consumer"]
 
         async def start(self) -> None:
             calls.append("relay_start")
@@ -213,13 +221,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
 
     monkeypatch.setattr(component_mod, "declare_bot_command_topology", declare)
     monkeypatch.setattr(component_mod, "register_bot_command_consumer", unexpected)
+    monkeypatch.setattr(component_mod, "declare_mailing_topology", declare_mailings)
+    monkeypatch.setattr(component_mod, "register_mailing_consumer", register_mailings)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
 
     class Container:
         async def get(self, kind: Any) -> Any:
             if kind is Redis:
                 return redis
-            if kind in (OutboxBroker, AsyncEngine):
+            if kind in (OutboxBroker, AsyncEngine, StorageService):
                 return object()
             return "session-factory"
 
@@ -254,7 +264,13 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     assert code == 0
     assert not [e for e in logs if e["event"] == "background_task_died"]
     assert any(e["event"] == "bot_command_consumer_paused" for e in logs)
-    assert calls == ["topology", "relay_start", "relay_stop"]
+    assert calls == [
+        "topology",
+        "mailing_topology",
+        "mailing_consumer",
+        "relay_start",
+        "relay_stop",
+    ]
     assert ctx.supervisor.failed == []
     assert (
         metrics.registry.get_sample_value(

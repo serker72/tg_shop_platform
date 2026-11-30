@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.core.config import Settings
 from app.core.observability.broker import build_rabbit_broker
+from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import (
     RelayConfig,
     SharedOutboxRelay,
@@ -94,6 +95,7 @@ async def test_worker_retries_unroutable_commands_without_adapter(
         AsyncEngine: engine,
         OutboxBroker: outbox,
         async_sessionmaker[AsyncSession]: async_sessionmaker(engine),
+        StorageService: AsyncMock(),
     }
     container = AsyncMock(spec=AsyncContainer)
     container.get.side_effect = dependencies.__getitem__

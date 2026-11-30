@@ -37,6 +37,7 @@ from app.modules.iam.presentation.tg_master.common import (
 )
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import TenantsSG
+from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
@@ -163,6 +164,9 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "is_deleted": False,
         "can_bots": False,
         "btn_bots": _("🤖 Боты"),
+        "can_mailings": False,
+        "btn_mailings": _("📨 Рассылки"),
+        "btn_mailing_buttons": _("🔘 Кнопки рассылок"),
         "btn_rename": _("Переименовать"),
         "btn_settings": _("Настройки магазина"),
         "btn_timezone": _("Часовой пояс"),
@@ -191,6 +195,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
             lines.append(f"{_setting_label(key)}: {getattr(settings, key) or '—'}")
     manage = _can_manage(dialog_manager)
     can_bots = snapshot_of(dialog_manager).decide("bots.manage", tenant.id).allowed
+    can_mailings = snapshot_of(dialog_manager).decide("mailings.manage", tenant.id).allowed
     data.update(
         text=compose(dialog_manager, *lines),
         can_manage=manage,
@@ -199,6 +204,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         is_inactive=manage and not tenant.is_active and not tenant.is_deleted,
         is_deleted=manage and tenant.is_deleted,
         can_bots=can_bots,
+        can_mailings=can_mailings,
     )
     return {**data, **nav_texts()}
 
@@ -316,6 +322,24 @@ async def on_bots(callback: CallbackQuery, button: Button, manager: DialogManage
         await callback.answer(_("Нет доступа."))
         return
     await manager.start(BotsSG.list, data={"tenant_id": str(found[0].id)})
+
+
+async def on_mailings(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    found = await _current(manager)
+    if found is None or not snapshot_of(manager).decide("mailings.manage", found[0].id).allowed:
+        await callback.answer(_("Нет доступа."))
+        return
+    await manager.start(MailingsSG.list, data={"tenant_id": str(found[0].id)})
+
+
+async def on_mailing_buttons(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    found = await _current(manager)
+    if found is None or not snapshot_of(manager).decide("mailings.manage", found[0].id).allowed:
+        await callback.answer(_("Нет доступа."))
+        return
+    await manager.start(MailingButtonsSG.list, data={"tenant_id": str(found[0].id)})
 
 
 async def on_invalid(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
@@ -667,6 +691,18 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 Button(Format("{btn_bots}"), id="t_bots", on_click=on_bots, when="can_bots"),
+                Button(
+                    Format("{btn_mailings}"),
+                    id="t_mailings",
+                    on_click=on_mailings,
+                    when="can_mailings",
+                ),
+                Button(
+                    Format("{btn_mailing_buttons}"),
+                    id="t_mailing_buttons",
+                    on_click=on_mailing_buttons,
+                    when="can_mailings",
+                ),
                 SwitchTo(
                     Format("{btn_rename}"), id="t_rename", state=TenantsSG.rename, when="is_live"
                 ),

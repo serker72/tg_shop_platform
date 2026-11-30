@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, validates
@@ -203,6 +205,9 @@ class Customer(BaseEntity, Base):
     first_bot_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("bots.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    #: T1-a (task 13b): a confirmed bot block (ForbiddenError) sets false; ``/start``
+    #: reactivates via the upsert. Only active customers receive mailings.
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
 
     @validates("timezone")
     def _validate_timezone(self, _key: str, value: str | None) -> str | None:

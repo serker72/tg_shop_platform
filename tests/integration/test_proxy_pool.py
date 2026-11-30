@@ -534,7 +534,7 @@ _ADMIN_SLUGS = (
 async def test_head_permission_catalogue_matches_seed(session: AsyncSession) -> None:
     slugs = set((await session.scalars(text("SELECT slug FROM permissions"))).all())
     assert slugs == SEED_PERMISSION_SLUGS
-    assert len(slugs) == 32
+    assert len(slugs) == 33
     assert set((await session.scalars(text(_ADMIN_SLUGS))).all()) == SEED_PERMISSION_SLUGS
     # The superuser installer refuses to run on an incomplete catalogue: head is complete.
     await SuperuserInstaller(session, cast(Any, None))._ensure_seed()
@@ -565,7 +565,7 @@ _ROLE_LINKS = (
     "SELECT r.slug, p.slug FROM role_permissions rp JOIN roles r ON r.id = rp.role_id "
     "JOIN permissions p ON p.id = rp.permission_id WHERE r.slug IN ({roles}) "
     "AND p.slug IN ('users.view', 'users.manage', 'logs.view', 'moderators.manage', "
-    "'tenants.manage', 'bots.manage') ORDER BY 1, 2"
+    "'tenants.manage', 'bots.manage', 'mailings.manage') ORDER BY 1, 2"
 )
 _ROLE_COUNTS = (
     "SELECT r.slug, count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id "
@@ -602,17 +602,20 @@ def test_staff_permissions_revision_ring(migrated_scratch_db: tuple[str, Query])
         assert [tuple(r) for r in query(_ROLE_LINKS.format(roles=roles))] == [
             ("admin", "bots.manage"),
             ("admin", "logs.view"),
+            ("admin", "mailings.manage"),
             ("admin", "moderators.manage"),
             ("admin", "tenants.manage"),
             ("admin", "users.manage"),
             ("admin", "users.view"),
             ("moderator", "bots.manage"),
+            ("moderator", "mailings.manage"),
             ("senior_moderator", "bots.manage"),
+            ("senior_moderator", "mailings.manage"),
         ]
         assert [tuple(r) for r in query(_ROLE_COUNTS)] == [
-            ("admin", 32),
-            ("moderator", 19),
-            ("senior_moderator", 20),
+            ("admin", 33),
+            ("moderator", 20),
+            ("senior_moderator", 21),
         ]
         assert {r[0] for r in query(_ADMIN_SLUGS)} == SEED_PERMISSION_SLUGS
         assert query("SELECT to_regclass('public.tenant_customers')") == [(None,)]

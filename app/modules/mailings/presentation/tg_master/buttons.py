@@ -1,0 +1,241 @@
+"""Tenant-scoped mailing button templates (task 13b).
+
+Every getter/handler re-checks ``mailings.manage`` and the tenant scope on the server
+(the service does it); ``when`` is render-only. Only ``link`` buttons are delivered in
+milestone II - the other types are created as stubs marked "available later".
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from aiogram.types import CallbackQuery, Message
+from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.widgets.input import TextInput
+from aiogram_dialog.widgets.kbd import Button, Cancel, ListGroup, SwitchTo
+from aiogram_dialog.widgets.text import Format
+
+from app.core.i18n import gettext as _
+from app.modules.iam.presentation.tg_master.common import load_tenant
+from app.modules.mailings.models import BUTTON_TYPE_LINK, MAILING_BUTTON_TYPES
+from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG
+from app.modules.mailings.service import MailingService
+from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
+from app.shared_kernel.presentation.tg_master.common import actor_id, compose, resolve, set_notice
+
+
+def _uuid(value: object) -> UUID:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        raise EntityNotFoundError("Not found", code="mailing_button_not_found") from None
+
+
+def _tenant(manager: DialogManager) -> UUID:
+    data = manager.start_data
+    return _uuid(data.get("tenant_id") if isinstance(data, dict) else None)
+
+
+async def _service(manager: DialogManager) -> MailingService:
+    if await load_tenant(manager, _tenant(manager)) is None:
+        raise EntityNotFoundError("Tenant not found", code="tenant_not_found")
+    return await resolve(manager, MailingService)
+
+
+def _error(error: DomainError) -> str:
+    return {
+        "invalid_button_url": _("Нужна ссылка http(s), например https://example.com."),
+        "invalid_button_target": _("Укажите цель кнопки."),
+        "invalid_button_label": _("Укажите название кнопки."),
+        "invalid_button_type": _("Неизвестный тип кнопки."),
+        "mailing_button_not_found": _("Кнопка не найдена."),
+        "tenant_not_found": _("Магазин не найден."),
+        "tenant_inactive": _("Магазин доступен только для просмотра."),
+        "permission_denied": _("Нет доступа."),
+    }.get(error.code if error.code is not None else "", _("Операция недоступна."))
+
+
+def _type_label(button_type: str) -> str:
+    return {
+        "category": _("Категория"),
+        "subcategory": _("Подкатегория"),
+        "product": _("Товар"),
+        "link": _("Ссылка"),
+        "contest": _("Розыгрыш"),
+    }.get(button_type, button_type)
+
+
+def _row_label(label: str, button_type: str) -> str:
+    base = f"{label} · {_type_label(button_type)}"
+    return base if button_type == BUTTON_TYPE_LINK else base + _(" · доступно позже")
+
+
+async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        buttons = await service.list_buttons(actor_id(manager), _tenant(manager))
+    except DomainError as error:
+        return {"text": compose(manager, _error(error)), "items": [], "can_mutate": False}
+    return {
+        "text": compose(manager, _("Кнопки рассылок")),
+        "items": [(b.id.hex, _row_label(b.label, b.button_type)) for b in buttons],
+        "can_mutate": True,
+    }
+
+
+async def choose_button(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    try:
+        service = await _service(manager)
+        button_id = _uuid(getattr(manager, "item_id", None))
+        buttons = await service.list_buttons(actor_id(manager), _tenant(manager))
+        if not any(b.id == button_id for b in buttons):
+            raise EntityNotFoundError("Not found", code="mailing_button_not_found")
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data["pending_button"] = button_id.hex
+    await manager.switch_to(MailingButtonsSG.confirm_delete)
+
+
+async def label_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    manager.dialog_data["draft_label"] = value.strip()
+    await manager.switch_to(MailingButtonsSG.create_type)
+
+
+async def type_chosen(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    button_type = str(getattr(manager, "item_id", ""))
+    if button_type not in MAILING_BUTTON_TYPES:
+        await callback.answer(_error(DomainError(code="invalid_button_type")))
+        return
+    manager.dialog_data["draft_type"] = button_type
+    await manager.switch_to(MailingButtonsSG.create_target)
+
+
+async def target_received(
+    message: Message, widget: Any, manager: DialogManager, value: str
+) -> None:
+    try:
+        service = await _service(manager)
+        await service.create_button(
+            actor_id(manager),
+            _tenant(manager),
+            label=str(manager.dialog_data.get("draft_label", "")),
+            button_type=str(manager.dialog_data.get("draft_type", "")),
+            target_value=value,
+        )
+    except DomainError as error:
+        set_notice(manager, _error(error))
+        return
+    set_notice(manager, _("Кнопка создана."))
+    await manager.switch_to(MailingButtonsSG.list)
+
+
+async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    manager.dialog_data.pop("draft_label", None)
+    manager.dialog_data.pop("draft_type", None)
+    await manager.switch_to(MailingButtonsSG.create_label)
+
+
+async def delete_confirmed(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        service = await _service(manager)
+        pending = manager.dialog_data.get("pending_button")
+        await service.delete_button(actor_id(manager), _tenant(manager), _uuid(pending))
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data.pop("pending_button", None)
+    set_notice(manager, _("Кнопка удалена."))
+    await manager.switch_to(MailingButtonsSG.list)
+
+
+async def type_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    return {
+        "notice": compose(dialog_manager, ""),
+        "types": [(t, _type_label(t)) for t in MAILING_BUTTON_TYPES],
+        "prompt": _("Выберите тип кнопки:"),
+    }
+
+
+async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    link = dialog_manager.dialog_data.get("draft_type") == BUTTON_TYPE_LINK
+    return {
+        "notice": compose(dialog_manager, ""),
+        "prompt": _("Отправьте ссылку (http/https):")
+        if link
+        else _("Отправьте ID цели (заглушка, доступно в следующих версиях):"),
+    }
+
+
+async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    return {"notice": compose(dialog_manager, ""), "prompt": _("Отправьте название кнопки:")}
+
+
+async def confirm_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    return {"notice": compose(dialog_manager, ""), "prompt": _("Удалить кнопку?")}
+
+
+async def labels(**_kwargs: Any) -> dict[str, str]:
+    return {
+        "add": _("➕ Добавить кнопку"),
+        "back": _("Назад"),
+        "yes": _("Да, удалить"),
+        "no": _("Нет"),
+    }
+
+
+def buttons_dialog() -> Dialog:
+    back = Format("{back}")
+    return Dialog(
+        Window(
+            Format("{text}"),
+            ListGroup(
+                Button(Format("{item[1]}"), id="mb", on_click=choose_button),
+                id="pg",
+                items="items",
+                item_id_getter=lambda x: x[0],
+                page_size=0,
+            ),
+            Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
+            Cancel(back),
+            state=MailingButtonsSG.list,
+            getter=list_getter,
+        ),
+        Window(
+            Format("{notice}{prompt}"),
+            TextInput(id="mb_label", on_success=label_received),
+            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            state=MailingButtonsSG.create_label,
+            getter=prompt_getter,
+        ),
+        Window(
+            Format("{notice}{prompt}"),
+            ListGroup(
+                Button(Format("{item[1]}"), id="mb_type", on_click=type_chosen),
+                id="types",
+                items="types",
+                item_id_getter=lambda x: x[0],
+                page_size=0,
+            ),
+            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            state=MailingButtonsSG.create_type,
+            getter=type_getter,
+        ),
+        Window(
+            Format("{notice}{prompt}"),
+            TextInput(id="mb_target", on_success=target_received),
+            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            state=MailingButtonsSG.create_target,
+            getter=target_getter,
+        ),
+        Window(
+            Format("{notice}{prompt}"),
+            Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
+            SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list),
+            state=MailingButtonsSG.confirm_delete,
+            getter=confirm_getter,
+        ),
+        getter=labels,
+    )
