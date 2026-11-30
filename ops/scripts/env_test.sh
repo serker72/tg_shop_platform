@@ -295,7 +295,7 @@ function port(k, v,  p, r) {
     p = unq(v); if (p == "") p = pd[k]
     if (p !~ /^[0-9]+$/) fail(k "=" p " is not a number")
     r = p + off
-    if (p < 1 || r > 65535) fail(k "=" p " + offset " off " = " r " is outside 1..65535")
+    if (p < 1 || r < 1 || r > 65535) fail(k "=" p " + offset " off " = " r " is outside 1..65535")
     return r
 }
 BEGIN {

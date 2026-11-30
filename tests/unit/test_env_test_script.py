@@ -16,6 +16,20 @@ from cryptography.fernet import Fernet
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "ops" / "scripts" / "env_test.sh"
 
+
+def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Subprocess environment without an inherited ``PORT_OFFSET``.
+
+    The tests assert the default offset (20000); an intentional offset must be
+    passed explicitly via ``extra`` and never leaks in from the outer shell
+    (e.g. ``PORT_OFFSET=-35000 make test-report`` on an acceptance clone).
+    """
+    env = {k: v for k, v in os.environ.items() if k != "PORT_OFFSET"}
+    if extra:
+        env.update(extra)
+    return env
+
+
 pytestmark = [
     pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required"),
     pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is required"),
@@ -38,7 +52,9 @@ def _write_source(tmp_path: Path, *, postgres_db: str | None) -> Path:
     return source
 
 
-def _run(source: Path, target: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    source: Path, target: Path, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - fixed script path, arguments are tmp files
         ["bash", str(SCRIPT), str(source), str(target)],  # noqa: S607 - bash from PATH
         capture_output=True,
@@ -46,6 +62,7 @@ def _run(source: Path, target: Path) -> subprocess.CompletedProcess[str]:
         check=False,
         cwd=ROOT,
         timeout=120,
+        env=_env() if env is None else env,
     )
 
 
@@ -68,6 +85,52 @@ def test_postgres_db_gets_test_suffix(tmp_path: Path) -> None:
     assert values["PROJECT_ENVIRONMENT"] == "test"
     assert values["PROJECT_NAME"] == "shop_test"
     assert values["POSTGRES_PORT_HOST"] == "25432"
+
+
+def test_port_offset_is_explicit_not_inherited(tmp_path: Path) -> None:
+    """An intentional offset is set via the subprocess env, never inherited."""
+    target = tmp_path / "dst.env"
+    result = _run(
+        _write_source(tmp_path, postgres_db="shop_db"),
+        target,
+        env=_env({"PORT_OFFSET": "1000"}),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _values(target)["POSTGRES_PORT_HOST"] == "6432"
+
+
+@pytest.mark.parametrize(
+    ("port", "offset", "shown_offset"),
+    [
+        ("5432", "-24568", "-24568"),  # negative offset drives the result below 1
+        ("0", None, "20000"),  # invalid source port stays rejected with the default offset
+    ],
+    ids=["negative-offset", "zero-port-default-offset"],
+)
+def test_port_offset_below_one_is_rejected(
+    tmp_path: Path, port: str, offset: str | None, shown_offset: str
+) -> None:
+    """Ports outside 1..65535 (source or shifted) must fail, not be written."""
+    source = _write_source(tmp_path, postgres_db="shop_db")
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            "POSTGRES_PORT_HOST=5432", f"POSTGRES_PORT_HOST={port}"
+        ),
+        encoding="utf-8",
+    )
+    target = tmp_path / "dst.env"
+    original = b"KEEP=1\n"
+    target.write_bytes(original)
+
+    result = _run(source, target, env=_env({"PORT_OFFSET": offset} if offset is not None else None))
+
+    assert result.returncode != 0
+    assert f"POSTGRES_PORT_HOST={port} + offset {shown_offset}" in result.stderr
+    assert "is outside 1..65535" in result.stderr
+    assert target.read_bytes() == original
+    assert not (tmp_path / ".dst.env.lock").exists()
+    assert {p.name for p in tmp_path.iterdir()} == {"src.env", "dst.env"}
 
 
 @pytest.mark.parametrize("raw", ["  shop_db  ", '"  shop_db  "'], ids=["bare", "quoted"])
@@ -112,6 +175,7 @@ def _run_init(source: Path, target: Path) -> subprocess.CompletedProcess[str]:
         check=False,
         cwd=ROOT,
         timeout=120,
+        env=_env(),
     )
 
 
@@ -228,6 +292,7 @@ def test_make_env_tops_up_missing_keys_and_force(tmp_path: Path) -> None:
             check=False,
             cwd=ROOT,
             timeout=120,
+            env=_env(),
         )
 
     first = make()
@@ -278,6 +343,7 @@ def _run_merge(source: Path, target: Path) -> subprocess.CompletedProcess[str]:
         check=False,
         cwd=ROOT,
         timeout=120,
+        env=_env(),
     )
 
 
@@ -388,7 +454,7 @@ def test_merge_real_env_example_passes_env_check(tmp_path: Path) -> None:
         check=False,
         cwd=ROOT,
         timeout=120,
-        env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"},
+        env=_env({"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}),
     )
 
     assert result.returncode == 0, result.stderr
@@ -405,6 +471,7 @@ def test_merge_real_env_example_passes_env_check(tmp_path: Path) -> None:
         check=False,
         cwd=ROOT,
         timeout=60,
+        env=_env(),
     )
     assert check.returncode == 0, check.stdout + check.stderr
 
@@ -427,7 +494,7 @@ def test_merge_parallel_runs_append_once(tmp_path: Path) -> None:
     cmd = ["bash", str(SCRIPT), "--merge", str(source), str(target)]
     procs = [
         subprocess.Popen(  # noqa: S603, S607 - fixed script path, arguments are tmp files
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env=_env()
         )
         for _ in range(2)
     ]
@@ -575,7 +642,7 @@ def test_merge_obs_auth_docker_path_and_user_exception(
         check=False,
         cwd=ROOT,
         timeout=120,
-        env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"},
+        env=_env({"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}),
     )
 
     assert result.returncode == 0, result.stderr
