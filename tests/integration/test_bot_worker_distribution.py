@@ -301,8 +301,11 @@ async def rabbit(fleet: Fleet, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     monkeypatch.setattr(commands, "BOT_COMMAND_FANOUT", exchange)
     monkeypatch.setattr(scheduler, "BOT_COMMAND_FANOUT", exchange)
     monkeypatch.setattr(scheduler, "BOT_COMMAND_EXCHANGE", name)
+    # Override the production ``queues`` kwarg instead of duplicating it (RELAY_QUEUES).
     monkeypatch.setattr(
-        scheduler, "SharedOutboxRelay", lambda **kw: SharedOutboxRelay(**kw, queues=(name,))
+        scheduler,
+        "SharedOutboxRelay",
+        lambda **kw: SharedOutboxRelay(**{**kw, "queues": (name,)}),
     )
     async with await aio_pika.connect(url) as conn:
         channel = await conn.channel()

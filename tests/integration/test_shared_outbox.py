@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 from contextlib import suppress
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -77,10 +78,15 @@ async def test_worker_retries_unroutable_commands_without_adapter(
     monkeypatch.setattr(commands, "BOT_COMMAND_FANOUT", exchange)
     monkeypatch.setattr(scheduler, "BOT_COMMAND_FANOUT", exchange)
     monkeypatch.setattr(scheduler, "BOT_COMMAND_EXCHANGE", name)
+
     # Isolate the test relay from other outbox rows while exercising production wiring.
-    monkeypatch.setattr(
-        scheduler, "SharedOutboxRelay", lambda **kw: SharedOutboxRelay(**kw, queues=(name,))
-    )
+    # Wiring guard (review pass 1): production MUST pass ``queues=RELAY_QUEUES``; assert
+    # the original kwargs before the test override so dropping ``queues=`` fails here.
+    def isolated_relay(**kw: Any) -> SharedOutboxRelay:
+        assert kw.get("queues") == scheduler.RELAY_QUEUES
+        return SharedOutboxRelay(**{**kw, "queues": (name,)})
+
+    monkeypatch.setattr(scheduler, "SharedOutboxRelay", isolated_relay)
     # The UUID queue isolates delivery, not the scheduler's shared Redis lock.
     settings = settings.model_copy(
         update={
@@ -419,6 +425,9 @@ async def test_stale_lease_token_does_not_create_dlq(engine: AsyncEngine) -> Non
                 text("SELECT count(*) FROM outbox_dlq WHERE original_id=:id"), {"id": row_id}
             )
         ).scalar_one() == 0
+    # Hygiene: the fixed timer_id is committed for real; leave no row for the next run.
+    async with engine.begin() as connection:
+        await connection.execute(outbox_messages.delete().where(outbox_messages.c.id == row_id))
 
 
 @pytest.mark.req("R-II.8")
@@ -689,3 +698,108 @@ async def test_outbox_catalog_matches_package_reference(engine: AsyncEngine) -> 
     finally:
         async with engine.begin() as connection:
             await connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))  # noqa: S608
+
+
+@pytest.mark.req("R-II.19")
+async def test_relay_production_queues_relay_mailings_and_commands(
+    engine: AsyncEngine,
+    settings: Settings,
+) -> None:
+    """Regression (task-18 step 14): the production relay must fetch ``bot.mailings``.
+
+    Before the fix ``scheduler.py`` built ``SharedOutboxRelay`` without ``queues``,
+    so only ``OUTBOX_QUEUE`` (bot.commands) was fetched and mailing outbox rows stayed
+    unclaimed forever (acceptance: outbox id=17, attempts_count=0, mailing QUEUED).
+    The test wires the relay with the production ``RELAY_QUEUES`` constant and a real
+    broker (no FakeBroker/direct publish) and asserts both queues are relayed.
+    """
+    from app.entrypoints.bot_worker.mailings import MAILING_QUEUE_ARGUMENTS
+    from app.entrypoints.bot_worker.scheduler import RELAY_QUEUES
+    from app.modules.mailings.publisher import MAILING_COMMAND_TYPE, MAILING_QUEUE
+    from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE
+
+    assert OUTBOX_QUEUE in RELAY_QUEUES
+    assert MAILING_QUEUE in RELAY_QUEUES
+
+    guarded_rabbit_url(settings)
+    broker = guarded_rabbit_broker(build_rabbit_broker(settings), settings)
+    loop = asyncio.get_running_loop()
+    mailing_received: asyncio.Future[tuple[dict[str, str], dict[str, object]]] = (
+        loop.create_future()
+    )
+    command_received: asyncio.Future[dict[str, str]] = loop.create_future()
+    command_queue = f"test.relay.cmd.{uuid4().hex}"
+    fanout = RabbitExchange(command_queue, type=ExchangeType.FANOUT, auto_delete=True)
+
+    # Declare with the production DLQ arguments (as register_mailing_consumer does):
+    # a bare declaration poisons the shared test broker queue - the production
+    # subscriber declaration then fails with PRECONDITION_FAILED (inequivalent args).
+    @broker.subscriber(
+        RabbitQueue(MAILING_QUEUE, durable=True, arguments=cast(Any, MAILING_QUEUE_ARGUMENTS))
+    )
+    async def consume_mailing(body: dict[str, str], message: RabbitMessage) -> None:
+        if not mailing_received.done():
+            mailing_received.set_result((body, dict(message.headers)))
+
+    @broker.subscriber(RabbitQueue(command_queue, auto_delete=True), exchange=fanout)
+    async def consume_command(body: dict[str, str], message: RabbitMessage) -> None:
+        if not command_received.done():
+            command_received.set_result(body)
+
+    outbox = build_outbox_broker(engine)
+    relay = SharedOutboxRelay(
+        outbox_broker=outbox,
+        rabbit_broker=broker,
+        engine=engine,
+        queues=RELAY_QUEUES,
+        exchanges={OUTBOX_QUEUE: fanout},
+    )
+    mailing_id = str(uuid4())
+    command_key = uuid4().hex
+    traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+    async with broker:
+        await broker.start()
+        try:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                await append_outbox(
+                    outbox,
+                    session,
+                    payload={"mailing_id": mailing_id},
+                    headers={
+                        "content-type": "application/json",
+                        "x-command-type": MAILING_COMMAND_TYPE,
+                        "traceparent": traceparent,
+                    },
+                    idempotency_key=mailing_id,
+                    queue=MAILING_QUEUE,
+                )
+                await append_outbox(
+                    outbox,
+                    session,
+                    payload={"kind": "START_BOT"},
+                    headers={"traceparent": traceparent},
+                    idempotency_key=command_key,
+                    queue=OUTBOX_QUEUE,
+                )
+                await session.commit()
+            # ==2 assumes no foreign rows for these queues (low risk, accepted in review).
+            assert await relay.run_once() == 2
+            mailing_body, mailing_headers = await asyncio.wait_for(mailing_received, 5)
+            assert mailing_body == {"mailing_id": mailing_id}
+            assert mailing_headers["x-command-type"] == MAILING_COMMAND_TYPE
+            assert str(mailing_headers["traceparent"]).split("-")[1] == traceparent.split("-")[1]
+            assert await asyncio.wait_for(command_received, 5) == {"kind": "START_BOT"}
+            async with engine.connect() as conn:
+                remaining = await conn.scalar(
+                    select(outbox_messages.c.id).where(
+                        outbox_messages.c.timer_id.in_([mailing_id, command_key])
+                    )
+                )
+            assert remaining is None
+        finally:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    outbox_messages.delete().where(
+                        outbox_messages.c.timer_id.in_([mailing_id, command_key])
+                    )
+                )

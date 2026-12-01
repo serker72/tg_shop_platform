@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Final
 
 import structlog
 from faststream_outbox import OutboxBroker
@@ -33,10 +34,16 @@ from app.modules.bot_manager.commands import BOT_COMMAND_EXCHANGE, BOT_COMMAND_F
 from app.modules.bot_manager.tasks import register_proxy_tasks
 from app.modules.bot_manager.worker import BotWorker
 from app.modules.mailings.metrics import MailingsMetrics
+from app.modules.mailings.publisher import MAILING_QUEUE
 from app.shared_kernel.domain.storage import StorageService
-from app.shared_kernel.infrastructure.outbox import SharedOutboxRelay
+from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE, SharedOutboxRelay
 
 BOT_RUNTIME_READINESS = "bot_runtime"
+
+#: Every queue the single production relay must fetch (task-18 step 14 regression):
+#: bot.commands (fanout via ``exchanges``) AND bot.mailings (durable shared queue,
+#: direct publish). Omitting bot.mailings left mailing outbox rows unclaimed forever.
+RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE)
 
 
 @asynccontextmanager
@@ -133,6 +140,7 @@ async def scheduler_component(
             outbox_broker=await ctx.container.get(OutboxBroker),
             rabbit_broker=broker,
             engine=await ctx.container.get(AsyncEngine),
+            queues=RELAY_QUEUES,
             exchanges={BOT_COMMAND_EXCHANGE: BOT_COMMAND_FANOUT},
         )
         renew = reconcile = None
