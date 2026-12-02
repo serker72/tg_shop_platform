@@ -26,6 +26,9 @@ _REAL_ID = shutil.which("id") or "/usr/bin/id"
 def _env(tmp_path: Path, *, root: bool) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
     env.pop("ALLOW_ROOT", None)
+    # Acceptance clones run `PORT_OFFSET=-35000 make test-report`; an inherited offset
+    # breaks the tmp env-test call (default ports + negative offset), see test_env_test_script.
+    env.pop("PORT_OFFSET", None)
     bin_dir = tmp_path / "bin"
     if root:
         bin_dir.mkdir(exist_ok=True)
