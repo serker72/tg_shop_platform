@@ -222,6 +222,22 @@ Alertmanager → Telegram: `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` 
 попадает в конфиг/argv. Правила — `ops/observability/prometheus/rules/*.yml`
 (перезагрузка: `curl -X POST http://127.0.0.1:9090/-/reload`).
 
+Доставка в Telegram может идти через прокси: `ALERT_TELEGRAM_BOT_PROXY_URL`
+(`socks5://[user:pass@]host:port` или `http://...`) рендерится entrypoint'ом контейнера в
+`http_config.proxy_url` внутри `telegram_configs` (шаблон
+`ops/observability/alertmanager/alertmanager.yml`, блок `tg-proxy`). Значение с пробелами,
+`#` или управляющими символами (включая CR) отвергается — entrypoint завершается с ошибкой
+при старте; пусто — блок удаляется, доставка напрямую. При пустых `ALERT_TELEGRAM_BOT_TOKEN`/
+`ALERT_TELEGRAM_CHAT_ID` прокси не используется: весь telegram-блок удаляется, receiver —
+`blackhole`. Конфиг рендерится при каждом старте контейнера — смена переменной требует
+пересоздания Alertmanager (`docker compose -f docker-compose.obs.yml up -d alertmanager`).
+
+`PROMETHEUS_EXTERNAL_URL` — браузерно-доступный адрес Prometheus для ссылок на источник
+алертов (`generatorURL`): entrypoint добавляет `--web.external-url` и `--web.route-prefix=/`
+(внутренние маршруты `/-/ready`, datasource Grafana и remote-write остаются в корне даже
+при URL с путём). Пусто — флаг не добавляется. Держите в синхронизации с
+`PROMETHEUS_PORT_HOST`; для production — публичный адрес.
+
 Правила `rules/platform.yml` (метрики — от Alloy, лейблы `env`, `host`):
 
 | Алерт | Выражение | Severity |

@@ -353,9 +353,12 @@ safe.directory /opt/tg_shop_platform` — только если сменить �
 | `APP_UID`, `APP_GID`, `PROJECT_DATA_DIR` | свои | свои | свои (проверить после копирования) |
 | `MASTER_BOT_TOKEN` | задать | очищается `env-role` | задать |
 | `MASTER_BOT_USE_PROXY`, `MASTER_BOT_PROXY_URL` | если нет прямого доступа к Telegram | URL очищается `env-role` | если нет прямого доступа к Telegram |
+| `TENANTS_USE_PROXY`, `PROXY_*` | `true`, если боты магазинов через пул прокси; параметры — [docs/ops/bot-runtime.md](docs/ops/bot-runtime.md) | не используется | задать |
 | Пароли БД/Redis/RabbitMQ/MinIO, `ENCRYPTION_KEY` | `make env` | очищаются `env-role` | `make env` (с VPS 2) |
 | `OBS_AUTH_HASH`, `GRAFANA_ADMIN_PASSWORD`, `CROWDSEC_BOUNCER_KEY`, `URGENTRY_BOOTSTRAP_*` | `make env` / `make obs-up` | `make env` / `make obs-up` | очищаются `env-role` |
 | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | задать | задать | токен очищается `env-role` |
+| `ALERT_TELEGRAM_BOT_PROXY_URL` | если нет прямого доступа к Telegram (`socks5://…` / `http://…`; пусто — напрямую) | задать при необходимости | очищается `env-role` |
+| `PROMETHEUS_EXTERNAL_URL` | `http://127.0.0.1:${PROMETHEUS_PORT_HOST}`; production — публичный адрес (ссылки `generatorURL` в алертах) | как на одном хосте | не используется |
 | `CADDY_MODE` + `VPS_IP` / `GRAFANA_DOMAIN`, `URGENTRY_DOMAIN` | задать | задать | не используется |
 | `OBS_INGEST_BIND_ADDRESS` | `127.0.0.1` | `<VPN-IP VPS 2>` | не используется |
 | `URGENTRY_INTERNAL_URL` | `http://caddy:8081` | `http://<VPN-IP VPS 2>:8081` | не используется |
