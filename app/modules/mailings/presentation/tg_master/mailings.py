@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 
 import structlog
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
@@ -165,7 +165,9 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     page = min(page, pages - 1)
     manager.dialog_data["page"] = page
     return {
-        "text": compose_heading(manager, _("Рассылки")),
+        "text": compose_heading(
+            manager, _("Рассылки"), *(() if items else (_("Рассылок пока нет."),))
+        ),
         "items": [
             (
                 m.id.hex,
@@ -212,6 +214,7 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             "text": escape(compose(manager, _error(error))),
             "can_launch": False,
             "can_delete": False,
+            "can_edit": False,
         }
     return {
         "text": compose_heading(
@@ -226,6 +229,7 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
         ),
         "can_launch": mailing.status == MAILING_STATUS_DRAFT,
         "can_delete": mailing.status == MAILING_STATUS_DRAFT,
+        "can_edit": mailing.status == MAILING_STATUS_DRAFT,
     }
 
 
@@ -378,6 +382,11 @@ async def skip_media(callback: CallbackQuery, button: Button, manager: DialogMan
     await manager.switch_to(MailingsSG.create_buttons)
 
 
+async def keep_media(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Round 4: keep the seeded/uploaded media while editing other parts of the draft."""
+    await manager.switch_to(MailingsSG.create_buttons)
+
+
 async def buttons_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     try:
@@ -517,7 +526,10 @@ async def _send_preview(manager: DialogManager, mailing: Any) -> int | None:
             error_type=type(error).__name__,
             detail=str(error),
         )
-        set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
+        if isinstance(error, TelegramBadRequest) and "BUTTON_URL_INVALID" in str(error):
+            set_notice(manager, _("URL кнопки недействителен — замените URL кнопки."))
+        else:
+            set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
         return None
     except StorageError as error:  # F5: MinIO unavailable must not crash the preview getter
         _log.warning(
@@ -585,8 +597,76 @@ async def launch_draft(callback: CallbackQuery, button: Button, manager: DialogM
     await manager.switch_to(MailingsSG.list)
 
 
+async def _seed_media(manager: DialogManager, mailing: Any) -> None:
+    """Wave D (B3): cache the stored draft media so editing text keeps ``media_ref``."""
+    if not mailing.media_ref:
+        return
+    storage = await resolve(manager, cast(Any, StorageService))
+    data = await storage.get(mailing.media_ref)
+    token = uuid4().hex
+    filename = (mailing.media_ref or "file").rsplit("/", 1)[-1]
+    _media_cache_put(token, mailing.media_type, filename, data)
+    manager.dialog_data["media_token"] = token
+
+
 async def edit_draft(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """«Редактировать» из preview: медиа сохранённого драфта сидируется из хранилища (B3)."""
+    draft_id = manager.dialog_data.get("draft_mailing_id")
+    if draft_id and not manager.dialog_data.get("media_token"):
+        try:
+            service = await _service(manager)
+            mailing = await service.get_mailing(actor_id(manager), _uuid(draft_id))
+            await _seed_media(manager, mailing)
+        except StorageError as error:  # StorageError subclasses DomainError: keep it first
+            _log.warning(
+                "mailing_edit_media_load_failed",
+                mailing_id=draft_id,
+                error_type=type(error).__name__,
+                detail=str(error),
+            )
+            set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+            return
+        except DomainError as error:
+            await callback.answer(_error(error))
+            return
     await _delete_preview(manager)
+    await manager.switch_to(MailingsSG.create_text)
+
+
+async def edit_saved(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """«Редактировать» из карточки DRAFT (окно report): сидируем черновик из рассылки.
+
+    Медиа скачивается из хранилища в кэш черновика: ``_save_draft`` перезапишет тот же
+    ключ (детерминированный ``mailings/{tenant}/{id}/{filename}``), поэтому редактирование
+    текста не теряет медиа; «Без медиа» по-прежнему явно очищает его.
+    """
+    _drop_media(manager)
+    try:
+        service = await _service(manager)
+        mailing = await service.get_mailing(
+            actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
+        )
+        if mailing.status != MAILING_STATUS_DRAFT:
+            raise DomainError("Mailing is not a draft", code="mailing_not_draft")
+        await _seed_media(manager, mailing)
+    except StorageError as error:  # wave D (A1): StorageError subclasses DomainError
+        _log.warning(
+            "mailing_edit_media_load_failed",
+            mailing_id=manager.dialog_data.get("mailing_id"),
+            error_type=type(error).__name__,
+            detail=str(error),
+        )
+        set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+        return
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data["draft_mailing_id"] = mailing.id.hex
+    manager.dialog_data["draft_text"] = mailing.text
+    manager.dialog_data["bot_id"] = str(mailing.bot_id)
+    manager.dialog_data["button_ids"] = [
+        _uuid(entry["id"]).hex for entry in mailing.buttons_snapshot if entry.get("id")
+    ]
     await manager.switch_to(MailingsSG.create_text)
 
 
@@ -602,7 +682,10 @@ async def _on_close(_result: Any, manager: DialogManager) -> None:
 
 
 async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    return {"notice": compose(dialog_manager, "")}
+    return {
+        "notice": compose(dialog_manager, ""),
+        "has_media": bool(dialog_manager.dialog_data.get("media_token")),
+    }
 
 
 async def labels(**_kwargs: Any) -> dict[str, str]:
@@ -613,6 +696,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "text_prompt": _("Отправьте текст рассылки:"),
         "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
         "skip_media": _("Без медиа"),
+        "keep_media": _("Оставить текущее медиа"),
         "next": _("Далее"),
         "launch": _("🚀 Запустить"),
         "edit": _("✏️ Редактировать"),
@@ -649,6 +733,7 @@ def mailings_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"),
+            Button(Format("{edit}"), id="ml_edit", on_click=edit_saved, when="can_edit"),
             Button(
                 Format("{delete}"),
                 id="ml_delete",
@@ -677,6 +762,9 @@ def mailings_dialog() -> Dialog:
                     ContentType.ANIMATION,
                     ContentType.DOCUMENT,
                 ],
+            ),
+            Button(
+                Format("{keep_media}"), id="ml_keep_media", on_click=keep_media, when="has_media"
             ),
             Button(Format("{skip_media}"), id="ml_skip", on_click=skip_media),
             SwitchTo(back, id="back", state=MailingsSG.list),

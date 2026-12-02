@@ -111,6 +111,8 @@ async def test_bot_rows_actions_and_instructions() -> None:
     service.start.assert_not_awaited()
     await env.press("▶️")
     service.start.assert_awaited_once_with(bot.id, ACTOR, tenant_id=tenant.id)
+    # Round 4: the starting hint explains the not-yet-running status.
+    assert "Бот запускается — переоткройте карточку через пару секунд." in env.text()
     assert "⚪ Sample @sample_bot · вкл" in env.buttons()
     await env.press("⏹")
     service.stop.assert_awaited_once_with(bot.id, ACTOR, tenant_id=tenant.id)
@@ -132,6 +134,62 @@ async def test_bot_rows_actions_and_instructions() -> None:
     assert "Отправьте токен" not in env.text()
     await env.press("Ввести токен")
     assert "Отправьте токен" in env.text()
+
+
+async def test_card_start_shows_starting_hint() -> None:
+    """Round 4: ▶️ Запустить in the card shows the reopen hint (no auto-refresh yet)."""
+    tenant = _tenant("My shop", "my-shop")
+    bot = Bot(
+        id=uuid4(),
+        status="stopped",
+        is_active=False,
+        name="Sample",
+        username="sample_bot",
+        telegram_bot_id=123456,
+        last_error=None,
+    )
+    service = _service([bot])
+    service.proxy_display.return_value = None
+    service.start.side_effect = lambda *a, **kw: setattr(bot, "is_active", True)
+    env = Env(SUPER, [tenant], bot_control_service=service)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("My shop (my-shop)")
+    await env.press("🤖 Боты")
+    await env.press("⚪ Sample @sample_bot · выкл")
+    await env.press("▶️ Запустить")
+    service.start.assert_awaited_once_with(bot.id, ACTOR, tenant_id=tenant.id)
+    assert "Бот запускается — переоткройте карточку через пару секунд." in env.text()
+
+
+async def test_failed_start_shows_no_starting_hint() -> None:
+    """Wave D: a rejected START (DomainError) never shows the starting hint, both paths."""
+    from app.shared_kernel.domain.exceptions import DomainError
+
+    tenant = _tenant("My shop", "my-shop")
+    bot = Bot(
+        id=uuid4(),
+        status="stopped",
+        is_active=False,
+        name="Sample",
+        username="sample_bot",
+        telegram_bot_id=123456,
+        last_error=None,
+    )
+    service = _service([bot])
+    service.proxy_display.return_value = None
+    service.start.side_effect = DomainError("tg down", code="telegram_unavailable")
+    env = Env(SUPER, [tenant], bot_control_service=service)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("My shop (my-shop)")
+    await env.press("🤖 Боты")
+    await env.press("▶️")  # row path
+    assert "Бот запускается" not in env.text()
+    await env.press("⚪ Sample @sample_bot · выкл")
+    await env.press("▶️ Запустить")  # card path
+    assert "Бот запускается" not in env.text()
+    assert service.start.await_count == 2
 
 
 @pytest.mark.parametrize("replace", [False, True])

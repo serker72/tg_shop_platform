@@ -108,7 +108,17 @@ async def choose_button(callback: CallbackQuery, widget: Any, manager: DialogMan
 
 
 async def label_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
-    manager.dialog_data["draft_label"] = value.strip()
+    text = value.strip()
+    # Edit: an empty input never wipes the prefilled current label (round 4).
+    if text or not manager.dialog_data.get("edit_button"):
+        manager.dialog_data["draft_label"] = text
+    await manager.switch_to(MailingButtonsSG.create_type)
+
+
+async def keep_label(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if not manager.dialog_data.get("edit_button"):
+        await callback.answer()  # wave D (B4): never leave the client spinner hanging
+        return
     await manager.switch_to(MailingButtonsSG.create_type)
 
 
@@ -121,9 +131,20 @@ async def type_chosen(callback: CallbackQuery, widget: Any, manager: DialogManag
     await manager.switch_to(MailingButtonsSG.create_target)
 
 
-async def target_received(
-    message: Message, widget: Any, manager: DialogManager, value: str
-) -> None:
+async def keep_type(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if not manager.dialog_data.get("edit_button"):
+        await callback.answer()
+        return
+    await manager.switch_to(MailingButtonsSG.create_target)
+
+
+def _clear_edit_draft(manager: DialogManager) -> None:
+    for key in ("edit_button", "draft_label", "draft_type", "draft_target"):
+        manager.dialog_data.pop(key, None)
+
+
+async def _apply_target(manager: DialogManager, value: str) -> None:
+    """Final step of create/edit; the service re-validates everything server-side."""
     edit_id = manager.dialog_data.get("edit_button")
     try:
         service = await _service(manager)
@@ -149,27 +170,70 @@ async def target_received(
     except DomainError as error:
         set_notice(manager, _error(error))
         return
-    manager.dialog_data.pop("edit_button", None)
-    set_notice(manager, _("Кнопка обновлена.") if edit_id else _("Кнопка создана."))
-    await manager.switch_to(MailingButtonsSG.list)
+    if edit_id:
+        # Round 4: after a successful edit return to the button card, not the list.
+        _clear_edit_draft(manager)
+        set_notice(manager, _("Кнопка обновлена."))
+        await manager.switch_to(MailingButtonsSG.card)
+    else:
+        set_notice(manager, _("Кнопка создана."))
+        await manager.switch_to(MailingButtonsSG.list)
+
+
+async def target_received(
+    message: Message, widget: Any, manager: DialogManager, value: str
+) -> None:
+    text = value.strip()
+    if not text and manager.dialog_data.get("edit_button"):
+        # Edit: an empty input keeps the current target (round 4).
+        text = str(manager.dialog_data.get("draft_target", ""))
+    await _apply_target(manager, text)
+
+
+async def keep_target(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if not manager.dialog_data.get("edit_button"):
+        await callback.answer()
+        return
+    await _apply_target(manager, str(manager.dialog_data.get("draft_target", "")))
 
 
 async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    manager.dialog_data.pop("draft_label", None)
-    manager.dialog_data.pop("draft_type", None)
-    manager.dialog_data.pop("edit_button", None)
+    _clear_edit_draft(manager)
     await manager.switch_to(MailingButtonsSG.create_label)
 
 
+async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Back of the label/type/target steps: edit -> card (cancel), create -> list."""
+    if manager.dialog_data.get("edit_button"):
+        _clear_edit_draft(manager)
+        await manager.switch_to(MailingButtonsSG.card)
+    else:
+        await manager.switch_to(MailingButtonsSG.list)
+
+
 async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Reuse the create flow (label -> type -> target); the id is re-checked by the service."""
+    """Edit with a prefill from the card; every step can be skipped (round 4).
+
+    The prefill is a snapshot taken at enter_edit time; a concurrent edit of the same
+    template is last-writer-wins (accepted, wave D A6) - the service re-validates on save.
+    """
     pending = manager.dialog_data.get("pending_button")
     if not pending:
         await callback.answer(_error(DomainError(code="mailing_button_not_found")))
         return
+    try:
+        service = await _service(manager)
+        buttons = await service.list_buttons(actor_id(manager), _tenant(manager))
+        row = next((b for b in buttons if b.id == _uuid(pending)), None)
+        if row is None:
+            raise EntityNotFoundError("Not found", code="mailing_button_not_found")
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
     manager.dialog_data["edit_button"] = pending
-    manager.dialog_data.pop("draft_label", None)
-    manager.dialog_data.pop("draft_type", None)
+    manager.dialog_data["draft_label"] = row.label
+    manager.dialog_data["draft_type"] = row.button_type
+    manager.dialog_data["draft_target"] = row.target_value
     await manager.switch_to(MailingButtonsSG.create_label)
 
 
@@ -187,25 +251,54 @@ async def delete_confirmed(callback: CallbackQuery, button: Button, manager: Dia
 
 
 async def type_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    data = dialog_manager.dialog_data
+    edit = bool(data.get("edit_button"))
+    prompt = _("Выберите тип кнопки:")
+    if edit:
+        prompt = (
+            _("Текущий тип: {type}").format(type=_type_label(str(data.get("draft_type", ""))))
+            + "\n"
+            + _("Выберите новый тип или нажмите «Оставить текущее»:")
+        )
     return {
         "notice": compose(dialog_manager, ""),
         "types": [(t, _type_label(t)) for t in MAILING_BUTTON_TYPES],
-        "prompt": _("Выберите тип кнопки:"),
+        "prompt": prompt,
+        "is_edit": edit,
     }
 
 
 async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    link = dialog_manager.dialog_data.get("draft_type") == BUTTON_TYPE_LINK
-    return {
-        "notice": compose(dialog_manager, ""),
-        "prompt": _("Отправьте ссылку (http/https):")
-        if link
-        else _("Отправьте ID цели (заглушка, доступно в следующих версиях):"),
-    }
+    data = dialog_manager.dialog_data
+    edit = bool(data.get("edit_button"))
+    link = data.get("draft_type") == BUTTON_TYPE_LINK
+    prompt = _("Отправьте ссылку (http/https):")
+    if not link:
+        prompt = _("Отправьте ID цели (заглушка, доступно в следующих версиях):")
+    if edit:
+        prompt = (
+            _("Текущая цель: {target}").format(target=data.get("draft_target", ""))
+            + "\n"
+            + (
+                _("Отправьте новую ссылку (http/https) или нажмите «Оставить текущее»:")
+                if link
+                else _("Отправьте новый ID цели или нажмите «Оставить текущее»:")
+            )
+        )
+    return {"notice": compose(dialog_manager, ""), "prompt": prompt, "is_edit": edit}
 
 
 async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    return {"notice": compose(dialog_manager, ""), "prompt": _("Отправьте название кнопки:")}
+    data = dialog_manager.dialog_data
+    edit = bool(data.get("edit_button"))
+    prompt = _("Отправьте название кнопки:")
+    if edit:
+        prompt = (
+            _("Текущее название: {label}").format(label=data.get("draft_label", ""))
+            + "\n"
+            + _("Отправьте новое название или нажмите «Оставить текущее»:")
+        )
+    return {"notice": compose(dialog_manager, ""), "prompt": prompt, "is_edit": edit}
 
 
 async def confirm_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -244,6 +337,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "no": _("Нет"),
         "edit": _("✏️ Редактировать"),
         "delete": _("🗑 Удалить"),
+        "keep": _("Оставить текущее"),
     }
 
 
@@ -268,7 +362,8 @@ def buttons_dialog() -> Dialog:
         Window(
             Format("{notice}{prompt}"),
             TextInput(id="mb_label", on_success=label_received),
-            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            Button(Format("{keep}"), id="mb_keep_label", on_click=keep_label, when="is_edit"),
+            Button(back, id="back", on_click=create_back),
             state=MailingButtonsSG.create_label,
             getter=prompt_getter,
         ),
@@ -281,14 +376,16 @@ def buttons_dialog() -> Dialog:
                 item_id_getter=lambda x: x[0],
                 page_size=0,
             ),
-            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            Button(Format("{keep}"), id="mb_keep_type", on_click=keep_type, when="is_edit"),
+            Button(back, id="back", on_click=create_back),
             state=MailingButtonsSG.create_type,
             getter=type_getter,
         ),
         Window(
             Format("{notice}{prompt}"),
             TextInput(id="mb_target", on_success=target_received),
-            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            Button(Format("{keep}"), id="mb_keep_target", on_click=keep_target, when="is_edit"),
+            Button(back, id="back", on_click=create_back),
             state=MailingButtonsSG.create_target,
             getter=target_getter,
         ),

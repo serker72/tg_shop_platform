@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 11:49+0300\n"
+"POT-Creation-Date: 2026-12-02 14:35+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -59,6 +59,9 @@ msgstr ""
 msgid "Telegram отклонил токен."
 msgstr ""
 
+msgid "URL кнопки недействителен — замените URL кнопки."
+msgstr ""
+
 msgid "Username"
 msgstr ""
 
@@ -95,6 +98,9 @@ msgid "Без смещения используется этот часовой 
 msgstr ""
 
 msgid "Бессрочно"
+msgstr ""
+
+msgid "Бот запускается — переоткройте карточку через пару секунд."
 msgstr ""
 
 msgid "Бот магазина"
@@ -225,6 +231,9 @@ msgid "Выберите назначение прокси."
 msgstr ""
 
 msgid "Выберите новое назначение."
+msgstr ""
+
+msgid "Выберите новый тип или нажмите «Оставить текущее»:"
 msgstr ""
 
 msgid "Выберите последний день действия (до 23:59:59 UTC) или «Бессрочно»."
@@ -664,6 +673,12 @@ msgstr ""
 msgid "Операция недоступна."
 msgstr ""
 
+msgid "Оставить текущее"
+msgstr ""
+
+msgid "Оставить текущее медиа"
+msgstr ""
+
 msgid "Отзывы"
 msgstr ""
 
@@ -681,6 +696,15 @@ msgid "Отправьте URL прокси. Сообщение будет уда
 msgstr ""
 
 msgid "Отправьте название кнопки:"
+msgstr ""
+
+msgid "Отправьте новое название или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новую ссылку (http/https) или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новый ID цели или нажмите «Оставить текущее»:"
 msgstr ""
 
 msgid "Отправьте новый токен"
@@ -895,6 +919,9 @@ msgstr ""
 msgid "Рассылки"
 msgstr ""
 
+msgid "Рассылок пока нет."
+msgstr ""
+
 #, python-brace-format
 msgid "Результаты поиска: {query}"
 msgstr ""
@@ -1058,13 +1085,25 @@ msgid "Текст рассылки пуст."
 msgstr ""
 
 #, python-brace-format
+msgid "Текущая цель: {target}"
+msgstr ""
+
+#, python-brace-format
 msgid "Текущее значение: {value}"
+msgstr ""
+
+#, python-brace-format
+msgid "Текущее название: {label}"
 msgstr ""
 
 #, python-brace-format
 msgid ""
 "Текущее: {current}\n"
 "Пример: {example}"
+msgstr ""
+
+#, python-brace-format
+msgid "Текущий тип: {type}"
 msgstr ""
 
 #, python-brace-format
@@ -1163,6 +1202,9 @@ msgid "Хранение файловых логов (дн.)"
 msgstr ""
 
 msgid "Хранилище недоступно. Повторите предпросмотр."
+msgstr ""
+
+msgid "Хранилище недоступно. Повторите редактирование."
 msgstr ""
 
 #, python-brace-format

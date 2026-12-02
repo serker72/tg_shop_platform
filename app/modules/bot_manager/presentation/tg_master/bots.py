@@ -152,6 +152,8 @@ def _row_action(*, start: bool) -> Callable[..., Awaitable[None]]:
         except DomainError as error:
             await callback.answer(_error(error))
             return
+        if start:
+            set_notice(manager, _("Бот запускается — переоткройте карточку через пару секунд."))
         await manager.switch_to(BotsSG.list)
 
     return handler
@@ -202,6 +204,8 @@ def _action(method: str, target: Any) -> Callable[..., Awaitable[None]]:
         except DomainError as error:
             await callback.answer(_error(error))
             return
+        if method == "start":
+            set_notice(manager, _("Бот запускается — переоткройте карточку через пару секунд."))
         await manager.switch_to(target)
 
     return handler

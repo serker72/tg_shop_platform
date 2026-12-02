@@ -187,12 +187,12 @@ async def test_profile_shows_customer_timezone_and_language(
     text = edits[0].text or ""
     assert "Часовой пояс: Europe/Moscow" in text
     assert "Язык: Latviešu" in text
-    assert "Выберите часовой пояс" in text
+    assert "Выберите часовой пояс" not in text  # round 4: the profile itself has no prompt
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
-        *(f"tz:{zone}" for zone in TIMEZONE_PRESETS),
         "profile:lang",
+        "profile:tz",
         "profile:back",
     ]
     assert activity.events[0].callback_data == "profile:open"
@@ -226,6 +226,13 @@ async def test_preset_choice_is_saved_with_tenant_scope_and_rerendered(
     answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
     assert answers and answers[0].text == "Часовой пояс: Europe/Moscow"
     assert "Часовой пояс: Europe/Moscow" in (_edits(mock)[0].text or "")
+    markup = _edits(mock)[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "profile:lang",
+        "profile:tz",
+        "profile:back",
+    ]  # round 4: saving a zone returns to the two-button profile
 
 
 async def test_preset_choice_without_customer_row_is_neutral(
@@ -266,7 +273,8 @@ async def test_unknown_callback_is_ignored(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+    "data",
+    ["profile:open", "profile:tz", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"],
 )
 async def test_profile_handlers_are_private_only(
     monkeypatch: pytest.MonkeyPatch, data: str
@@ -312,7 +320,8 @@ async def test_back_returns_the_greeting(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
-    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+    "data",
+    ["profile:open", "profile:tz", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"],
 )
 async def test_profile_callback_without_message_is_ignored(
     monkeypatch: pytest.MonkeyPatch, data: str
@@ -328,7 +337,8 @@ async def test_profile_callback_without_message_is_ignored(
 
 
 @pytest.mark.parametrize(
-    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+    "data",
+    ["profile:open", "profile:tz", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"],
 )
 async def test_profile_callback_inaccessible_message_answers_without_edit(
     monkeypatch: pytest.MonkeyPatch, data: str
@@ -389,12 +399,12 @@ async def test_profile_language_choice_saves_and_returns(
     assert answers and answers[0].text == "Язык сохранён."
     edit = _edits(mock)[0]
     assert "Язык: Latviešu" in (edit.text or "")
-    assert "Выберите часовой пояс" in (edit.text or "")  # back on the profile screen
+    assert "Выберите часовой пояс" not in (edit.text or "")  # round 4: back on the profile
     markup = edit.reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
-        *(f"tz:{zone}" for zone in TIMEZONE_PRESETS),
         "profile:lang",
+        "profile:tz",
         "profile:back",
     ]
 
@@ -409,6 +419,26 @@ async def test_profile_dead_language_is_not_saved(monkeypatch: pytest.MonkeyPatc
     answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
     assert answers and answers[0].text == "Язык не найден или отключён."
     assert "Язык: Русский" in (_edits(mock)[0].text or "")
+
+
+async def test_profile_timezone_screen_shows_presets_with_back_to_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 4: «Часовой пояс» opens the presets; «Назад» returns to the profile."""
+    calls = _fake_repo(monkeypatch, ("Europe/Moscow", "ru"))
+    mock = AsyncMock()
+    await _feed(
+        _dispatcher(_Activity(), ("Europe/Moscow", "ru")), cast(Bot, mock), _callback("profile:tz")
+    )
+    assert calls == []  # opening the tz screen never writes
+    edits = _edits(mock)
+    assert edits and "Выберите часовой пояс" in (edits[0].text or "")
+    markup = edits[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        *(f"tz:{zone}" for zone in TIMEZONE_PRESETS),
+        "profile:open",
+    ]
 
 
 async def test_profile_language_without_customer_row_is_neutral(
@@ -468,3 +498,25 @@ async def test_profile_deactivated_stored_language_is_not_success(
     answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
     assert answers and answers[0].text == "Язык не найден или отключён."
     assert "Язык: Русский" in (_edits(mock)[0].text or "")
+
+
+async def test_language_list_back_renders_the_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave D: «Назад» из списка языков рендерит профиль (две кнопки, без промптов)."""
+    _fake_repo(monkeypatch, (None, "ru"))
+    mock = AsyncMock()
+    dispatcher = _dispatcher(_Activity(), (None, "ru"))
+    await _feed(dispatcher, cast(Bot, mock), _callback("profile:lang"))
+    markup = _edits(mock)[-1].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert markup.inline_keyboard[-1][0].callback_data == "profile:open"
+    await _feed(dispatcher, cast(Bot, mock), _callback("profile:open"))
+    edit = _edits(mock)[-1]
+    assert "Выберите язык" not in (edit.text or "")
+    assert "Выберите часовой пояс" not in (edit.text or "")
+    markup = edit.reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "profile:lang",
+        "profile:tz",
+        "profile:back",
+    ]

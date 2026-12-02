@@ -41,8 +41,10 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     PROFILE_CALLBACK,
     PROFILE_LANG_CALLBACK,
     PROFILE_LANG_SET_PREFIX,
+    PROFILE_TZ_CALLBACK,
     TZ_CALLBACK_PREFIX,
     greeting_keyboard,
+    profile_keyboard,
     profile_language_keyboard,
     timezone_keyboard,
     welcome_keyboard,
@@ -228,15 +230,18 @@ def _welcome() -> str:
     return _("Добро пожаловать!")
 
 
-def _profile_text(effective: str, language_name: str, *, choosing_language: bool = False) -> str:
-    return "\n".join(
-        (
-            _("Профиль"),
-            _("Часовой пояс: {timezone}").format(timezone=effective),
-            _("Язык: {language}").format(language=language_name),
-            _("Выберите язык") if choosing_language else _("Выберите часовой пояс"),
-        )
-    )
+def _profile_text(effective: str, language_name: str, *, screen: str = "profile") -> str:
+    """Round 4: the profile itself has no choice prompt; the tz/lang sub-screens do."""
+    lines = [
+        _("Профиль"),
+        _("Часовой пояс: {timezone}").format(timezone=effective),
+        _("Язык: {language}").format(language=language_name),
+    ]
+    if screen == "tz":
+        lines.append(_("Выберите часовой пояс"))
+    elif screen == "lang":
+        lines.append(_("Выберите язык"))
+    return "\n".join(lines)
 
 
 @contextmanager
@@ -361,15 +366,13 @@ def build_client_router(
         language_name = next((name for code, name in context.choices if code == locale), locale)
         return locale, effective, language_name
 
-    async def open_profile(
+    async def _show_profile(
         callback: CallbackQuery,
-        bot_id: UUID,
         tenant_id: UUID,
-        event_chat: Chat | None = None,
-        client_language_context: LanguageContext | None = None,
+        context: LanguageContext | None,
+        *,
+        screen: str,
     ) -> None:
-        if event_chat is None or event_chat.type != "private":
-            return
         user = callback.from_user
         async with session_factory() as session:  # read-only profile screen
             row = (
@@ -381,7 +384,6 @@ def build_client_router(
                 )
             ).one_or_none()
             customer = (row[0], row[1]) if row is not None else None
-            context = client_language_context
             if context is None:
                 context = await load_language_context(session, tenant_id)
             locale, effective, language_name = await _profile_view(
@@ -390,9 +392,35 @@ def build_client_router(
         with _locale_ctx(i18n, locale):
             await _answer(callback)
             if isinstance(callback.message, Message):
+                markup = timezone_keyboard() if screen == "tz" else profile_keyboard()
                 await _edit_screen(
-                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                    callback.message,
+                    _profile_text(effective, language_name, screen=screen),
+                    markup,
                 )
+
+    async def open_profile(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        if event_chat is None or event_chat.type != "private":
+            return
+        await _show_profile(callback, tenant_id, client_language_context, screen="profile")
+
+    async def open_profile_timezones(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """Profile -> «Часовой пояс»: TZ presets, back returns to the profile (round 4)."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        await _show_profile(callback, tenant_id, client_language_context, screen="tz")
 
     async def choose_timezone(
         callback: CallbackQuery,
@@ -438,7 +466,7 @@ def build_client_router(
             await _answer(callback, _("Часовой пояс: {timezone}").format(timezone=effective))
             if isinstance(callback.message, Message):
                 await _edit_screen(
-                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                    callback.message, _profile_text(effective, language_name), profile_keyboard()
                 )
 
     async def open_profile_languages(
@@ -473,7 +501,7 @@ def build_client_router(
             if isinstance(callback.message, Message):
                 await _edit_screen(
                     callback.message,
-                    _profile_text(effective, language_name, choosing_language=True),
+                    _profile_text(effective, language_name, screen="lang"),
                     profile_language_keyboard(context.choices),
                 )
 
@@ -528,7 +556,7 @@ def build_client_router(
             )
             if isinstance(callback.message, Message):
                 await _edit_screen(
-                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                    callback.message, _profile_text(effective, language_name), profile_keyboard()
                 )
 
     async def back_to_greeting(
@@ -571,6 +599,7 @@ def build_client_router(
     )
     router.callback_query.register(open_profile_languages, F.data == PROFILE_LANG_CALLBACK)
     router.callback_query.register(open_profile, F.data == PROFILE_CALLBACK)
+    router.callback_query.register(open_profile_timezones, F.data == PROFILE_TZ_CALLBACK)
     router.callback_query.register(choose_timezone, F.data.startswith(TZ_CALLBACK_PREFIX))
     router.callback_query.register(back_to_greeting, F.data == PROFILE_BACK_CALLBACK)
     return router

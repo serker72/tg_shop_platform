@@ -330,7 +330,9 @@ class MailingService:
                     mailing.media_ref = None
                 await self.session.flush()
         except BaseException:
-            if new_key is not None:
+            # Wave D (A2): the deterministic key may equal old_ref (edit_saved re-uploads
+            # the same object); deleting it would destroy the media of the rolled-back row.
+            if new_key is not None and new_key != old_ref:
                 try:
                     await self.storage.delete(new_key)
                 except Exception as error:

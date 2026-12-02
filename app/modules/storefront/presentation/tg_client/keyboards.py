@@ -16,9 +16,11 @@ __all__ = [
     "PROFILE_CALLBACK",
     "PROFILE_LANG_CALLBACK",
     "PROFILE_LANG_SET_PREFIX",
+    "PROFILE_TZ_CALLBACK",
     "TZ_CALLBACK_PREFIX",
     "greeting_keyboard",
     "language_keyboard",
+    "profile_keyboard",
     "profile_language_keyboard",
     "timezone_keyboard",
     "welcome_keyboard",
@@ -36,6 +38,8 @@ TZ_CALLBACK_PREFIX: Final = "tz:"
 PROFILE_LANG_CALLBACK: Final = "profile:lang"
 #: Callback-data prefix of a language choice on the profile screen (``profile:lang:<code>``).
 PROFILE_LANG_SET_PREFIX: Final = "profile:lang:"
+#: Callback data of the profile "timezone" button (round 4: two-button profile).
+PROFILE_TZ_CALLBACK: Final = "profile:tz"
 
 
 def language_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -64,14 +68,24 @@ def welcome_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def profile_keyboard() -> InlineKeyboardMarkup:
+    """Round 4: the profile screen offers «Язык» and «Часовой пояс» + back to the greeting."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_("Язык"), callback_data=PROFILE_LANG_CALLBACK)],
+            [InlineKeyboardButton(text=_("Часовой пояс"), callback_data=PROFILE_TZ_CALLBACK)],
+            [InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_BACK_CALLBACK)],
+        ]
+    )
+
+
 def timezone_keyboard() -> InlineKeyboardMarkup:
-    """Whitelisted IANA presets (no manual input, decision of task 12a) + language + back."""
+    """Whitelisted IANA presets (no manual input, decision of task 12a) + back to profile."""
     rows = [
         [InlineKeyboardButton(text=zone, callback_data=f"{TZ_CALLBACK_PREFIX}{zone}")]
         for zone in TIMEZONE_PRESETS
     ]
-    rows.append([InlineKeyboardButton(text=_("Язык"), callback_data=PROFILE_LANG_CALLBACK)])
-    rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_BACK_CALLBACK)])
+    rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_CALLBACK)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

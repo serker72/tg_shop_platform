@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 from structlog.testing import capture_logs
 
 from app.modules.bot_manager.repository import BotRepository
@@ -20,6 +21,7 @@ from app.modules.mailings.models import (
 from app.modules.mailings.publisher import MailingPublisher
 from app.modules.mailings.repository import MailingRepository
 from app.shared_kernel.domain.exceptions import (
+    DomainError,
     EntityNotFoundError,
     PermissionDeniedError,
     ValidationError,
@@ -291,3 +293,56 @@ async def test_delete_mailing_requires_permission(env: SimpleNamespace) -> None:
     with pytest.raises(PermissionDeniedError):
         await env.service.delete_mailing(ACTOR, mailing.id)
     env.repo.delete_mailing.assert_not_awaited()
+
+
+async def test_update_draft_db_failure_keeps_same_key_media_object(
+    env: SimpleNamespace,
+) -> None:
+    """Wave D (A2): the deterministic key equals old_ref on a same-filename re-upload;
+    a rolled-back transaction must NOT delete the object the row still references."""
+    mailing = _draft(env.tenant.id, [])
+    mailing.media_type = "photo"
+    mailing.media_ref = f"mailings/{env.tenant.id}/{mailing.id}/a.jpg"
+    env.repo.get.return_value = mailing
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=mailing.bot_id)
+    env.repo.buttons_by_ids.return_value = []
+    env.session.commit.side_effect = SQLAlchemyError("boom")
+    with pytest.raises(DomainError) as exc:
+        await env.service.update_draft(
+            ACTOR,
+            mailing.id,
+            text="New",
+            bot_id=mailing.bot_id,
+            media_type="photo",
+            media=b"img",
+            media_filename="a.jpg",
+        )
+    assert exc.value.code == "mailing_save_failed"
+    env.storage.save.assert_awaited_once_with(mailing.media_ref, b"img")
+    env.storage.delete.assert_not_awaited()  # the object survives the rollback
+    env.session.rollback.assert_awaited()
+
+
+async def test_update_draft_db_failure_still_deletes_new_key_object(
+    env: SimpleNamespace,
+) -> None:
+    """A genuinely new object (different filename) is still cleaned up on failure."""
+    mailing = _draft(env.tenant.id, [])
+    mailing.media_type = "photo"
+    mailing.media_ref = f"mailings/{env.tenant.id}/{mailing.id}/a.jpg"
+    env.repo.get.return_value = mailing
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=mailing.bot_id)
+    env.repo.buttons_by_ids.return_value = []
+    env.session.commit.side_effect = SQLAlchemyError("boom")
+    with pytest.raises(DomainError):
+        await env.service.update_draft(
+            ACTOR,
+            mailing.id,
+            text="New",
+            bot_id=mailing.bot_id,
+            media_type="photo",
+            media=b"img",
+            media_filename="b.jpg",
+        )
+    new_key = f"mailings/{env.tenant.id}/{mailing.id}/b.jpg"
+    env.storage.delete.assert_awaited_once_with(new_key)
