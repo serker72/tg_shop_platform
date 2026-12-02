@@ -396,6 +396,7 @@ async def media_received(message: Message, widget: MessageInput, manager: Dialog
     except TelegramAPIError as error:
         _log.warning(
             "mailing_media_message_delete_failed",
+            step="receive",
             error_type=type(error).__name__,
             detail=str(error),
             actor=actor_id(manager),
@@ -442,6 +443,7 @@ async def media_hygiene(message: Message, widget: MessageInput, manager: DialogM
     except TelegramAPIError as error:
         _log.warning(
             "mailing_media_message_delete_failed",
+            step="hygiene",
             error_type=type(error).__name__,
             detail=str(error),
             actor=actor_id(manager),

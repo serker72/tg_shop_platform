@@ -697,6 +697,7 @@ async def test_media_received_logs_delete_and_download_failures(
         await ui.media_received(cast(Any, message), Mock(), cast(Any, manager))
     entry = next(e for e in logs if e["event"] == "mailing_media_message_delete_failed")
     assert entry["error_type"] == "TelegramAPIError"
+    assert entry["step"] == "receive"
     assert "del down" in entry["detail"]
     assert entry["actor"] == ACTOR
     assert entry["tenant_id"] == str(tenant_id)
@@ -1326,6 +1327,7 @@ class _MediaBot(FakeBot):
     """FakeBot that records DeleteMessage calls and can fail chosen message ids."""
 
     def __init__(self, *, fail: set[int] | None = None) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]
         self.deleted: list[int] = []
         self.fail = fail or set()
 
@@ -1400,6 +1402,30 @@ async def test_album_of_two_photos_both_deleted_first_wins(monkeypatch: pytest.M
     assert download.await_args.args[0].message_id == 901
 
 
+async def test_photo_after_next_or_back_is_not_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review polish: «Далее» (buttons_next) and «Назад» (create_back) clear the flag."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    download = AsyncMock(return_value=("photo", "a.jpg", b"img"))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await _send_photo(env, 901)
+    await env.press("Далее")  # buttons_next clears the hygiene flag
+    await _send_photo(env, 902)
+    assert bot.deleted == [901]
+    await env.press("Назад")  # back from the bot step -> list
+    await env.press("➕ Новая рассылка")
+    await env.send("Ещё")
+    await _send_photo(env, 903)
+    await env.press("Назад")  # create_back from the buttons step clears the flag
+    await _send_photo(env, 904)
+    assert bot.deleted == [901, 903]
+
+
 async def test_second_photo_delete_failure_logs_and_survives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1418,6 +1444,7 @@ async def test_second_photo_delete_failure_logs_and_survives(
         await _send_photo(env, 902)
     entry = next(e for e in logs if e["event"] == "mailing_media_message_delete_failed")
     assert entry["error_type"] == "TelegramAPIError"
+    assert entry["step"] == "hygiene"
     assert entry["actor"] == ACTOR
     assert bot.deleted == [901]
     download.assert_awaited_once()
