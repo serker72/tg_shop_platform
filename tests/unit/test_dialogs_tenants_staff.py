@@ -138,6 +138,19 @@ async def test_staff_timezone_onboarding_preset_and_city_search_save_iana() -> N
     assert staff.timezone == "America/New_York"
 
 
+async def test_staff_timezone_presets_single_page_has_no_pager() -> None:
+    """TIMEZONE_PRESETS fits one page: the pager must stay hidden (task 18)."""
+    staff = _user(ACTOR)
+    staff.timezone = "UTC"
+    env = Env(VIEWER, users=[staff])
+
+    await env.start()
+    await env.press("Мой часовой пояс")
+    buttons = env.buttons()
+    assert "Europe/Berlin" in buttons
+    assert not {"‹", "›", "1"} & set(buttons)
+
+
 async def test_forged_onboarding_result_is_rejected() -> None:
     staff = _user(ACTOR)
     staff.timezone = None

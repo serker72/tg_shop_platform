@@ -675,6 +675,7 @@ def staff_dialog() -> Dialog:
                 id="u_onboarding_preset_scroll",
                 width=1,
                 height=8,
+                hide_on_single_page=True,
             ),
             TextInput(
                 id="u_onboarding_query",
@@ -693,6 +694,7 @@ def staff_dialog() -> Dialog:
                 id="u_onboarding_scroll",
                 width=1,
                 height=10,
+                hide_on_single_page=True,
             ),
             Button(
                 Format("{btn_skip}"), id="u_onboarding_skip_results", on_click=on_onboarding_skip
@@ -804,7 +806,11 @@ def staff_dialog() -> Dialog:
         Window(
             text,
             ScrollingGroup(
-                _select("u_tz", "zones", on_timezone_value), id="u_tz_scroll", width=1, height=10
+                _select("u_tz", "zones", on_timezone_value),
+                id="u_tz_scroll",
+                width=1,
+                height=10,
+                hide_on_single_page=True,
             ),
             TextInput(id="u_tz_query", on_success=on_timezone_query),
             Cancel(Format("{btn_back}"), id="u_tz_back"),
