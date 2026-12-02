@@ -1,0 +1,431 @@
+"""Mailing constructor and atomic launch (task 13b, R-II.19).
+
+Every mutation re-checks ``mailings.manage`` on the server for the mailing's tenant
+(T2-a). Launch is one SQL transaction: refreshed ``buttons_snapshot``, ``total_recipients``,
+status ``QUEUED`` and the ``bot.mailings`` command in the shared outbox
+(``idempotency_key = mailing_id``: a relaunch never appends a duplicate command).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, suppress
+from typing import Any, Final, Protocol
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.bot_manager.models import Bot
+from app.modules.bot_manager.repository import BotRepository
+from app.modules.iam.models import Tenant, User
+from app.modules.iam.permissions import MAILINGS_MANAGE
+from app.modules.mailings.models import (
+    BUTTON_TYPE_LINK,
+    MAILING_BUTTON_TYPES,
+    MAILING_MEDIA_TYPES,
+    MAILING_STATUS_DRAFT,
+    MAILING_STATUS_QUEUED,
+    Mailing,
+    MailingButton,
+)
+from app.modules.mailings.publisher import MailingPublisher
+from app.modules.mailings.repository import MailingRepository
+from app.shared_kernel.domain.exceptions import (
+    DomainError,
+    EntityNotFoundError,
+    ValidationError,
+)
+from app.shared_kernel.domain.storage import StorageService
+
+#: Telegram server-side upload limits (photo 10 MB, other media 50 MB).
+PHOTO_MAX_BYTES: Final = 10 * 1024 * 1024
+MEDIA_MAX_BYTES: Final = 50 * 1024 * 1024
+#: Telegram text limits: 4096 chars without media, 1024 caption with media (F8).
+TEXT_MAX_CHARS: Final = 4096
+CAPTION_MAX_CHARS: Final = 1024
+#: Button label limit (Telegram inline button text, bytes) and target length (F15).
+LABEL_MAX_BYTES: Final = 64
+TARGET_MAX_CHARS: Final = 2048
+
+_log = structlog.get_logger(__name__)
+
+
+class _Permissions(Protocol):
+    async def require(self, actor: int, slug: str, tenant_id: UUID | None = None) -> object: ...
+
+
+def button_snapshot(button: MailingButton) -> dict[str, Any]:
+    """Frozen representation stored in ``mailings.buttons_snapshot``."""
+    return {
+        "id": str(button.id),
+        "label": button.label,
+        "button_type": button.button_type,
+        "target_value": button.target_value,
+    }
+
+
+def validate_button_target(button_type: str, target_value: str) -> str:
+    """``link`` - strict http/https URL; other types - non-empty ID stubs (III-IV)."""
+    value = target_value.strip()
+    if not value:
+        raise ValidationError("Button target is empty", code="invalid_button_target")
+    if len(value) > TARGET_MAX_CHARS:
+        raise ValidationError("Button target is too long", code="invalid_button_target")
+    if button_type == BUTTON_TYPE_LINK:
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValidationError("Link button needs an http(s) URL", code="invalid_button_url")
+        if any(ch.isspace() for ch in value) or not value.isascii():
+            raise ValidationError("Link button needs an http(s) URL", code="invalid_button_url")
+        try:
+            parts.netloc.encode("idna")
+        except UnicodeError:
+            raise ValidationError(
+                "Link button needs an http(s) URL", code="invalid_button_url"
+            ) from None
+    return value
+
+
+def _validate_text(text: str, media_type: str) -> None:
+    if not text.strip():
+        raise ValidationError("Mailing text is empty", code="invalid_mailing_text")
+    limit = CAPTION_MAX_CHARS if media_type != "text" else TEXT_MAX_CHARS
+    if len(text) > limit:
+        raise ValidationError("Mailing text is too long", code="invalid_mailing_text")
+
+
+def _validate_button_fields(label: str, button_type: str, target_value: str) -> tuple[str, str]:
+    label = label.strip()
+    if not label:
+        raise ValidationError("Button label is empty", code="invalid_button_label")
+    if len(label.encode()) > LABEL_MAX_BYTES:
+        raise ValidationError("Button label is too long", code="invalid_button_label")
+    if button_type not in MAILING_BUTTON_TYPES:
+        raise ValidationError("Unknown button type", code="invalid_button_type")
+    return label, validate_button_target(button_type, target_value)
+
+
+class MailingService:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        permissions: _Permissions,
+        publisher: MailingPublisher,
+        storage: StorageService,
+    ) -> None:
+        self.session = session
+        self.permissions = permissions
+        self.publisher = publisher
+        self.storage = storage
+        self.repo = MailingRepository(session)
+        self.bots = BotRepository(session)
+
+    async def _require(self, actor: int, tenant_id: UUID, *, write: bool = False) -> Tenant:
+        await self.permissions.require(actor, MAILINGS_MANAGE, tenant_id)
+        stmt = select(Tenant).where(Tenant.id == tenant_id)
+        if write:
+            stmt = stmt.with_for_update(read=True).execution_options(populate_existing=True)
+        tenant = (await self.session.scalars(stmt)).one_or_none()
+        if tenant is None:
+            raise EntityNotFoundError("Tenant not found", code="tenant_not_found")
+        if write and (not tenant.is_active or tenant.is_deleted):
+            raise DomainError("Tenant is read-only", code="tenant_inactive")
+        return tenant
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[None]:
+        try:
+            yield
+            await self.session.commit()
+        except SQLAlchemyError:
+            await self.session.rollback()
+            raise DomainError("Mailing persistence failed", code="mailing_save_failed") from None
+        except BaseException:
+            await self.session.rollback()
+            raise
+
+    # --- button templates ----------------------------------------------------------------
+
+    async def create_button(
+        self, actor: int, tenant_id: UUID, *, label: str, button_type: str, target_value: str
+    ) -> MailingButton:
+        await self._require(actor, tenant_id, write=True)
+        label, target = _validate_button_fields(label, button_type, target_value)
+        async with self._transaction():
+            return await self.repo.add_button(
+                MailingButton(
+                    tenant_id=tenant_id,
+                    label=label,
+                    button_type=button_type,
+                    target_value=target,
+                )
+            )
+
+    async def update_button(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        button_id: UUID,
+        *,
+        label: str,
+        button_type: str,
+        target_value: str,
+    ) -> MailingButton:
+        """Edit a template; existing mailings keep their frozen ``buttons_snapshot``."""
+        await self._require(actor, tenant_id, write=True)
+        button = await self.repo.get_button(tenant_id, button_id)
+        if button is None:
+            raise EntityNotFoundError("Button not found", code="mailing_button_not_found")
+        label, target = _validate_button_fields(label, button_type, target_value)
+        async with self._transaction():
+            button.label = label
+            button.button_type = button_type
+            button.target_value = target
+            await self.session.flush()
+            _log.info(
+                "mailing_button_updated",
+                button_id=str(button.id),
+                tenant_id=str(tenant_id),
+                actor=actor,
+            )
+            return button
+
+    async def list_buttons(self, actor: int, tenant_id: UUID) -> list[MailingButton]:
+        await self._require(actor, tenant_id)
+        return await self.repo.list_buttons(tenant_id)
+
+    async def delete_button(self, actor: int, tenant_id: UUID, button_id: UUID) -> None:
+        await self._require(actor, tenant_id, write=True)
+        button = await self.repo.get_button(tenant_id, button_id)
+        if button is None:
+            raise EntityNotFoundError("Button not found", code="mailing_button_not_found")
+        async with self._transaction():
+            await self.repo.delete_button(button)
+
+    # --- mailings ------------------------------------------------------------------------
+
+    async def create_mailing(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        text: str,
+        bot_id: UUID,
+        button_ids: Sequence[UUID] = (),
+        media_type: str = "text",
+        media: bytes | None = None,
+        media_filename: str | None = None,
+    ) -> Mailing:
+        """Create a DRAFT; the sender bot is fixed here (T3-a) and never changed."""
+        await self._require(actor, tenant_id, write=True)
+        _validate_text(text, media_type)
+        if media_type not in MAILING_MEDIA_TYPES:
+            raise ValidationError("Unknown media type", code="invalid_media_type")
+        bot = await self.bots.get_for_tenant(tenant_id, bot_id)
+        if bot is None:
+            raise EntityNotFoundError("Bot not found", code="bot_not_found")
+        buttons = await self.repo.buttons_by_ids(tenant_id, button_ids)
+        if len(buttons) != len(set(button_ids)):
+            raise ValidationError("Button not found", code="mailing_button_not_found")
+        by_id = {b.id: b for b in buttons}
+        snapshot = [button_snapshot(by_id[bid]) for bid in button_ids]
+        if media_type != "text":
+            if media is None or not media_filename:
+                raise ValidationError("Media payload is missing", code="invalid_media")
+            limit = PHOTO_MAX_BYTES if media_type == "photo" else MEDIA_MAX_BYTES
+            if len(media) > limit:
+                raise ValidationError("Media is too large", code="media_too_large")
+        elif media is not None:
+            raise ValidationError("Unexpected media for text mailing", code="invalid_media")
+        creator_id = (
+            await self.session.scalars(select(User.id).where(User.telegram_user_id == actor))
+        ).one_or_none()
+        if creator_id is None:
+            raise EntityNotFoundError("User not found", code="user_not_found")
+        mailing = Mailing(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            bot_id=bot_id,
+            text=text,
+            media_type=media_type,
+            buttons_snapshot=snapshot,
+            created_by=creator_id,
+        )
+        key = None
+        if media is not None and media_filename:
+            key = f"mailings/{tenant_id}/{mailing.id}/{media_filename}"
+            await self.storage.save(key, media)  # outside the DB txn (F16)
+            mailing.media_ref = key
+        try:
+            async with self._transaction():
+                await self.repo.add(mailing)
+                return mailing
+        except BaseException:
+            if key is not None:
+                with suppress(Exception):
+                    await self.storage.delete(key)
+            raise
+
+    async def list_bots(self, actor: int, tenant_id: UUID) -> list[Bot]:
+        """Sender candidates (T3-a): live bots of the tenant, under ``mailings.manage``."""
+        await self._require(actor, tenant_id)
+        return await self.bots.list_for_tenants([tenant_id])
+
+    async def update_draft(
+        self,
+        actor: int,
+        mailing_id: UUID,
+        *,
+        text: str,
+        bot_id: UUID,
+        button_ids: Sequence[UUID] = (),
+        media_type: str = "text",
+        media: bytes | None = None,
+        media_filename: str | None = None,
+    ) -> Mailing:
+        """Replace the content of a DRAFT (the "Редактировать" path of the preview)."""
+        mailing = await self.repo.get(mailing_id, for_update=True)
+        if mailing is None:
+            raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
+        await self._require(actor, mailing.tenant_id, write=True)
+        if mailing.status != MAILING_STATUS_DRAFT:
+            raise ValidationError("Mailing is not a draft", code="mailing_not_draft")
+        _validate_text(text, media_type)
+        if media_type not in MAILING_MEDIA_TYPES:
+            raise ValidationError("Unknown media type", code="invalid_media_type")
+        bot = await self.bots.get_for_tenant(mailing.tenant_id, bot_id)
+        if bot is None:
+            raise EntityNotFoundError("Bot not found", code="bot_not_found")
+        buttons = await self.repo.buttons_by_ids(mailing.tenant_id, button_ids)
+        if len(buttons) != len(set(button_ids)):
+            raise ValidationError("Button not found", code="mailing_button_not_found")
+        by_id = {b.id: b for b in buttons}
+        if media_type != "text":
+            if media is None or not media_filename:
+                raise ValidationError("Media payload is missing", code="invalid_media")
+            limit = PHOTO_MAX_BYTES if media_type == "photo" else MEDIA_MAX_BYTES
+            if len(media) > limit:
+                raise ValidationError("Media is too large", code="media_too_large")
+        elif media is not None:
+            raise ValidationError("Unexpected media for text mailing", code="invalid_media")
+        old_ref = mailing.media_ref
+        new_key = None
+        if media is not None and media_filename:
+            new_key = f"mailings/{mailing.tenant_id}/{mailing.id}/{media_filename}"
+            await self.storage.save(new_key, media)  # outside the DB txn (F16)
+        try:
+            async with self._transaction():
+                mailing.text = text
+                mailing.bot_id = bot_id
+                mailing.media_type = media_type
+                mailing.buttons_snapshot = [button_snapshot(by_id[bid]) for bid in button_ids]
+                if new_key is not None:
+                    mailing.media_ref = new_key
+                elif media_type == "text":
+                    mailing.media_ref = None
+                await self.session.flush()
+        except BaseException:
+            # Wave D (A2): the deterministic key may equal old_ref (edit_saved re-uploads
+            # the same object); deleting it would destroy the media of the rolled-back row.
+            if new_key is not None and new_key != old_ref:
+                try:
+                    await self.storage.delete(new_key)
+                except Exception as error:
+                    _log.warning(
+                        "mailing_media_cleanup_failed",
+                        mailing_id=str(mailing.id),
+                        media_ref=new_key,
+                        error_type=type(error).__name__,
+                    )
+            raise
+        if old_ref and old_ref != mailing.media_ref:
+            try:  # best-effort orphan cleanup after commit (F16)
+                await self.storage.delete(old_ref)
+            except Exception as error:
+                _log.warning(
+                    "mailing_media_cleanup_failed",
+                    mailing_id=str(mailing.id),
+                    media_ref=old_ref,
+                    error_type=type(error).__name__,
+                )
+        return mailing
+
+    async def delete_mailing(self, actor: int, mailing_id: UUID) -> None:
+        """Hard-delete a DRAFT (deliveries are frozen only at launch); media cleaned up."""
+        mailing = await self.repo.get(mailing_id, for_update=True)
+        if mailing is None:
+            raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
+        await self._require(actor, mailing.tenant_id, write=True)
+        if mailing.status != MAILING_STATUS_DRAFT:
+            raise ValidationError("Mailing is not a draft", code="mailing_not_draft")
+        old_ref = mailing.media_ref
+        async with self._transaction():
+            await self.repo.delete_mailing(mailing)
+        _log.info("mailing_deleted", mailing_id=str(mailing.id), actor=actor)
+        if old_ref:
+            try:  # best-effort orphan cleanup after commit (F16)
+                await self.storage.delete(old_ref)
+            except Exception as error:
+                _log.warning(
+                    "mailing_media_cleanup_failed",
+                    mailing_id=str(mailing.id),
+                    media_ref=old_ref,
+                    error_type=type(error).__name__,
+                )
+
+    async def get_mailing(self, actor: int, mailing_id: UUID) -> Mailing:
+        mailing = await self.repo.get(mailing_id)
+        if mailing is None:
+            raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
+        await self._require(actor, mailing.tenant_id)
+        return mailing
+
+    async def list_mailings(
+        self, actor: int, tenant_id: UUID, *, limit: int, offset: int
+    ) -> tuple[list[Mailing], int]:
+        await self._require(actor, tenant_id)
+        return (
+            await self.repo.page_for_tenant(tenant_id, limit=limit, offset=offset),
+            await self.repo.count_for_tenant(tenant_id),
+        )
+
+    async def launch(self, actor: int, mailing_id: UUID) -> Mailing:
+        """Atomically: snapshot + total_recipients + QUEUED + outbox command; idempotent."""
+        mailing = await self.repo.get(mailing_id, for_update=True)
+        if mailing is None:
+            raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
+        await self._require(actor, mailing.tenant_id, write=True)
+        if mailing.status != MAILING_STATUS_DRAFT:
+            # Already launched (or terminal): a repeated launch never duplicates anything.
+            return mailing
+        if not self.publisher.supports_transactional:
+            raise DomainError(
+                "Transactional outbox is unavailable", code="transactional_outbox_required"
+            )
+        async with self._transaction():
+            # Refresh the snapshot from the CURRENT templates; deleted ones drop out.
+            ids = [UUID(entry["id"]) for entry in mailing.buttons_snapshot]
+            current = {b.id: b for b in await self.repo.buttons_by_ids(mailing.tenant_id, ids)}
+            mailing.buttons_snapshot = [
+                button_snapshot(current[bid]) for bid in ids if bid in current
+            ]
+            mailing.total_recipients = await self.repo.freeze_recipients(
+                mailing.id, mailing.tenant_id
+            )
+            mailing.status = MAILING_STATUS_QUEUED
+            await self.session.flush()
+            await self.publisher.publish_transactional(mailing.id, self.session)
+            _log.info(
+                "mailing_queued",
+                mailing_id=str(mailing.id),
+                total_recipients=mailing.total_recipients,
+            )
+            return mailing
+
+
+__all__ = ["MEDIA_MAX_BYTES", "PHOTO_MAX_BYTES", "MailingService", "button_snapshot"]

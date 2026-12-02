@@ -1,0 +1,1622 @@
+# Russian translations for PROJECT.
+# Copyright (C) 2026 ORGANIZATION
+# This file is distributed under the same license as the PROJECT project.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: PROJECT VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-02 16:23+0300\n"
+"PO-Revision-Date: 2026-11-15 20:44+0300\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: ru\n"
+"Language-Team: ru <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && "
+"n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+msgid " · доступно позже"
+msgstr ""
+
+msgid ""
+"1. Откройте @BotFather.\n"
+"2. Отправьте /newbot.\n"
+"3. Укажите имя и username, оканчивающийся на bot.\n"
+"4. Скопируйте токен. Нажмите «Ввести токен» и отправьте его на следующем "
+"экране."
+msgstr ""
+"1. Откройте @BotFather.\n"
+"2. Отправьте /newbot.\n"
+"3. Укажите имя и username, оканчивающийся на bot.\n"
+"4. Скопируйте токен. Нажмите «Ввести токен» и отправьте его на следующем "
+"экране."
+
+msgid "24 ч"
+msgstr ""
+
+msgid "30 д"
+msgstr ""
+
+msgid "7 д"
+msgstr ""
+
+msgid "Master"
+msgstr ""
+
+msgid "Master Bot"
+msgstr "Master Bot"
+
+#, python-brace-format
+msgid "Slug: {slug}"
+msgstr ""
+
+msgid "TTL кэша прав (сек.)"
+msgstr ""
+
+msgid "Telegram ID"
+msgstr ""
+
+msgid "Telegram недоступен. Попробуйте ещё раз."
+msgstr ""
+
+msgid "Telegram отклонил токен."
+msgstr ""
+
+msgid "URL кнопки недействителен — замените URL кнопки."
+msgstr ""
+
+msgid "Username"
+msgstr "Username"
+
+#, python-brace-format
+msgid ""
+"{purpose}\n"
+"{activity} {label}\n"
+"{address}\n"
+"штрафы: {strikes}\n"
+"{kind}: {load}/{limit}"
+msgstr ""
+
+msgid "« Назад"
+msgstr ""
+
+msgid ""
+"Ёмкость должна быть положительным числом; для аккаунта Telegram — 1 "
+"сессия."
+msgstr ""
+
+msgid "Активен"
+msgstr ""
+
+msgid "Активировать"
+msgstr ""
+
+msgid "Без изменений."
+msgstr ""
+
+msgid "Без медиа"
+msgstr ""
+
+msgid "Без смещения используется этот часовой пояс; можно указать смещение или Z."
+msgstr "Без смещения используется этот часовой пояс; можно указать смещение или Z."
+
+msgid "Бессрочно"
+msgstr ""
+
+msgid "Бот запускается — переоткройте карточку через пару секунд."
+msgstr ""
+
+msgid "Бот магазина"
+msgstr ""
+
+msgid "Бот не найден."
+msgstr ""
+
+msgid "Бот уже добавлен и привязан к удалённому магазину."
+msgstr "Бот уже добавлен и привязан к удалённому магазину."
+
+msgid "Бот уже добавлен."
+msgstr ""
+
+msgid "Боты"
+msgstr ""
+
+msgid "Боты (только просмотр)"
+msgstr ""
+
+msgid "Боты магазина"
+msgstr ""
+
+#, python-brace-format
+msgid "Боты магазина ({count}) будут остановлены, прокси освобождены."
+msgstr ""
+
+msgid "Боты магазина будут запущены автоматически."
+msgstr "Боты магазина будут запущены автоматически."
+
+msgid "Бухгалтерия"
+msgstr ""
+
+msgid "В конец"
+msgstr ""
+
+msgid "В начало"
+msgstr ""
+
+msgid ""
+"Введите ID чата числом, например -1001234567890, или «-», чтобы очистить."
+" Бот магазина должен быть участником этого чата."
+msgstr ""
+
+msgid ""
+"Введите Telegram ID сотрудника (число). Username подхватится при его "
+"первом /start."
+msgstr ""
+
+msgid ""
+"Введите slug роли: латиница в нижнем регистре, цифры и «_», начинается с "
+"буквы."
+msgstr ""
+
+msgid "Введите slug: латиница в нижнем регистре, цифры и дефисы, до 64 символов"
+msgstr ""
+
+#, python-brace-format
+msgid "Введите {field}"
+msgstr ""
+
+msgid "Введите город, IANA zone или смещение (например +2)"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Введите максимум ботов на прокси (только цифры, ≥ 1). Действует также "
+"глобальный лимит PROXY_MAX_BOTS_PER_IP={limit}."
+msgstr ""
+
+msgid "Введите название магазина (до 128 символов)"
+msgstr ""
+
+msgid "Введите название новой роли (до 128 символов)."
+msgstr ""
+
+msgid ""
+"Введите название прокси (до 60 символов: буквы, цифры, пробел, дефис, "
+"подчёркивание)."
+msgstr ""
+
+#, python-brace-format
+msgid "Введите новое значение — целое число от {low} до {high}."
+msgstr ""
+
+msgid "Введите новое название магазина (до 128 символов)"
+msgstr ""
+
+msgid "Введите новое название роли."
+msgstr ""
+
+msgid "Введите положительное число: только цифры, без пробелов и знаков."
+msgstr ""
+
+msgid "Введите причину (до 500 символов) или нажмите «Пропустить»."
+msgstr ""
+
+msgid "Ввести токен"
+msgstr ""
+
+msgid "Вернуть прокси в активный пул?"
+msgstr ""
+
+msgid ""
+"Включить режим технических работ? Боты будут отвечать только "
+"администраторам."
+msgstr ""
+
+msgid "Включить техработы"
+msgstr ""
+
+msgid "Восстановить"
+msgstr ""
+
+msgid "Все магазины"
+msgstr ""
+
+msgid "Все права (суперпользователь)."
+msgstr ""
+
+msgid "Выберите бота-отправителя:"
+msgstr ""
+
+msgid "Выберите кнопки рассылки:"
+msgstr ""
+
+msgid "Выберите магазин."
+msgstr ""
+
+msgid "Выберите модуль."
+msgstr ""
+
+msgid "Выберите назначение прокси."
+msgstr ""
+
+msgid "Выберите новое назначение."
+msgstr ""
+
+msgid "Выберите новый тип или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Выберите последний день действия (до 23:59:59 UTC) или «Бессрочно»."
+msgstr ""
+
+msgid "Выберите право."
+msgstr ""
+
+msgid "Выберите тип кнопки:"
+msgstr ""
+
+msgid "Выберите часовой пояс"
+msgstr ""
+
+msgid "Выберите язык"
+msgstr ""
+
+msgid "Выберите язык по умолчанию магазина"
+msgstr ""
+
+msgid "Выключить режим технических работ?"
+msgstr ""
+
+msgid "Выключить техработы"
+msgstr ""
+
+msgid "Выплаты"
+msgstr ""
+
+msgid "Где действует право: во всех магазинах или в одном?"
+msgstr ""
+
+msgid "Глобальное право нельзя переопределить для магазина."
+msgstr ""
+
+msgid "Глобальный по умолчанию"
+msgstr ""
+
+msgid "Готово."
+msgstr ""
+
+msgid "Да"
+msgstr ""
+
+msgid "Да, удалить"
+msgstr ""
+
+msgid "Далее"
+msgstr ""
+
+msgid "Данные изменились параллельно, повторите действие."
+msgstr ""
+
+msgid "Деактивировать"
+msgstr ""
+
+msgid "Деактивировать магазин?"
+msgstr ""
+
+#, python-brace-format
+msgid "Деактивировать магазин? Боты магазина ({count}) будут остановлены."
+msgstr "Деактивировать магазин? Боты магазина ({count}) будут остановлены."
+
+msgid "Деактивировать роль? Её права перестанут действовать."
+msgstr ""
+
+msgid "Деактивировать сотрудника?"
+msgstr ""
+
+msgid "Действие"
+msgstr ""
+
+#, python-brace-format
+msgid "Действие: {effect}"
+msgstr ""
+
+msgid "Действующие:"
+msgstr ""
+
+msgid "Добавить персональное право"
+msgstr ""
+
+msgid "Добавить сотрудника"
+msgstr ""
+
+msgid "Добро пожаловать!"
+msgstr ""
+
+msgid "Добро пожаловать! Выберите язык:"
+msgstr ""
+
+msgid "Доступно в следующих версиях."
+msgstr ""
+
+#, python-brace-format
+msgid "Ещё в магазинах вне вашей области: {count}"
+msgstr ""
+
+msgid "Заблокирован"
+msgstr ""
+
+#, python-brace-format
+msgid "Заблокировано: {n}"
+msgstr ""
+
+msgid "Заблокировать"
+msgstr ""
+
+msgid "Заблокировать прокси?"
+msgstr ""
+
+msgid "Заказы"
+msgstr ""
+
+msgid "Запретить"
+msgstr ""
+
+msgid "Идут технические работы. Попробуйте позже."
+msgstr ""
+
+msgid ""
+"Изменение отменено: конфигурация pg_partman для audit_logs небезопасна "
+"(архивирование партиций выключено). Пока она не исправлена, сроки "
+"хранения логов изменить нельзя. Обратитесь к администратору БД."
+msgstr ""
+
+msgid ""
+"Изменение отменено: конфигурация pg_partman для таблиц логов не найдена "
+"или некорректна. Обратитесь к администратору БД."
+msgstr ""
+
+msgid "Изменение сохранено, но кэш обновится с задержкой."
+msgstr ""
+
+msgid "Изменение сохранено, но кэш прав обновится с задержкой."
+msgstr ""
+
+msgid "Изменения вступят в силу после применения"
+msgstr ""
+
+msgid "Изменить"
+msgstr ""
+
+#, python-brace-format
+msgid "Использовать {limit}"
+msgstr ""
+
+msgid "Истёкшие персональные права:"
+msgstr ""
+
+msgid "Истёкшие:"
+msgstr ""
+
+msgid "Карточка прокси устарела. Повторите действие."
+msgstr ""
+
+msgid "Категория"
+msgstr ""
+
+msgid "Кнопка не найдена."
+msgstr ""
+
+msgid "Кнопка обновлена."
+msgstr ""
+
+msgid "Кнопка рассылки"
+msgstr ""
+
+msgid "Кнопка создана."
+msgstr ""
+
+msgid "Кнопка удалена."
+msgstr ""
+
+msgid "Кнопки рассылок"
+msgstr ""
+
+msgid "Конец периода"
+msgstr "Конец периода"
+
+msgid "Логи"
+msgstr ""
+
+msgid "Логи активности"
+msgstr "Логи активности"
+
+msgid "Магазин"
+msgstr "Магазин"
+
+msgid ""
+"Магазин деактивирован, но остановка ботов не подтверждена — боты будут "
+"остановлены воркером автоматически."
+msgstr ""
+"Магазин деактивирован, но остановка ботов не подтверждена — боты будут "
+"остановлены воркером автоматически."
+
+msgid "Магазин деактивирован."
+msgstr "Магазин деактивирован."
+
+msgid "Магазин доступен только для просмотра."
+msgstr ""
+
+msgid "Магазин не найден."
+msgstr ""
+
+msgid "Магазин открыт"
+msgstr ""
+
+msgid "Магазин посетителя"
+msgstr ""
+
+msgid ""
+"Магазин удалён, но остановка ботов не подтверждена — боты будут "
+"остановлены воркером автоматически."
+msgstr ""
+"Магазин удалён, но остановка ботов не подтверждена — боты будут "
+"остановлены воркером автоматически."
+
+msgid "Магазин удалён."
+msgstr "Магазин удалён."
+
+#, python-brace-format
+msgid "Магазин: {name}"
+msgstr ""
+
+#, python-brace-format
+msgid "Магазин: {name} ({slug})"
+msgstr ""
+
+msgid "Магазины"
+msgstr ""
+
+msgid "Магазины сотрудника"
+msgstr ""
+
+msgid "Магазины:"
+msgstr ""
+
+#, python-brace-format
+msgid "Магазины: {count}"
+msgstr ""
+
+msgid "Медиа потеряно, загрузите снова."
+msgstr ""
+
+msgid "Модератор"
+msgstr "Модератор"
+
+msgid "Модераторы"
+msgstr ""
+
+#, python-brace-format
+msgid "Модуль: {module}. Отметьте права и нажмите «Сохранить»."
+msgstr ""
+
+msgid "Мой часовой пояс"
+msgstr ""
+
+msgid "На карантине"
+msgstr ""
+
+msgid "Нажмите на магазин, чтобы привязать или отвязать"
+msgstr ""
+
+msgid "Назад"
+msgstr ""
+
+msgid "Название должно содержать от 1 до 128 символов."
+msgstr ""
+
+msgid "Название не должно быть пустым."
+msgstr ""
+
+#, python-brace-format
+msgid "Название: {label}"
+msgstr ""
+
+msgid "Название: от 1 до 128 символов."
+msgstr ""
+
+msgid "Назначение прокси"
+msgstr ""
+
+msgid "Настройки"
+msgstr ""
+
+msgid "Настройки магазина"
+msgstr ""
+
+msgid ""
+"Настройки сейчас изменяются другим процессом, повторите через несколько "
+"секунд."
+msgstr ""
+
+msgid ""
+"Настройки сохранены, но другие процессы увидят изменение с задержкой до 1"
+" мин."
+msgstr ""
+
+msgid "Настройте часовой пояс. Выберите зону или введите HH:MM / город."
+msgstr ""
+
+msgid "Начало периода"
+msgstr "Начало периода"
+
+msgid ""
+"Не редактируются здесь (неактивные или вне справочника), сохраняются как "
+"есть:"
+msgstr ""
+
+msgid "Не удалось выполнить действие, повторите попытку."
+msgstr ""
+
+msgid "Не удалось выполнить действие."
+msgstr ""
+
+msgid "Не удалось отправить предпросмотр. Повторите."
+msgstr ""
+
+msgid "Не удалось удалить сообщение. Повторите ввод."
+msgstr ""
+
+msgid "Не удалось удалить сообщение. Удалите его вручную и повторите ввод."
+msgstr ""
+
+msgid "Не удалось удалить сообщение. Удалите его вручную."
+msgstr ""
+
+msgid "Неверный адрес прокси. Допустимые схемы: socks5, socks4 и http."
+msgstr ""
+
+msgid "Неверный формат токена."
+msgstr ""
+
+msgid "Недостаточно прав для этого действия."
+msgstr ""
+
+msgid "Неизвестное назначение прокси."
+msgstr ""
+
+msgid "Неизвестный тип кнопки."
+msgstr ""
+
+msgid "Неизвестный тип медиа."
+msgstr ""
+
+msgid "Некорректное действие, повторите."
+msgstr ""
+
+msgid "Некорректное значение настройки."
+msgstr ""
+
+msgid "Некорректное значение, попробуйте ещё раз."
+msgstr ""
+
+#, python-brace-format
+msgid "Некорректное значение: нужно целое число от {low} до {high}."
+msgstr ""
+
+msgid "Некорректное название прокси. Не вводите здесь URL."
+msgstr ""
+
+msgid "Некорректные данные."
+msgstr ""
+
+msgid "Некорректный Telegram ID."
+msgstr ""
+
+msgid ""
+"Некорректный slug роли: латиница в нижнем регистре, цифры и «_», "
+"начинается с буквы."
+msgstr ""
+
+msgid ""
+"Некорректный slug: латиница в нижнем регистре, цифры и дефисы, до 64 "
+"символов."
+msgstr ""
+
+msgid "Некорректный срок действия."
+msgstr ""
+
+msgid "Некорректный часовой пояс IANA."
+msgstr ""
+
+msgid "Нельзя выдать права, которых нет у вас самих."
+msgstr ""
+
+msgid "Нельзя изменять самого себя."
+msgstr ""
+
+msgid "Нельзя сменить назначение занятого прокси."
+msgstr ""
+
+msgid "Нельзя уменьшить ёмкость ниже текущей занятости."
+msgstr ""
+
+#, python-brace-format
+msgid "Неоднозначное местное время ({timezone}). Укажите числовое смещение UTC."
+msgstr "Неоднозначное местное время ({timezone}). Укажите числовое смещение UTC."
+
+msgid "Нет"
+msgstr ""
+
+msgid "Нет вариантов"
+msgstr ""
+
+msgid "Нет доступа."
+msgstr ""
+
+msgid "Нет доступных магазинов"
+msgstr ""
+
+msgid "Нет свободного прокси."
+msgstr ""
+
+msgid "Нет событий"
+msgstr ""
+
+msgid "Нужен положительный числовой Telegram ID (до 19 цифр)."
+msgstr ""
+
+msgid "Нужна ссылка http(s), например https://example.com."
+msgstr ""
+
+msgid "Нужно фото, видео, GIF или файл."
+msgstr ""
+
+#, python-brace-format
+msgid "Область: {scope}"
+msgstr ""
+
+msgid "Обращения"
+msgstr ""
+
+msgid "Общие (все магазины):"
+msgstr ""
+
+msgid "Общие права"
+msgstr ""
+
+msgid "Операция недоступна."
+msgstr ""
+
+msgid "Оставить текущего"
+msgstr ""
+
+msgid "Оставить текущее"
+msgstr ""
+
+msgid "Оставить текущее медиа"
+msgstr ""
+
+msgid "Отзывы"
+msgstr ""
+
+msgid "Отмена"
+msgstr ""
+
+#, python-brace-format
+msgid "Отправлено: {n}"
+msgstr ""
+
+msgid "Отправьте ID цели (заглушка, доступно в следующих версиях):"
+msgstr ""
+
+msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
+msgstr ""
+
+msgid "Отправьте название кнопки:"
+msgstr ""
+
+msgid "Отправьте новое название или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новую ссылку (http/https) или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новый ID цели или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новый текст или нажмите «Оставить текущее»:"
+msgstr ""
+
+msgid "Отправьте новый токен"
+msgstr ""
+
+msgid "Отправьте ссылку (http/https):"
+msgstr ""
+
+msgid "Отправьте текст рассылки:"
+msgstr ""
+
+msgid "Отправьте токен"
+msgstr ""
+
+msgid "Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."
+msgstr ""
+
+msgid "Очередь недоступна, попробуйте позже."
+msgstr ""
+
+msgid "Очистить"
+msgstr ""
+
+#, python-brace-format
+msgid "Ошибка: {error}"
+msgstr ""
+
+#, python-brace-format
+msgid "Ошибок: {n}"
+msgstr ""
+
+msgid "Панель управления платформой"
+msgstr ""
+
+msgid "Параметры прокси обновлены."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Партиции audit_logs старше {n} мес. будут отсоединены и архивированы. "
+"Продолжить?"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Партиции user_activity старше {n} мес. будут удалены безвозвратно. "
+"Продолжить?"
+msgstr ""
+
+msgid "Переименовать"
+msgstr ""
+
+msgid "Период"
+msgstr ""
+
+msgid "Персональное право не найдено."
+msgstr ""
+
+msgid "Персональные права"
+msgstr ""
+
+#, python-brace-format
+msgid "Персональные права сотрудника {id}"
+msgstr ""
+
+msgid "Подкатегория"
+msgstr ""
+
+msgid "Подключение аккаунта Telegram (1 сессия)"
+msgstr ""
+
+msgid "Поиск"
+msgstr ""
+
+msgid "Показать сначала новые"
+msgstr ""
+
+msgid "Показать сначала старые"
+msgstr ""
+
+msgid "Покупки включены"
+msgstr ""
+
+#, python-brace-format
+msgid "Получателей: {n}"
+msgstr ""
+
+msgid "Пользователи"
+msgstr ""
+
+msgid "Пополнение баланса"
+msgstr ""
+
+msgid "Порядок по времени события: сначала новые"
+msgstr ""
+
+msgid "Порядок по времени события: сначала старые"
+msgstr ""
+
+msgid "Посетители выбранного магазина"
+msgstr ""
+
+msgid "Посетитель"
+msgstr ""
+
+msgid ""
+"Посетитель и выбранный бот или магазин относятся к разным магазинам: "
+"пересечение пусто."
+msgstr ""
+
+msgid "После удаления магазин можно будет восстановить."
+msgstr ""
+
+#, python-brace-format
+msgid "Прав: {count} из {total}"
+msgstr ""
+
+msgid "Права в магазине"
+msgstr ""
+
+msgid "Права роли"
+msgstr ""
+
+#, python-brace-format
+msgid "Права роли «{name}»: отмечено {count} из {total}."
+msgstr ""
+
+#, python-brace-format
+msgid "Права системной роли «{name}» (только просмотр): {count} из {total}"
+msgstr ""
+
+msgid "Право не найдено."
+msgstr ""
+
+#, python-brace-format
+msgid "Право: {name}"
+msgstr ""
+
+msgid "Предзаказы"
+msgstr ""
+
+msgid "Предпросмотр отправлен выше. Запустить рассылку?"
+msgstr ""
+
+msgid "Привязки к магазинам сняты: у роли доступ ко всем магазинам."
+msgstr ""
+
+msgid "Применить"
+msgstr ""
+
+#, python-brace-format
+msgid "Причина: {reason}"
+msgstr ""
+
+#, python-brace-format
+msgid "Причина: от 1 до {max} символов."
+msgstr ""
+
+msgid "Прокси"
+msgstr ""
+
+msgid "Прокси не найден."
+msgstr ""
+
+#, python-brace-format
+msgid "Прокси: {proxy}"
+msgstr ""
+
+msgid "Пропустить"
+msgstr ""
+
+msgid "Профиль"
+msgstr ""
+
+msgid "Пул прокси пуст."
+msgstr ""
+
+msgid "Раздел в разработке"
+msgstr ""
+
+msgid "Разрешить"
+msgstr ""
+
+msgid "Разрешить или запретить это право?"
+msgstr ""
+
+#, python-brace-format
+msgid "Рассылка {icon} {status}"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Рассылка завершена ({status}): отправлено {sent}, заблокировано "
+"{blocked}, ошибок {failed} из {total}."
+msgstr ""
+
+msgid "Рассылка не найдена."
+msgstr ""
+
+msgid "Рассылка поставлена в очередь."
+msgstr ""
+
+msgid "Рассылка удалена."
+msgstr ""
+
+msgid "Рассылка уже была запущена."
+msgstr ""
+
+msgid "Рассылка уже запущена, редактирование недоступно."
+msgstr ""
+
+msgid "Рассылки"
+msgstr ""
+
+msgid "Рассылок пока нет."
+msgstr ""
+
+#, python-brace-format
+msgid "Результаты поиска: {query}"
+msgstr ""
+
+msgid "Рефералы"
+msgstr ""
+
+msgid "Реферальная программа"
+msgstr ""
+
+msgid "Розыгрыш"
+msgstr ""
+
+msgid "Роли"
+msgstr ""
+
+msgid "Роли сотрудника"
+msgstr ""
+
+#, python-brace-format
+msgid "Роли сотрудника {id}. Нажмите на роль, чтобы назначить или снять её."
+msgstr ""
+
+msgid "Роли:"
+msgstr ""
+
+#, python-brace-format
+msgid "Роли: {count}"
+msgstr ""
+
+#, python-brace-format
+msgid "Роли: {names}"
+msgstr ""
+
+msgid "Роль не назначена."
+msgstr ""
+
+msgid "Роль не найдена."
+msgstr ""
+
+msgid "Роль уже назначена."
+msgstr ""
+
+#, python-brace-format
+msgid "Роль: {name}"
+msgstr ""
+
+msgid "Системная роль: набор прав только для просмотра."
+msgstr ""
+
+msgid "Системную роль нельзя изменить."
+msgstr ""
+
+msgid "Системные настройки"
+msgstr ""
+
+msgid "Системные настройки не инициализированы. Обратитесь к администратору."
+msgstr ""
+
+msgid "Скопировать /newbot"
+msgstr ""
+
+msgid "Смена назначения занятого прокси запрещена."
+msgstr ""
+
+#, python-brace-format
+msgid "Снять роль «{name}» с сотрудника?"
+msgstr ""
+
+msgid "Создать магазин"
+msgstr ""
+
+msgid "Создать роль"
+msgstr ""
+
+msgid "Сотрудник"
+msgstr ""
+
+msgid "Сотрудник не найден."
+msgstr ""
+
+msgid ""
+"Сотрудник не привязан к этому магазину и не имеет в нём персональных "
+"прав: в магазине действуют только общие права при доступе ко всем "
+"магазинам."
+msgstr ""
+
+msgid "Сотрудник не привязан к этому магазину."
+msgstr ""
+
+msgid "Сотрудник с доступом ко всем магазинам не привязывается к магазинам."
+msgstr ""
+
+msgid "Сотрудник удалён — его можно восстановить."
+msgstr ""
+
+msgid "Сотрудник уже привязан к этому магазину."
+msgstr ""
+
+#, python-brace-format
+msgid "Сотрудник: {label}"
+msgstr ""
+
+msgid "Сотрудники"
+msgstr ""
+
+#, python-brace-format
+msgid "Сотрудники: {count}"
+msgstr ""
+
+msgid "Сохранить"
+msgstr ""
+
+msgid "Сохранить персональное право?"
+msgstr ""
+
+msgid "Список изменился. Вернитесь на первую страницу."
+msgstr ""
+
+msgid "Срок действия должен быть в будущем."
+msgstr ""
+
+#, python-brace-format
+msgid "Срок: {when}"
+msgstr ""
+
+msgid "Ссылка"
+msgstr ""
+
+msgid "Статистика"
+msgstr ""
+
+msgid "Статус прокси обновлён."
+msgstr ""
+
+#, python-brace-format
+msgid "Статус: {status}"
+msgstr ""
+
+#, python-brace-format
+msgid "Страница {page} из {total}"
+msgstr ""
+
+msgid "Суперпользователь"
+msgstr ""
+
+msgid "Суперпользователя нельзя изменить."
+msgstr ""
+
+#, python-brace-format
+msgid "Такого местного времени нет ({timezone}). Выберите корректное время."
+msgstr "Такого местного времени нет ({timezone}). Выберите корректное время."
+
+msgid "Такой прокси уже добавлен."
+msgstr ""
+
+msgid "Такой сотрудник уже есть."
+msgstr ""
+
+msgid "Текст рассылки пуст."
+msgstr ""
+
+#, python-brace-format
+msgid "Текущая цель: {target}"
+msgstr ""
+
+#, python-brace-format
+msgid "Текущее значение: {value}"
+msgstr ""
+
+#, python-brace-format
+msgid "Текущее название: {label}"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Текущее: {current}\n"
+"Пример: {example}"
+msgstr ""
+
+msgid "Текущий текст:"
+msgstr ""
+
+#, python-brace-format
+msgid "Текущий тип: {type}"
+msgstr ""
+
+#, python-brace-format
+msgid "Технические работы: {state}"
+msgstr ""
+
+msgid "Тип действия"
+msgstr "Тип действия"
+
+#, python-brace-format
+msgid "Тип: {type}"
+msgstr ""
+
+msgid "Товар"
+msgstr ""
+
+msgid "Товары"
+msgstr ""
+
+msgid "Токен принадлежит другому боту."
+msgstr ""
+
+msgid "Уведомления"
+msgstr ""
+
+msgid "Удалить"
+msgstr ""
+
+msgid "Удалить бота?"
+msgstr ""
+
+msgid "Удалить кнопку?"
+msgstr ""
+
+#, python-brace-format
+msgid "Удалить магазин \"{name}\" ?"
+msgstr ""
+
+msgid "Удалить персональное право?"
+msgstr ""
+
+msgid "Удалить рассылку?"
+msgstr ""
+
+msgid "Удалить роль? Она будет снята со всех сотрудников."
+msgstr ""
+
+msgid "Удалить сотрудника? Его роли и привязки к магазинам будут сняты."
+msgstr ""
+
+msgid "Удалённые магазины"
+msgstr ""
+
+#, python-brace-format
+msgid "Удалённые магазины: {count}"
+msgstr ""
+
+msgid "Укажите название кнопки."
+msgstr ""
+
+msgid "Укажите цель кнопки."
+msgstr ""
+
+msgid "Уменьшать ёмкость ниже текущей занятости нельзя."
+msgstr ""
+
+msgid "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
+msgstr ""
+
+msgid "Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."
+msgstr ""
+
+msgid "Фактические права"
+msgstr ""
+
+#, python-brace-format
+msgid "Фактические права сотрудника {id}"
+msgstr ""
+
+msgid "Фильтр недоступен или содержит неверное значение"
+msgstr ""
+
+msgid "Фильтры"
+msgstr ""
+
+msgid "Фильтры логов"
+msgstr ""
+
+msgid "Хранение audit_logs (мес.)"
+msgstr ""
+
+msgid "Хранение user_activity (мес.)"
+msgstr ""
+
+msgid "Хранение файловых логов (дн.)"
+msgstr ""
+
+msgid "Хранилище недоступно. Повторите предпросмотр."
+msgstr ""
+
+msgid "Хранилище недоступно. Повторите редактирование."
+msgstr ""
+
+#, python-brace-format
+msgid "Цель: {target}"
+msgstr ""
+
+msgid "Часовой пояс"
+msgstr ""
+
+#, python-brace-format
+msgid "Часовой пояс: {timezone}"
+msgstr ""
+
+msgid "Чат новостей"
+msgstr ""
+
+msgid "Чат поддержки"
+msgstr ""
+
+msgid "Экспорт TXT"
+msgstr "Экспорт TXT"
+
+msgid "Экспорт логов"
+msgstr "Экспорт логов"
+
+msgid "Этот slug роли уже занят."
+msgstr ""
+
+msgid "Этот slug уже занят (в том числе удалённым магазином)."
+msgstr ""
+
+msgid "Язык"
+msgstr ""
+
+msgid "Язык не найден или отключён."
+msgstr ""
+
+msgid "Язык по умолчанию"
+msgstr ""
+
+msgid "Язык сохранён."
+msgstr ""
+
+#, python-brace-format
+msgid "Язык: {language}"
+msgstr ""
+
+msgid "активен"
+msgstr ""
+
+msgid "активна"
+msgstr ""
+
+#, python-brace-format
+msgid "бан: {ban}"
+msgstr ""
+
+msgid "бессрочно"
+msgstr ""
+
+msgid "боты"
+msgstr ""
+
+msgid "вкл"
+msgstr ""
+
+msgid "включены"
+msgstr ""
+
+msgid "все магазины"
+msgstr ""
+
+#, python-brace-format
+msgid "выдал: {who}"
+msgstr ""
+
+msgid "выкл"
+msgstr ""
+
+msgid "выключены"
+msgstr ""
+
+msgid "глобальный"
+msgstr ""
+
+msgid "да"
+msgstr ""
+
+msgid "деактивирована"
+msgstr ""
+
+msgid "действует"
+msgstr ""
+
+#, python-brace-format
+msgid "до {when}"
+msgstr ""
+
+msgid "запрещено"
+msgstr ""
+
+msgid "истекло"
+msgstr ""
+
+msgid "магазин вне вашей области"
+msgstr ""
+
+msgid "не выдано"
+msgstr ""
+
+msgid "не найден"
+msgstr ""
+
+msgid "нет"
+msgstr ""
+
+msgid "нет доступа к магазину"
+msgstr ""
+
+msgid "отключён"
+msgstr ""
+
+msgid "отключён — прав нет"
+msgstr ""
+
+#, python-brace-format
+msgid "персонально: {effect}"
+msgstr ""
+
+msgid "пользователь не найден или отключён"
+msgstr ""
+
+#, python-brace-format
+msgid "причина: {reason}"
+msgstr ""
+
+msgid "разрешено"
+msgstr ""
+
+#, python-brace-format
+msgid "роль: {names}"
+msgstr ""
+
+msgid "сессии"
+msgstr ""
+
+msgid "суперпользователь"
+msgstr ""
+
+msgid "удалён"
+msgstr ""
+
+msgid "удалён — прав нет"
+msgstr ""
+
+#, python-brace-format
+msgid "… (показаны первые {n} символов)"
+msgstr ""
+
+msgid "⏸ — деактивирована"
+msgstr ""
+
+msgid "⏹ Остановить"
+msgstr ""
+
+msgid "▶️ Запустить"
+msgstr ""
+
+msgid "⚠️ После блокировки прокси все назначенные боты будут отвязаны!"
+msgstr ""
+
+msgid "✏️ Изменить"
+msgstr ""
+
+msgid "✏️ Редактировать"
+msgstr ""
+
+msgid "➕ Добавить бота"
+msgstr ""
+
+msgid "➕ Добавить кнопку"
+msgstr ""
+
+msgid "➕ Добавить прокси"
+msgstr ""
+
+msgid "➕ Новая рассылка"
+msgstr ""
+
+msgid "📨 Рассылки"
+msgstr ""
+
+msgid "🔄 Перезапустить"
+msgstr ""
+
+msgid "🔄 Повторить предпросмотр"
+msgstr ""
+
+msgid "🔑 Заменить токен"
+msgstr ""
+
+msgid "🔒 — системная роль (набор прав только для просмотра)"
+msgstr ""
+
+msgid "🔘 Кнопки рассылок"
+msgstr ""
+
+msgid "🗑 Удалить"
+msgstr ""
+
+msgid "🚀 Запустить"
+msgstr ""
+
+msgid "🤖 Боты"
+msgstr ""
+
+#~ msgid "Введите ID чата числом или «-», чтобы очистить"
+#~ msgstr ""
+
+#~ msgid "Введите название магазина"
+#~ msgstr ""
+
+#~ msgid "Введите новое название магазина"
+#~ msgstr ""
+
+#~ msgid "Нужен положительный числовой Telegram ID."
+#~ msgstr ""
+
+#~ msgid "Сотрудник удалён — восстановите его из списка."
+#~ msgstr ""
+
+#~ msgid "Роли (только просмотр):"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Изменение отменено: конфигурация pg_partman "
+#~ "для audit_logs небезопасна (архивирование "
+#~ "партиций выключено). Обратитесь к "
+#~ "администратору БД."
+#~ msgstr ""
+
+#~ msgid "Диапазон по умолчанию: последние 24 часа"
+#~ msgstr "Диапазон по умолчанию: последние 24 часа"
+
+#~ msgid "Master Bot недоступен"
+#~ msgstr "Master Bot недоступен"
+
+#~ msgid "Master Bot выбран"
+#~ msgstr "Master Bot выбран"
+
+#~ msgid "Некорректный фильтр"
+#~ msgstr "Некорректный фильтр"
+
+#~ msgid "Введите значение: {field}"
+#~ msgstr "Введите значение: {field}"
+
+#~ msgid "Сначала выберите фильтр"
+#~ msgstr "Сначала выберите фильтр"
+
+#~ msgid "Фильтр сохранён"
+#~ msgstr "Фильтр сохранён"
+
+#~ msgid "Некорректное значение фильтра"
+#~ msgstr "Некорректное значение фильтра"
+
+#~ msgid "Сортировка"
+#~ msgstr "Сортировка"
+
+#~ msgid "Пользователь"
+#~ msgstr "Пользователь"
+
+#~ msgid "Telegram ID пользователя"
+#~ msgstr "Telegram ID пользователя"
+
+#~ msgid "Бот"
+#~ msgstr "Бот"
+
+#~ msgid "Тип сущности"
+#~ msgstr "Тип сущности"
+
+#~ msgid "ID сущности"
+#~ msgstr "ID сущности"
+
+#~ msgid "Товар"
+#~ msgstr "Товар"
+
+#~ msgid "Категория"
+#~ msgstr "Категория"
+
+#~ msgid "Подкатегория"
+#~ msgstr "Подкатегория"
+
+#~ msgid "Заказ"
+#~ msgstr "Заказ"
+
+#~ msgid "Обращение"
+#~ msgstr "Обращение"
+
+#~ msgid "Предзаказ"
+#~ msgstr "Предзаказ"
+
+#~ msgid ""
+#~ "1. Откройте @BotFather.\n"
+#~ "2. Отправьте /newbot.\n"
+#~ "3. Укажите имя и username, оканчивающийся на bot.\n"
+#~ "4. Скопируйте токен и пришлите его сюда."
+#~ msgstr ""
+
+#~ msgid "Выберите мой часовой пояс"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "{label} · {address} · {status} · "
+#~ "штрафы: {strikes} · боты: {load}/{limit} "
+#~ "· бан: {ban}"
+#~ msgstr ""
+
+#~ msgid "Ёмкость должна быть положительным числом; для юзербота — 1."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Введите {field}\n"
+#~ "Текущее: {current}\n"
+#~ "Пример: {example}"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Введите максимум ботов на прокси (только"
+#~ " цифры, ≥ 1). Действует также "
+#~ "глобальный лимит PROXY_MAX_BOTS_PER_IP."
+#~ msgstr ""
+
+#~ msgid "Назначение прокси: {purpose}. Выберите новое назначение."
+#~ msgstr ""
+
+#~ msgid "Юзербот (1 сессия)"
+#~ msgstr ""
+
+#~ msgid "магазин"
+#~ msgstr ""
+
+#~ msgid "юзербот"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "🔒 — системная роль (набор прав "
+#~ "только для просмотра), ⏸ — "
+#~ "деактивирована."
+#~ msgstr ""
+
+#~ msgid "В меню"
+#~ msgstr ""
+
+#~ msgid "К фильтрам"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "{label} · {address} · {purpose} · "
+#~ "{status} · штрафы: {strikes} · {kind}:"
+#~ " {load}/{limit} · бан: {ban}"
+#~ msgstr ""
+
+#~ msgid "Назначение прокси: {purpose}."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "{purpose}\n"
+#~ "{activity} {label}\n"
+#~ "{address}\n"
+#~ "штрафы: {strikes}\n"
+#~ "{kind}: {load}/{limit}\n"
+#~ "бан: {ban}"
+#~ msgstr ""
+
+#~ msgid "Заблокировать прокси? Назначенные боты будут отвязаны."
+#~ msgstr ""
+
+#~ msgid "Удалить магазин? Его можно будет восстановить."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Удалить магазин? Его можно будет "
+#~ "восстановить. Боты магазина ({count}) будут"
+#~ " остановлены, прокси освобождены."
+#~ msgstr ""
+#~ "Удалить магазин? Его можно будет "
+#~ "восстановить. Боты магазина ({count}) будут"
+#~ " остановлены, прокси освобождены."
+

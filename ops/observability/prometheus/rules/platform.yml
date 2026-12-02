@@ -179,3 +179,133 @@ groups:
         annotations:
           summary: "OOM kill on host {{ $labels.host }}"
           description: "The kernel OOM killer fired on host {{ $labels.host }} (env={{ $labels.env }}) in the last 5 minutes. Which container: docker-events in Loki ({service=\"docker-events\"}) or docker inspect -f '{{ \"{{\" }}.State.OOMKilled{{ \"}}\" }}' <container>."
+
+  # Bot runtime (task 13). All series confirmed on the dev stack via /api/v1/series:
+  # worker_heartbeat_live{component}, proxies{status,purpose}, proxy_free_capacity (master_bot),
+  # scheduler_runs_total{task,result}, bots_no_proxy_total, proxy_probe_total (bot_worker),
+  # telegram_outage (master_bot). Never filter by instance: old static values
+  # (master_bot:8080) stay in retention; new ones are compose container names.
+  - name: bot_runtime
+    rules:
+      # docker-SD can lose the app targets entirely (socket-proxy 403 / PROJECT_NAME
+      # mismatch): up{job="app"} disappears, so ServiceDown (up == 0) never fires.
+      - alert: AppMetricsAbsent
+        expr: absent(up{job="app", service="master_bot"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No app metrics from master_bot (up absent)"
+          description: >-
+            up{job="app", service="master_bot"} is absent for 5 minutes: Alloy docker
+            discovery lost the app targets (docker-socket-proxy 403 / PROJECT_NAME
+            mismatch), so ServiceDown (up == 0) cannot fire. Check make agent-logs and
+            the docker-socket-proxy permissions.
+
+      # 0 while the monitor polls and no replica beats; the absent branch fires per env/host
+      # while master_bot is still scraped but the heartbeat series is gone (stale > 2 x 15 s).
+      - alert: WorkerHeartbeatMissing
+        expr: >-
+          max by (env, host) (worker_heartbeat_live{component="bot_worker"}) == 0
+          or (
+            count by (env, host) (up{job="app", service="master_bot"} == 1)
+            unless on (env, host)
+            count by (env, host) (worker_heartbeat_live{component="bot_worker"})
+          )
+        # for: 1m = 2 x heartbeat TTL (30 s); recalculate if heartbeat_ttl_seconds changes.
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No live bot_worker heartbeat"
+          description: >-
+            worker_heartbeat_live{component="bot_worker"} is 0 (or absent while master_bot
+            is scraped) for 1 minute (2 x TTL 30 s): every bot_worker replica is stopped
+            or cannot write heartbeats to Redis. Tenant bots are not polled; master_bot
+            /health/ready is degraded (Q20). Check: docker compose ps bot_worker and the
+            heartbeat:bot_worker ZSET in Redis.
+
+      # Capacity branch: pool exists but no free slots. Empty-pool branch: starts actually
+      # blocked (bots_no_proxy_total grows) — an idle empty pool does not fire.
+      - alert: ProxyPoolExhausted
+        expr: >-
+          (proxy_free_capacity == 0 and on (env, host, instance) (proxies{status="active", purpose="store_bot"} > 0))
+          or sum by (env, host, service) (increase(bots_no_proxy_total[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Proxy pool exhausted"
+          description: >-
+            proxy_free_capacity is 0 while active proxies exist, or bot starts are blocked
+            by an exhausted pool (bots_no_proxy_total grew in 5 minutes). With
+            TENANTS_USE_PROXY=true an empty pool also blocks starts. Add or activate
+            proxies in the Master Bot panel (proxies.manage).
+
+      # Released userbot proxies stay quarantined by design (no auto-return): excluded.
+      - alert: ProxyQuarantined
+        expr: proxies{status="quarantine", purpose!="userbot"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Proxy in quarantine"
+          description: >-
+            Proxy quarantine persists for 5 minutes (env={{ $labels.env }},
+            {{ $value | printf "%.0f" }} prox(ies)): bots are unbound, the rehabilitate task
+            returns them after PROXY_QUARANTINE_DAYS. Master Bot proxy panel: ban or
+            replace the proxy.
+
+      - alert: SchedulerTaskFailing
+        expr: sum by (env, host, task) (increase(scheduler_runs_total{result="error"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scheduler task failing: {{ $labels.task }}"
+          description: >-
+            scheduler_runs_total{result="error"} for {{ $labels.task }} grew by
+            {{ $value | printf "%.0f" }} in 5 minutes (env={{ $labels.env }}): Redis lock or
+            RabbitMQ publish failure; the next tick retries the slot. No for: a single
+            error is significant (fail-closed scheduler) and stays firing until it leaves
+            the increase[5m] window (~5 m).
+
+      # The gauge may flap within one poll period; for covers several 15 s polls.
+      - alert: TelegramUnreachable
+        expr: max by (env, host) (telegram_outage) == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Suspected Telegram outage"
+          description: >-
+            telegram_outage is 1 for 5 minutes: failure of >= PROXY_OUTAGE_RATIO of active
+            proxies or a single-proxy pool; strikes are NOT registered. Distinguish
+            proxy_dead vs telegram_blocked via
+            sum by (result) (increase(proxy_probe_total[15m])). The gauge may flap and
+            resets on the first successful poll.
+
+      - alert: MailingsFailing
+        expr: sum by (env, host) (increase(mailings_total{result="FAILED"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Customer mailings failing"
+          description: >-
+            mailings_total{result="FAILED"} grew by {{ $value | printf "%.0f" }} in 15 minutes
+            (env={{ $labels.env }}): invalid sender token, an unavailable bot, or the
+            transient requeue cap exhausted. Check bot_worker logs (mailing_invalid_token,
+            mailing_transient_exhausted) and the bot.mailings.dlq queue; the creator got a
+            FAILED report. Remaining recipients are marked FAILED.
+
+      - alert: MailingSendErrorsTransient
+        expr: sum by (env, host) (increase(mailing_send_errors_total{reason="transient"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mailing transient delivery errors"
+          description: >-
+            mailing_send_errors_total{reason="transient"} grew by
+            {{ $value | printf "%.0f" }} in 15 minutes (env={{ $labels.env }}): network /
+            Telegram server / storage / Redis failures during delivery. Commands requeue
+            with a bounded attempt counter (cap 3); after the cap the mailing fails. Check
+            connectivity, MinIO and Redis health.

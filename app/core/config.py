@@ -22,9 +22,12 @@ from pathlib import Path
 from typing import Any, Final, Literal
 from urllib.parse import quote, urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
+
+from app.core.proxy_url import validate_proxy_url
+from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
     "EncryptionSettings",
@@ -466,6 +469,117 @@ class ObservabilitySettings(BaseSettings):
         return value.strip()
 
 
+class ProxySettings(BaseSettings):
+    """Proxy pool of the bots (``docs/ops/bot-runtime.md``), no env prefix.
+
+    ``MASTER_BOT_PROXY_URL`` (``socks5|socks4|http://[user:pass@]host:port``) is required when
+    ``MASTER_BOT_USE_PROXY=true``; it is a secret (``APP_SECRETS`` of ``env_role.sh``).
+    Shop-bot proxies live in the ``proxies`` table, not in env.
+    """
+
+    model_config = _base_config("")
+    # Never echo a proxy URL (credentials) in a ValidationError.
+    model_config["hide_input_in_errors"] = True
+
+    master_bot_use_proxy: bool = False
+    master_bot_proxy_url: SecretStr | None = None
+    tenants_use_proxy: bool = False
+    proxy_max_bots_per_ip: int = Field(default=20, ge=1)
+    proxy_strikes_to_quarantine: int = Field(default=2, ge=1)
+    proxy_quarantine_days: int = Field(default=7, ge=1)
+    proxy_strike_window_seconds: int = Field(default=3600, ge=1)
+    proxy_failure_threshold: int = Field(default=5, ge=1)
+    proxy_outage_ratio: float = Field(default=0.5, gt=0, le=1)
+
+    @field_validator("master_bot_proxy_url", mode="before")
+    @classmethod
+    def _empty_proxy_url_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("master_bot_proxy_url", mode="after")
+    @classmethod
+    def _check_proxy_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        return SecretStr(validate_proxy_url(value.get_secret_value()))
+
+    @model_validator(mode="after")
+    def _proxy_url_required(self) -> ProxySettings:
+        if self.master_bot_use_proxy and self.master_bot_proxy_url is None:
+            raise ValueError("MASTER_BOT_PROXY_URL is required when MASTER_BOT_USE_PROXY=true")
+        return self
+
+
+class TelegramSettings(BaseSettings):
+    """Master Bot token (``MASTER_BOT_TOKEN``, secret of ``APP_SECRETS``), no env prefix.
+
+    Empty -> ``None``: only the ``master_bot`` process requires it (fails on start).
+    """
+
+    model_config = _base_config("")
+    model_config["hide_input_in_errors"] = True
+
+    master_bot_token: SecretStr | None = None
+
+    @field_validator("master_bot_token", mode="before")
+    @classmethod
+    def _empty_token_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class BotWorkerSettings(BaseSettings):
+    """Limits for the in-process polling supervisor."""
+
+    model_config = _base_config("")
+    # Resolve an explicit field name in the init source before merging the env alias.
+    model_config["validate_by_name"] = True
+    max_bots: int = Field(default=100, ge=1, validation_alias="BOT_WORKER_MAX_BOTS")
+    lease_ttl_seconds: int = Field(default=30, ge=1, validation_alias="BOT_LEASE_TTL_SECONDS")
+    reconcile_interval_seconds: int = Field(
+        default=10, ge=1, validation_alias="BOT_RECONCILE_INTERVAL_SECONDS"
+    )
+
+
+class MailingSettings(BaseSettings):
+    """Customer mailings delivery in ``bot_worker`` (task 13b), no env prefix.
+
+    ``MAILING_BATCH_SIZE`` (default 100) bounds one recipients page: short transactions,
+    bounded memory and a natural file_id cache scope (batch, bot). ``MAILING_RATE_PER_SECOND``
+    (default 20) is the distributed per-bot send rate: below Telegram's ~30 msg/s per-bot
+    ceiling with headroom for RetryAfter pauses and other traffic of the same bot.
+    """
+
+    model_config = _base_config("")
+
+    batch_size: int = Field(default=100, ge=1, validation_alias="MAILING_BATCH_SIZE")
+    rate_per_second: int = Field(default=20, ge=1, validation_alias="MAILING_RATE_PER_SECOND")
+
+
+class SchedulerSettings(BaseSettings):
+    """Background scheduler of ``bot_worker`` (``app/core/scheduler``), no env prefix.
+
+    ``SCHEDULER_ENABLED`` - tick loop on/off (task subscribers consume anyway);
+    ``SCHEDULER_TICK_SECONDS`` - tick period; ``PROXY_REHABILITATE_AT`` - ``HH:MM`` UTC.
+    """
+
+    model_config = _base_config("")
+
+    scheduler_enabled: bool = True
+    scheduler_tick_seconds: int = Field(default=30, ge=1)
+    proxy_rehabilitate_at: str = "03:00"
+
+    @field_validator("proxy_rehabilitate_at", mode="after")
+    @classmethod
+    def _hhmm(cls, value: str) -> str:
+        if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value.strip()) is None:
+            raise ValueError("PROXY_REHABILITATE_AT must be HH:MM (UTC, 00:00-23:59)")
+        return value.strip()
+
+
 # ``Settings`` field name -> nested section class.
 _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "postgres": PostgresSettings,
@@ -477,6 +591,11 @@ _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "storage": StorageSettings,
     "logs": LogsSettings,
     "observability": ObservabilitySettings,
+    "proxy": ProxySettings,
+    "scheduler": SchedulerSettings,
+    "bot_worker": BotWorkerSettings,
+    "mailing": MailingSettings,
+    "telegram": TelegramSettings,
 }
 
 
@@ -493,6 +612,7 @@ class Settings(BaseSettings):
 
     project_environment: ProjectEnvironment = "loc"
     project_name: str = "tg_shop_platform"
+    default_timezone: str = "UTC"
 
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     sqlalchemy: SQLAlchemySettings = Field(default_factory=SQLAlchemySettings)
@@ -503,6 +623,16 @@ class Settings(BaseSettings):
     storage: StorageSettings = Field(default_factory=StorageSettings)
     logs: LogsSettings = Field(default_factory=LogsSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
+    proxy: ProxySettings = Field(default_factory=ProxySettings)
+    scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
+    bot_worker: BotWorkerSettings = Field(default_factory=BotWorkerSettings)
+    mailing: MailingSettings = Field(default_factory=MailingSettings)
+    telegram: TelegramSettings = Field(default_factory=TelegramSettings)
+
+    @field_validator("default_timezone")
+    @classmethod
+    def _validate_default_timezone(cls, value: str) -> str:
+        return validate_timezone(value)
 
     def __init__(self, **data: Any) -> None:
         """Initialise settings, forwarding the dotenv source to nested sections.

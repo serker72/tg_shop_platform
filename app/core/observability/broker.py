@@ -9,8 +9,9 @@ FastStream's default ``faststream.access.rabbit`` logger (own stdout handler,
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
-from faststream.rabbit import RabbitBroker
+from faststream.rabbit import Channel, RabbitBroker
 from faststream.rabbit.opentelemetry import RabbitTelemetryMiddleware
 
 from app.core.config import Settings
@@ -29,7 +30,17 @@ def broker_logger() -> logging.Logger:
     return logger
 
 
-def build_rabbit_broker(settings: Settings) -> RabbitBroker:
+#: Time the broker waits for in-flight handlers on stop; compose ``stop_grace_period`` of the
+#: bot services (30 s) must stay above it plus telemetry/Sentry flush.
+BROKER_GRACEFUL_TIMEOUT_SECONDS = 15.0
+
+
+def build_rabbit_broker(
+    settings: Settings,
+    *,
+    on_close: Callable[[object, BaseException | None], Awaitable[None] | None] | None = None,
+    on_reconnected: Callable[[object], None] | None = None,
+) -> RabbitBroker:
     """Broker on ``settings.rabbitmq_url`` with OTel spans and the JSON logger.
 
     ``RabbitTelemetryMiddleware`` (``faststream[otel]``) creates publish/process spans and
@@ -40,6 +51,10 @@ def build_rabbit_broker(settings: Settings) -> RabbitBroker:
     return RabbitBroker(
         settings.rabbitmq_url,
         logger=broker_logger(),
+        default_channel=Channel(publisher_confirms=True, on_return_raises=True),
+        graceful_timeout=BROKER_GRACEFUL_TIMEOUT_SECONDS,
+        on_close=(on_close,) if on_close is not None else None,
+        on_reconnected=(on_reconnected,) if on_reconnected is not None else None,
         middlewares=[
             RabbitTelemetryMiddleware(tracer_provider=get_tracer_provider()),
             # Only when tracing is off: trace_id header for log correlation.

@@ -30,6 +30,8 @@ from app.modules.iam.models import (
 )
 from app.modules.iam.permissions import (
     GLOBAL_PERMISSIONS,
+    IAM_RBAC_PERMISSIONS,
+    LATER_PERMISSIONS,
     ROLE_ADMIN,
     ROLE_MODERATOR,
     ROLE_SENIOR_MODERATOR,
@@ -368,7 +370,7 @@ def test_rbac_nullable() -> None:
     assert nullable(PERMISSIONS) == set()
     assert nullable(ROLES) == set()
     assert nullable(ROLE_PERMISSIONS) == set()
-    assert nullable(USERS) == {"telegram_user_name"}
+    assert nullable(USERS) == {"telegram_user_name", "timezone"}
     assert nullable(USER_ROLES) == {"granted_by_id"}
     assert nullable(OVERRIDES) == {"tenant_id", "expires_at", "granted_by_id", "reason"}
     assert nullable(MODERATORS) == set()
@@ -412,15 +414,30 @@ def test_rbac_eager_defaults() -> None:
 
 def test_seed_permissions() -> None:
     slugs = [slug for slug, _ in SEED_PERMISSIONS]
-    # The only place the catalogue size is pinned: 27 TZ 46.7 permissions + tenants.view_all.
-    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 28
+    # The only place the catalogue size is pinned: 27 TZ 46.7 permissions + tenants.view_all
+    # (iam_rbac) + proxies.manage (proxy_pool) + logs.view (staff_permissions)
+    # + mailings.manage (20261212_1210).
+    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 33
     assert GLOBAL_PERMISSIONS <= SEED_PERMISSION_SLUGS
     assert GLOBAL_PERMISSIONS == {
         "roles.manage",
         "settings.manage",
+        "tenants.manage",
         "tenants.view_all",
         "moderators.manage",
+        "proxies.manage",
+        "users.view",
+        "users.manage",
+        "logs.view",
     }
+    assert len(IAM_RBAC_PERMISSIONS) == 28
+    assert [s for s, _ in LATER_PERMISSIONS] == [
+        "proxies.manage",
+        "logs.view",
+        "tenants.manage",
+        "bots.manage",
+        "mailings.manage",
+    ]
     assert all(re.fullmatch(PERMISSION_SLUG_PATTERN, s) for s in slugs)
     assert all(name.strip() for _, name in SEED_PERMISSIONS)
     assert TENANTS_VIEW_ALL in SEED_PERMISSION_SLUGS
@@ -443,13 +460,25 @@ def test_seed_roles() -> None:
             "accounting.manage",
             "payouts.request",
             "payouts.approve",
+            "users.view",
+            "users.manage",
+            "logs.view",
+            "tenants.manage",
+            "moderators.manage",
         }
     )
-    views = {s for s in SEED_PERMISSION_SLUGS if s.endswith(".view")} - {"accounting.view"}
+    assert "bots.manage" in senior
+    assert "mailings.manage" in senior
+    views = {s for s in SEED_PERMISSION_SLUGS if s.endswith(".view")} - {
+        "accounting.view",
+        "logs.view",
+        "users.view",
+    }
     assert views <= senior
-    assert len(senior) == 22
+    assert len(senior) == 21
     moderator = SEED_ROLE_PERMISSIONS[ROLE_MODERATOR]
     assert TENANTS_VIEW_ALL not in moderator
     assert moderator == senior - {TENANTS_VIEW_ALL}
-    assert len(moderator) == 21
-    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 28
+    assert len(moderator) == 20
+    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 33
+    assert "proxies.manage" not in senior

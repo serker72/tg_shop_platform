@@ -1,6 +1,8 @@
 # Alertmanager config TEMPLATE, rendered by the container entrypoint (docker-compose.obs.yml):
 #   __DEFAULT_RECEIVER__ -> telegram | blackhole
 #   __TELEGRAM_CHAT_ID__ -> ALERT_TELEGRAM_CHAT_ID (integer)
+#   proxy_url            -> ALERT_TELEGRAM_BOT_PROXY_URL (optional; the "tg-proxy" block
+#                           is removed when the variable is empty)
 #   bot token            -> /tmp/telegram_bot_token (from ALERT_TELEGRAM_BOT_TOKEN)
 # The block between "BEGIN telegram" / "END telegram" is removed when Telegram is not configured.
 global:
@@ -27,4 +29,8 @@ receivers:
         chat_id: __TELEGRAM_CHAT_ID__
         parse_mode: HTML
         send_resolved: true
+        # BEGIN tg-proxy
+        http_config:
+          proxy_url: __TELEGRAM_PROXY_URL__
+        # END tg-proxy
   # END telegram

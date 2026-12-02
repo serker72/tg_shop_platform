@@ -14,6 +14,8 @@ wheels/
 .env
 .env.*
 !.env.example
+# flock artifacts of ops/scripts/env_test.sh (.<name>.lock in the repo root)
+..env*.lock
 
 # IDE
 .idea/

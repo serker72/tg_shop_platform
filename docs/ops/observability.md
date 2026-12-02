@@ -2,8 +2,9 @@
 
 Loki, Prometheus, Alertmanager (→ Telegram), Grafana, Tempo (трейсы), urgentry (журнал ошибок,
 Sentry-совместимый; заменил GlitchTip), Caddy (reverse proxy + автоматический TLS), CrowdSec.
-Целевой хост — VPS 2; сейчас стек запускается на той же машине, что и основной
-`docker-compose.yml`.
+Целевой хост — VPS 2 (приложение на VPS 1, связь по VPN) или та же машина, что и основной
+`docker-compose.yml` (`ALLOY_SINGLE_HOST=1`). Порядок развёртывания обоих вариантов и схема одного
+`.env` для двух серверов (`make env-role ROLE=app|obs`) — [README](../../README.md#развёртывание).
 
 ## Запуск
 
@@ -24,10 +25,12 @@ test `tg_shop_platform_test_obs`; dev и test работают одноврем�
 
 ## Сеть
 
-Собственная сеть compose-проекта, без общей внешней сети с основным стеком. Все сервисы,
-кроме Caddy, публикуются только на `127.0.0.1:${*_PORT_HOST}`. Приложение отправляет логи/
-метрики через порты хоста (на VPS 2 — через VPN). Prometheus видит хост как
-`host.docker.internal` (host-gateway) для скрейпа метрик приложения.
+Собственная сеть compose-проекта `<PROJECT_NAME>_obs_default`. На одном хосте (`ALLOY_SINGLE_HOST=1`)
+Alloy и боты подключаются к ней overlay-файлом `ops/observability/alloy/compose.single-host.yml`
+и обращаются к `loki`, `prometheus`, `tempo`, `caddy:8081` по именам. На двух хостах Alloy VPS 1
+сам отправляет логи, метрики (remote_write) и трейсы (OTLP) на VPN-IP VPS 2; скрейпа VPS 1 с VPS 2 нет.
+Loki, Prometheus, Tempo OTLP, urgentry UI и ingest `:8081` публикуются на `${OBS_INGEST_BIND_ADDRESS}`
+(по умолчанию `127.0.0.1`, на VPS 2 — VPN-IP), Grafana, Alertmanager и Tempo API — на `127.0.0.1`.
 Caddy публикуется на `${CADDY_BIND_ADDRESS:-0.0.0.0}:80/443` и закрывает **всё** HTTP Basic Auth
 (`OBS_AUTH_USER` / `OBS_AUTH_HASH`, без исключений; заголовок `Authorization` в Grafana/urgentry
 не передаётся).
@@ -82,15 +85,13 @@ base64-хеш напрямую). Вход: Basic Auth → затем логин 
 | Tempo OTLP gRPC / HTTP | `TEMPO_OTLP_GRPC_PORT_HOST` / `TEMPO_OTLP_HTTP_PORT_HOST` | 4317 / 4318 | 24317 / 24318 |
 | Tempo API    | `TEMPO_PORT_HOST`        | 3200 | 23200 |
 | Caddy HTTP   | `CADDY_HTTP_PORT_HOST`   | 80   | 20080 |
+
 `OBS_URGENTRY_DATA_DIR`, `OBS_TEMPO_DATA_DIR`, `OBS_GRAFANA_DATA_DIR`,
 `OBS_PROMETHEUS_DATA_DIR`, `OBS_LOKI_DATA_DIR`, `OBS_ALERTMANAGER_DATA_DIR`,
 `OBS_CADDY_DATA_DIR` — создаются `make init-dirs`.
 Grafana/Prometheus/Loki/Alertmanager запущены с `user: APP_UID:APP_GID`, поэтому их
 каталоги принадлежат пользователю хоста. Каталог urgentry принадлежит uid 10001 (пользователь
 образа), Caddy стартует от root и сам выставляет владельца.
-`PROJECT_DATA_DIR` должен быть доступен на запись `APP_UID` (см. `.env.example`).
-каталоги принадлежат пользователю хоста (chown не нужен). PostgreSQL/Valkey/Caddy стартуют
-от root и сами выставляют владельца своих каталогов (как postgres/redis в основном стеке).
 `PROJECT_DATA_DIR` должен быть доступен на запись `APP_UID` (см. `.env.example`).
 
 ## Retention
@@ -136,7 +137,7 @@ SQLite в `OBS_URGENTRY_DATA_DIR` (`/data`, владелец uid 10001), пор�
 | `SENTRY_DSN` | вычисляется: `http://<key>@<хост URGENTRY_INTERNAL_URL>/1` |
 
 - `make obs-bootstrap` (вызывается из `make obs-up`) дописывает пустые `URGENTRY_BOOTSTRAP_*` и
-  `SENTRY_DSN` в `ENV_FILE` (копия `ENV_FILE.bak`), идемпотентно. Для `PROJECT_ENVIRONMENT=test`
+  `SENTRY_DSN` в `ENV_FILE`, идемпотентно. Для `PROJECT_ENVIRONMENT=test`
   `SENTRY_DSN` не пишется.
 - **DSN и числовой project id.** `sentry_sdk` требует числовой id проекта, urgentry работает со
   slug. Внутренний listener Caddy `:8081` переписывает `/api/1/*` → `/api/default-project/*`
@@ -221,6 +222,22 @@ Alertmanager → Telegram: `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` 
 попадает в конфиг/argv. Правила — `ops/observability/prometheus/rules/*.yml`
 (перезагрузка: `curl -X POST http://127.0.0.1:9090/-/reload`).
 
+Доставка в Telegram может идти через прокси: `ALERT_TELEGRAM_BOT_PROXY_URL`
+(`socks5://[user:pass@]host:port` или `http://...`) рендерится entrypoint'ом контейнера в
+`http_config.proxy_url` внутри `telegram_configs` (шаблон
+`ops/observability/alertmanager/alertmanager.yml`, блок `tg-proxy`). Значение с пробелами,
+`#` или управляющими символами (включая CR) отвергается — entrypoint завершается с ошибкой
+при старте; пусто — блок удаляется, доставка напрямую. При пустых `ALERT_TELEGRAM_BOT_TOKEN`/
+`ALERT_TELEGRAM_CHAT_ID` прокси не используется: весь telegram-блок удаляется, receiver —
+`blackhole`. Конфиг рендерится при каждом старте контейнера — смена переменной требует
+пересоздания Alertmanager (`docker compose -f docker-compose.obs.yml up -d alertmanager`).
+
+`PROMETHEUS_EXTERNAL_URL` — браузерно-доступный адрес Prometheus для ссылок на источник
+алертов (`generatorURL`): entrypoint добавляет `--web.external-url` и `--web.route-prefix=/`
+(внутренние маршруты `/-/ready`, datasource Grafana и remote-write остаются в корне даже
+при URL с путём). Пусто — флаг не добавляется. Держите в синхронизации с
+`PROMETHEUS_PORT_HOST`; для production — публичный адрес.
+
 Правила `rules/platform.yml` (метрики — от Alloy, лейблы `env`, `host`):
 
 | Алерт | Выражение | Severity |
@@ -273,7 +290,91 @@ JSON в `ops/observability/grafana/dashboards/` (правки только в ф
 - `tgsp-datastores` «PostgreSQL / Redis / RabbitMQ» — `pg_up`, xact commit/rollback, соединения
   по state, deadlocks, cache hit, `redis_connected_clients`, `rabbitmq_queues`/`rabbitmq_connections`;
 - `tgsp-logs` «Logs» — объём логов по `service`, ошибки (`detected_level=~"error|critical|fatal"`),
-  `logs_dropped_total` по reason, поток ошибок.
+  `logs_dropped_total` по reason, поток ошибок;
+- панель **System settings changed events** — последние `system_settings_changed` из
+  structlog JSON с полями `event`, `action`, `actor_id`, `before`, `after`. Она находится в
+  dashboard `tgsp-logs` «Logs» (нижняя строковая панель, после «Error logs»).
+
+### Фильтры событий system_settings_changed
+
+Базовый запрос панели (переменные `$env`, `$host` и `$service` — существующие Loki labels):
+
+```logql
+{env=~"$env", host=~"$host", service=~"$service"}
+  | json
+  | event="system_settings_changed"
+  | line_format "{{.event}} action={{.action}} actor_id={{.actor_id}} {{__line__}}"
+```
+
+`| json` разбирает JSON-строку и делает `event`, `action`, `actor_id`, `before` и `after`
+доступными как поля пайплайна. Поэтому фильтры по простым значениям добавляются после
+`| json`, например:
+
+```logql
+# по действию
+{service=~"$service"} | json | event="system_settings_changed" | action="update_retention"
+
+# по Telegram actor_id
+{service=~"$service"} | json | event="system_settings_changed" | actor_id="123456789"
+
+# по нескольким значениям
+{service=~"$service"} | json | event="system_settings_changed" | action=~"update_.*|reset"
+```
+
+`before` и `after` — вложенные JSON-поля (объекты), а **не Loki labels**: их нельзя
+добавить в селектор `{...}` и нельзя фильтровать как `before="..."` до `| json`.
+В Loki 3.5.5 nested objects flatten-ятся в scalar-поля вида
+`before_<key>`/`after_<key>`; object-valued поля `{{.before}}` и `{{.after}}` в
+`line_format` не сериализуются и дают пустую строку. Поэтому панель добавляет к
+разобранным scalar-полям исходную строку через `{{__line__}}`: полные непустые
+`before` и `after` остаются видимыми в исходном JSON, без `toJson` и без изменения
+production logging. Для поиска значения внутри объекта сначала примените обычный
+line filter, например:
+
+```logql
+{service=~"$service"}
+  | json
+  | event="system_settings_changed"
+  | line_format "before={{.before}} after={{.after}}"
+  |= "\"retention_days\":30"
+```
+
+Для фильтра по конкретному ключу вложенного объекта используется JSON expression syntax
+Loki: выражение слева от `=` — имя extracted field, справа в кавычках — путь к JSON-полю.
+`before` и `after` фильтруются симметрично, отдельными extracted fields:
+
+```logql
+# retention_days в объекте before равно 90
+{service=~"$service"}
+  | json before_retention_days="before.retention_days"
+  | event="system_settings_changed"
+  | before_retention_days="90"
+
+# retention_days в объекте after равно 30
+{service=~"$service"}
+  | json after_retention_days="after.retention_days"
+  | event="system_settings_changed"
+  | after_retention_days="30"
+```
+
+Если нужен один запрос, можно извлечь обе стороны и сравнить каждую независимо:
+
+```logql
+{service=~"$service"}
+  | json before_retention_days="before.retention_days", after_retention_days="after.retention_days"
+  | event="system_settings_changed"
+  | before_retention_days="90"
+  | after_retention_days="30"
+```
+
+Если ключ отсутствует в событии, соответствующее extracted field не совпадёт. `event`,
+`action` и `actor_id` после `| json` — простые extracted fields, поэтому их можно
+фильтровать pipeline-операторами `=`, `!=`, `=~` и `!~`. В Loki 3.5.5 nested objects
+нельзя вывести целиком через object template в `line_format`; для фильтра используйте
+`before_<key>`/`after_<key>` или explicit extraction пути, как в примерах выше. Для
+отображения полных объектов используйте `{{__line__}}`, как делает панель.
+`line_format` — pipeline stage Loki 3.5.x, используемый панелью, а не изменение logging
+semantics приложения.
 
 Ожидание порта в скриптах: `ops/scripts/wait_for_it.sh host:port [-t 30] [-q] [-- cmd ...]`
 (POSIX sh; коды 0 — доступен, 1 — таймаут, 2 — ошибка аргументов).
@@ -428,7 +529,7 @@ docker run -d --name rp-demo --restart=always alpine:3.20 sh -c 'sleep 2; exit 1
 | `OBS_LOKI_PUSH_URL` | `http://<loki>:3100/loki/api/v1/push` |
 | `OBS_PROMETHEUS_REMOTE_WRITE_URL` | `http://<prometheus>:9090/api/v1/write` |
 | `POSTGRES_MONITORING_USER/PASSWORD` | read-only роль (`pg_monitor`) |
-| `OBS_INGEST_BIND_ADDRESS` | (VPS 2) адрес публикации портов Loki/Prometheus |
+| `OBS_INGEST_BIND_ADDRESS` | адрес публикации Loki, Prometheus, Tempo OTLP и urgentry (UI и ingest `:8081`): VPS 2 — VPN-IP, один хост — `127.0.0.1` |
 
 ### Роль мониторинга PostgreSQL
 
@@ -444,6 +545,43 @@ SCRAM-SHA-256 verifier (в логи PostgreSQL и `db_update` открытый �
 pg_partman. Смена пароля: изменить `.env`,
 `make migrate`, затем перезапустить `alloy`.
 
+`system_maintenance_mode` читает флаг из `public.system_settings` через Alloy:
+`0` — OFF, `1` — ON. **Platform overview → Maintenance mode at range end** показывает
+состояние **на конец выбранного периода**, а не на текущее время. Для живого состояния
+выберите диапазон, заканчивающийся на `now` (например, **Last 15 minutes**).
+При скрейпе каждые 15 с панель принимает образцы `system_maintenance_mode`, `pg_up`
+и `up` не старше 45 с относительно конца периода. Отсутствие строки, метрики или
+доступного PostgreSQL на этот момент не отображается как OFF. В диапазоне с концом
+`now` при обрыве remote write старое значение исчезает из результата запроса после
+45 с от последнего образца; открытая панель покажет это при следующем обновлении
+Grafana (раз в 30 с). Новое значение появится после успешного скрейпа, доставки
+в Prometheus и обновления панели.
+
+На существующей установке на VPS1 (сервер приложения) обновите образ `db_update` (например,
+`docker compose build db_update` при сборке на хосте), выполните `make migrate`
+и перезапустите Alloy, чтобы перечитать custom queries. Новая Alembic-ревизия не нужна:
+скрипт выдаёт гранты и существующей роли. Для проверки войдите в БД как пользователь
+`POSTGRES_MONITORING_USER` и выполните:
+
+```sql
+SELECT is_maintenance_mode::int AS maintenance_mode FROM public.system_settings;
+SELECT has_column_privilege(current_user, 'public.system_settings', 'extra_config', 'SELECT');
+```
+
+Первый запрос должен вернуть текущее значение, второй — `false`. После очередного
+скрейпа проверьте `system_maintenance_mode{job="postgres"}` в Prometheus.
+На VPS2 (сервер наблюдаемости) обновите checkout с
+`ops/observability/grafana/dashboards/platform_overview.json`: каталог смонтирован
+в Grafana как `/etc/grafana/dashboards`. Дождитесь файлового provisioning (до 60 с),
+затем обновите **Platform overview** и проверьте **Maintenance mode at range end**.
+Если оба стека на одном хосте, выполните оба шага на нём.
+
+`make test-alerts` проверяет правила и фактический PromQL панели через Docker promtool
+без запуска PostgreSQL или Alloy. Полный smoke PostgreSQL → Alloy → Prometheus:
+`uv run python ops/scripts/check_maintenance_observability.py`. Нужен локальный Docker
+с образами PostgreSQL 17, Alloy и Prometheus (версии указаны в скрипте);
+проверка поднимает временные контейнеры и не читает настройки рабочей БД.
+
 ### Запуск на одном хосте (dev/test)
 
 Порты obs-стека опубликованы только на `127.0.0.1` хоста, а `host.docker.internal`
@@ -456,7 +594,7 @@ Obs-стек должен быть уже запущен (`make obs-up`).
 ```bash
 make obs-up          # если ещё не запущен
 make agent-up        # основной стек + alloy, --wait (боты healthy)
-make agent-logs / agent-down   # agent-down останавливает только alloy
+make agent-logs / agent-down   # agent-down останавливает alloy, docker-events, docker-socket-proxy
 ```
 
 **Порядок остановки** (только single-host):
@@ -478,12 +616,16 @@ obs-проекта на VPS 1 нет, проблема не возникает.
 
 ### Перенос на реальные VPS 1 / VPS 2
 
-- VPS 2 (`.env`): `OBS_INGEST_BIND_ADDRESS=<VPN-IP VPS 2>` — Loki/Prometheus слушают
+- VPS 2 (`.env`): `OBS_INGEST_BIND_ADDRESS=<VPN-IP VPS 2>` — Loki/Prometheus/Tempo/urgentry слушают
   только VPN-интерфейс (никогда не `0.0.0.0`); фаервол — только с VPN-IP VPS 1.
 - VPS 1 (`.env`): `ALLOY_SINGLE_HOST=0`,
   `OBS_LOKI_PUSH_URL=http://<VPN-IP VPS 2>:3100/loki/api/v1/push`,
   `OBS_PROMETHEUS_REMOTE_WRITE_URL=http://<VPN-IP VPS 2>:9090/api/v1/write`,
-  `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем `make agent-up`.
+  `OBS_TEMPO_OTLP_ENDPOINT=<VPN-IP VPS 2>:4317`, `SENTRY_DSN` (строка из `.env` VPS 2,
+  записанная `make obs-up`), `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем `make agent-up`.
+- Один `.env` на оба хоста: создаётся на VPS 2, копируется на VPS 1, затем
+  `make env-role ROLE=app` (VPS 1) / `make env-role ROLE=obs` (VPS 2) очищают секреты чужого
+  хоста — пошагово в [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
 - Трафик идёт внутри VPN (WireGuard), поэтому без TLS/basic-auth; при отказе от VPN
   нужен reverse proxy с TLS и аутентификацией.
 
@@ -515,7 +657,7 @@ curl -sG http://127.0.0.1:3100/loki/api/v1/query_range \
 - **IPv6**: не задавайте `CADDY_BIND_ADDRESS=::` при выключенном IPv6 в Docker — IPv6-клиенты пойдут через docker-proxy и будут видны как IP шлюза (whitelist), то есть CrowdSec их не забанит. Оставляйте `0.0.0.0` или включите IPv6 в Docker (`ip6tables`).
 - **Баны**: `make obs-bans` — список решений; `make obs-bans UNBAN=<ip>` — снять бан (значение проверяется как IP). Не баньте вручную IP шлюза Docker (`172.x.0.1`): `cscli decisions add` применяется и к адресам из whitelist, и это отрежет весь локальный доступ.
 - **Аргументы make**: GNU make раскрывает аргументы (`X=...`) до запуска цели — `$(shell …)` в значении выполнится. Не вставляйте в аргументы make непроверенный текст (например, IP из логов — сначала проверьте его). `UNBAN` дополнительно защищён (`unexport` + проверка IP).
-- **Ресурсы**: crowdsec `mem_limit: 256m`.
+- **Ресурсы**: crowdsec `mem_limit: ${CROWDSEC_MEM_LIMIT:-512m}` (`.env.example`: 512m).
 
 ### Ротация ключа bouncer
 
@@ -540,4 +682,4 @@ make obs-bans UNBAN=<ваш IP>                       # доступ восст�
 
 ### Обновление существующего .env (CrowdSec)
 
-Добавьте переменные **до** любых obs-команд: со старым `.env` падают даже `make obs-down` / `obs-ps` / `obs-logs` / `obs-bans` (compose проверяет обязательные переменные `:?`). Добавить в `.env`: `CROWDSEC_BOUNCER_KEY=<вывод openssl rand -hex 32>`, `OBS_CADDY_LOGS_DIR="${PROJECT_DATA_DIR}/obs/caddy-logs"`, `OBS_CROWDSEC_DATA_DIR="${PROJECT_DATA_DIR}/obs/crowdsec"`. `make env FORCE=1` — только для новой установки: он перегенерирует все секреты. Переменная `CADDY_IMAGE` больше не используется (образ Caddy собирается локально; для `make obs-auth` — `CADDY_AUTH_IMAGE`). Затем `make init-dirs && make obs-up`.
+Добавьте переменные **до** любых obs-команд: со старым `.env` падают даже `make obs-down` / `obs-ps` / `obs-logs` / `obs-bans` (compose проверяет обязательные переменные `:?`). Проще всего — `make env`: он идемпотентно дописывает недостающие ключи из `.env.example` в конец файла (`CROWDSEC_BOUNCER_KEY` генерируется, `OBS_CADDY_LOGS_DIR`/`OBS_CROWDSEC_DATA_DIR` берутся из шаблона; существующие значения не меняются). Либо вручную: `CROWDSEC_BOUNCER_KEY=<вывод openssl rand -hex 32>`, `OBS_CADDY_LOGS_DIR="${PROJECT_DATA_DIR}/obs/caddy-logs"`, `OBS_CROWDSEC_DATA_DIR="${PROJECT_DATA_DIR}/obs/crowdsec"`. `make env FORCE=1` — только для новой установки: он перегенерирует все секреты. Переменная `CADDY_IMAGE` больше не используется (образ Caddy собирается локально; для `make obs-auth` — `CADDY_AUTH_IMAGE`). Затем `make init-dirs && make obs-up`.

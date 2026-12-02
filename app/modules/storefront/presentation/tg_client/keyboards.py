@@ -1,0 +1,99 @@
+"""Inline keyboards of the client bot (greeting, language choice, timezone profile)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Final
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from app.core.i18n import gettext as _
+from app.shared_kernel.timezones import TIMEZONE_PRESETS
+
+__all__ = [
+    "LANG_CALLBACK_PREFIX",
+    "PROFILE_BACK_CALLBACK",
+    "PROFILE_CALLBACK",
+    "PROFILE_LANG_CALLBACK",
+    "PROFILE_LANG_SET_PREFIX",
+    "PROFILE_TZ_CALLBACK",
+    "TZ_CALLBACK_PREFIX",
+    "greeting_keyboard",
+    "language_keyboard",
+    "profile_keyboard",
+    "profile_language_keyboard",
+    "timezone_keyboard",
+    "welcome_keyboard",
+]
+
+#: Callback-data prefix of a language choice button (``lang:<code>``).
+LANG_CALLBACK_PREFIX: Final = "lang:"
+#: Callback data of the profile button under the greeting (task 12a).
+PROFILE_CALLBACK: Final = "profile:open"
+#: Callback data of the back-to-greeting button of the profile screen.
+PROFILE_BACK_CALLBACK: Final = "profile:back"
+#: Callback-data prefix of a timezone preset button (``tz:<IANA>``).
+TZ_CALLBACK_PREFIX: Final = "tz:"
+#: Callback data of the profile "language" button (round 3: change via Profile).
+PROFILE_LANG_CALLBACK: Final = "profile:lang"
+#: Callback-data prefix of a language choice on the profile screen (``profile:lang:<code>``).
+PROFILE_LANG_SET_PREFIX: Final = "profile:lang:"
+#: Callback data of the profile "timezone" button (round 4: two-button profile).
+PROFILE_TZ_CALLBACK: Final = "profile:tz"
+
+
+def language_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
+    """One button per live language: ``(code, name)`` pairs, name as the button text."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=name, callback_data=f"{LANG_CALLBACK_PREFIX}{code}")]
+            for code, name in languages
+        ]
+    )
+
+
+def greeting_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
+    """Language rows + a separate profile row under the greeting (task 12a)."""
+    keyboard = language_keyboard(languages)
+    keyboard.inline_keyboard.append(
+        [InlineKeyboardButton(text=_("Профиль"), callback_data=PROFILE_CALLBACK)]
+    )
+    return keyboard
+
+
+def welcome_keyboard() -> InlineKeyboardMarkup:
+    """Greeting of a customer with a stored language: profile only, no language list."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=_("Профиль"), callback_data=PROFILE_CALLBACK)]]
+    )
+
+
+def profile_keyboard() -> InlineKeyboardMarkup:
+    """Round 4: the profile screen offers «Язык» and «Часовой пояс» + back to the greeting."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_("Язык"), callback_data=PROFILE_LANG_CALLBACK)],
+            [InlineKeyboardButton(text=_("Часовой пояс"), callback_data=PROFILE_TZ_CALLBACK)],
+            [InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_BACK_CALLBACK)],
+        ]
+    )
+
+
+def timezone_keyboard() -> InlineKeyboardMarkup:
+    """Whitelisted IANA presets (no manual input, decision of task 12a) + back to profile."""
+    rows = [
+        [InlineKeyboardButton(text=zone, callback_data=f"{TZ_CALLBACK_PREFIX}{zone}")]
+        for zone in TIMEZONE_PRESETS
+    ]
+    rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_CALLBACK)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def profile_language_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
+    """Active languages of the profile language screen + back to the profile (round 3)."""
+    rows = [
+        [InlineKeyboardButton(text=name, callback_data=f"{PROFILE_LANG_SET_PREFIX}{code}")]
+        for code, name in languages
+    ]
+    rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_CALLBACK)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

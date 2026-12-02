@@ -26,6 +26,6 @@ for f in "$@"; do
         echo "OK: $f has all keys of $example"
     fi
 done
-[[ $rc == 0 ]] || echo "  Add them with values from $example (.env.test: make env-test)." >&2
+[[ $rc == 0 ]] || echo "  Add them: make env (missing keys with values from $example); .env.test: make env-test." >&2
 [[ $warn == 1 ]] && exit 0
 exit "$rc"

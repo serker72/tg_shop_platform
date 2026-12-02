@@ -16,27 +16,34 @@ only the ones declared ``required`` affect ``ready``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import aio_pika
 import structlog
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
+from app.modules.bot_manager.metrics import OutageState
 from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.infrastructure.generational_cache import REDIS_ERRORS
 
 __all__ = [
     "HEARTBEAT_KEY_PREFIX",
+    "HEARTBEAT_POLL_INTERVAL_SECONDS",
+    "HeartbeatMonitor",
     "CheckResult",
     "CheckStatus",
+    "ComponentNotReadyError",
     "HealthCheck",
+    "ReadinessGate",
     "HealthChecker",
     "HealthReport",
     "HealthReportCache",
@@ -70,6 +77,7 @@ class HealthCheck:
     name: str
     probe: Probe
     critical: bool = True
+    live_gate: ReadinessGate | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +170,7 @@ class HealthReportCache:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._checker = checker
+        self._gates = {check.name: check.live_gate for check in checker.checks if check.live_gate}
         self._ttl = ttl
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -169,6 +178,24 @@ class HealthReportCache:
         self._expires_at = 0.0
 
     async def get(self) -> HealthReport:
+        report = await self._get_cached()
+        if not self._gates:
+            return report
+        checks = []
+        for result in report.checks:
+            gate = self._gates.get(result.name)
+            if gate is not None:
+                result = CheckResult(
+                    result.name,
+                    "ok" if gate.ready else "fail",
+                    True,
+                    0.0,
+                    None if gate.ready else ComponentNotReadyError.__name__,
+                )
+            checks.append(result)
+        return HealthReport(all(check.ok for check in checks if check.critical), tuple(checks))
+
+    async def _get_cached(self) -> HealthReport:
         if self._report is not None and self._clock() < self._expires_at:
             return self._report
         async with self._lock:
@@ -258,7 +285,7 @@ async def publish_heartbeat(
             pipe.zremrangebyscore(key, "-inf", ts - ttl)
             pipe.expire(key, ttl)
             await pipe.execute()
-    except RedisError as exc:
+    except REDIS_ERRORS as exc:
         _heartbeat_log.warning(
             "heartbeat_write_failed",
             component=component,
@@ -278,20 +305,128 @@ async def has_live_heartbeat(
     return int(await redis.zcount(heartbeat_key(component), ts - ttl, "+inf")) > 0
 
 
+#: Poll period of worker heartbeats in ``master_bot`` (:class:`HeartbeatMonitor`); the cached
+#: value is served while younger than twice the period, otherwise the series is absent.
+HEARTBEAT_POLL_INTERVAL_SECONDS: Final = 15.0
+#: Timeout of one ``ZCOUNT`` of :class:`HeartbeatMonitor`, seconds.
+HEARTBEAT_CHECK_TIMEOUT_SECONDS: Final = 2.0
+
+
+class HeartbeatMonitor:
+    """Background poll of :func:`has_live_heartbeat` into per-component caches (``master_bot``).
+
+    Every ``interval_seconds`` one bounded ``ZCOUNT`` per component; a failed or timed-out
+    check keeps the old value, which goes stale after ``2 x interval`` and the
+    ``worker_heartbeat_live{component}`` series disappears (``OutageMonitor`` pattern).
+    The ``/metrics`` handler never waits for Redis.
+    """
+
+    def __init__(
+        self,
+        redis: Any,
+        states: Mapping[str, OutageState],
+        *,
+        ttl: int,
+        interval_seconds: float = HEARTBEAT_POLL_INTERVAL_SECONDS,
+        timeout_seconds: float = HEARTBEAT_CHECK_TIMEOUT_SECONDS,
+    ) -> None:
+        self._redis = redis
+        self._states = dict(states)
+        self._ttl = ttl
+        self._interval = interval_seconds
+        self._timeout = timeout_seconds
+
+    async def check_once(self) -> bool:
+        """One bounded check per component; ``False`` - some Redis check failed (state kept)."""
+        ok = True
+        for component, state in self._states.items():
+            try:
+                async with asyncio.timeout(self._timeout):
+                    live = await has_live_heartbeat(self._redis, component, ttl=self._ttl)
+            except REDIS_ERRORS as error:
+                _heartbeat_log.warning(
+                    "worker_heartbeat_check_failed",
+                    component=component,
+                    error=type(error).__name__,
+                )
+                ok = False
+                continue
+            state.update(live)
+        return ok
+
+    async def run(self) -> None:
+        while True:
+            await self.check_once()
+            await asyncio.sleep(self._interval)
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[asyncio.Task[None]]:
+        """Run the poll loop for the duration of the block; cancelled and awaited on exit."""
+        task = asyncio.create_task(self.run(), name="worker-heartbeat-monitor")
+        try:
+            yield task
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+class ComponentNotReadyError(Exception):
+    """An in-process component (e.g. Telegram connection) is not ready yet."""
+
+
+class ReadinessGate:
+    """In-process readiness flag of a component; starts *not ready*.
+
+    Registered with :meth:`HeartbeatRegistry.register_readiness` before the health checker
+    is built; it becomes a critical check named after the component (``/health/ready``
+    answers not-ready until :meth:`set_ready`, ``/health/live`` is not affected).
+    """
+
+    __slots__ = ("_ready",)
+
+    def __init__(self) -> None:
+        self._ready = False
+
+    @property
+    def ready(self) -> bool:
+        return self._ready
+
+    def set_ready(self) -> None:
+        self._ready = True
+
+    def set_not_ready(self) -> None:
+        self._ready = False
+
+    async def probe(self) -> None:
+        if not self._ready:
+            raise ComponentNotReadyError
+
+
 @dataclass(slots=True)
 class HeartbeatRegistry:
-    """Declared worker components: name -> ``required`` (affects readiness)."""
+    """Declared components: heartbeats (name -> ``required``) and in-process readiness gates."""
 
     components: dict[str, bool] = field(default_factory=dict)
+    readiness: dict[str, ReadinessGate] = field(default_factory=dict)
 
     def register(self, component: str, *, required: bool = False) -> None:
         self.components[component] = required
 
+    def register_readiness(self, component: str) -> ReadinessGate:
+        """Critical check ``component`` backed by a :class:`ReadinessGate` (idempotent)."""
+        return self.readiness.setdefault(component, ReadinessGate())
+
     def checks(self, redis: Redis, *, ttl: int) -> list[HealthCheck]:
-        return [
+        checks = [
             HealthCheck(f"heartbeat:{name}", _heartbeat_probe(redis, name, ttl), critical=required)
             for name, required in sorted(self.components.items())
         ]
+        checks.extend(
+            HealthCheck(name, gate.probe, critical=True, live_gate=gate)
+            for name, gate in sorted(self.readiness.items())
+        )
+        return checks
 
 
 def _heartbeat_probe(redis: Redis, component: str, ttl: int) -> Probe:

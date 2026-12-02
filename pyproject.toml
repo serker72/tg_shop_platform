@@ -1,6 +1,6 @@
 [project]
 name = "tg-shop-platform"
-version = "0.1.1"
+version = "0.1.2"
 description = "Multi-tenant SaaS platform for Telegram shop bots (master bot + bot worker)"
 readme = "README.md"
 authors = [
@@ -11,10 +11,12 @@ dependencies = [
     "aiogram>=3.31.0",
     "aiogram-dialog>=2.6.0",
     "aiohttp>=3.11",
+    "aiohttp-socks>=0.12.0",
     "alembic>=1.20.1",
     "boto3>=1.43.123",
     "cryptography>=50.0.2",
     "dishka>=1.10.1",
+    "faststream-outbox==0.21.0",
     "faststream[otel,rabbit]>=0.7.8",
     "minio>=7.2.20",
     "opentelemetry-api~=1.45",
@@ -29,6 +31,7 @@ dependencies = [
     "sentry-sdk>=2.20",
     "sqlalchemy[asyncio]>=2.1.8",
     "structlog>=26.1.0",
+    "tzdata>=2026.6",
 ]
 
 [tool.uv]
@@ -61,11 +64,12 @@ addopts = ["--strict-markers"]
 xfail_strict = true
 markers = [
     "integration: tests requiring running infrastructure (PostgreSQL, Redis, RabbitMQ, MinIO)",
-    "req(*ids): milestone I requirement/scenario codes (R1-R8, S1-S6, SEC1), see tests/traceability.py",
+    "req(*ids): requirement/scenario codes of milestones I and II (R1-R8, S1-S6, SEC1, R-II.*, S-II.*), see tests/traceability.py",
 ]
 
 [dependency-groups]
 dev = [
+    "babel>=2.18.0",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",

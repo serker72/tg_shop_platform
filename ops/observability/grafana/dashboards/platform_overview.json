@@ -26,7 +26,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 24,
+        "w": 18,
         "h": 5
       },
       "fieldConfig": {
@@ -85,6 +85,55 @@
           "expr": "up{env=~\"$env\", host=~\"$host\", job=~\"node|postgres|redis|rabbitmq|app\"}",
           "legendFormat": "{{job}} {{instance}}",
           "instant": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Maintenance mode at range end",
+      "description": "PostgreSQL maintenance mode at the end of the selected time range. Use a range ending at now for live status. Flag and health samples must be within 45 seconds of the range end (15-second scrape). No data means the flag could not be observed at that time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "OFF", "color": "green" },
+                "1": { "text": "ON", "color": "orange" }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(system_maintenance_mode{env=~\"$env\", host=~\"$host\", job=\"postgres\"} and (time() - timestamp(system_maintenance_mode{env=~\"$env\", host=~\"$host\", job=\"postgres\"}) <= 45)) and on (env, host, job, instance) ((pg_up{job=\"postgres\"} == 1) and (time() - timestamp(pg_up{job=\"postgres\"}) <= 45)) and on (env, host, job, instance) ((up{job=\"postgres\"} == 1) and (time() - timestamp(up{job=\"postgres\"}) <= 45))",
+          "legendFormat": "{{env}} / {{host}}",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -670,6 +719,184 @@
             "uid": "loki"
           },
           "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Bots: heartbeat, proxy pool, scheduler",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 56, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Pool proxies by status",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 57, "w": 12, "h": 8 },
+      "description": "proxies{status,purpose} — строки пула по статусам и назначению store_bot/userbot (master_bot, опрос PG 15 с); алерт ProxyQuarantined (без userbot).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "max by (status, purpose) (proxies{env=~\"$env\", host=~\"$host\"})",
+          "legendFormat": "{{status}} / {{purpose}}",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Proxy free capacity",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 57, "w": 12, "h": 8 },
+      "description": "proxy_free_capacity — свободные слоты active store_bot прокси (LEAST(PROXY_MAX_BOTS_PER_IP, max_bindings) − load, clamp ≥ 0); алерт ProxyPoolExhausted.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "proxy_free_capacity{env=~\"$env\", host=~\"$host\"}",
+          "legendFormat": "free slots",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Scheduler runs rate by result",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 65, "w": 12, "h": 8 },
+      "description": "sum by (task, result) (rate(scheduler_runs_total[5m])) — публикации/пропуски/ошибки слотов; алерт SchedulerTaskFailing.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "sum by (task, result) (rate(scheduler_runs_total{env=~\"$env\", host=~\"$host\"}[5m]))",
+          "legendFormat": "{{task}} {{result}}",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Worker heartbeat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 65, "w": 12, "h": 8 },
+      "description": "max by (component) (worker_heartbeat_live) — 1 пока хотя бы одна реплика бьёт heartbeat; алерт WorkerHeartbeatMissing.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 1,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "max by (component) (worker_heartbeat_live{env=~\"$env\", host=~\"$host\"})",
+          "legendFormat": "{{component}}",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Telegram outage",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 73, "w": 12, "h": 8 },
+      "description": "max(telegram_outage) — 1 при подозрении на общий сбой Telegram; алерт TelegramUnreachable (for 5m).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 1,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "max(telegram_outage{env=~\"$env\", host=~\"$host\"})",
+          "legendFormat": "outage",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Bots by status",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 73, "w": 12, "h": 8 },
+      "description": "bots{status} — строки bots по статусам (master_bot, опрос PG 15 с, not deleted).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "none" } }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "expr": "max by (status) (bots{env=~\"$env\", host=~\"$host\"})",
+          "legendFormat": "{{status}}",
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
         }
       ]
     }

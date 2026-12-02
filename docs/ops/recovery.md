@@ -46,14 +46,21 @@ sudo apt-get update && sudo apt-get install -y ca-certificates curl git make chr
 # ... установка docker-ce docker-ce-cli containerd.io docker-compose-plugin по инструкции
 sudo systemctl enable --now docker chrony
 
-git clone <repo> tg_shop_platform && cd tg_shop_platform
+# выделенный пользователь и каталоги /opt — README.md, «Подготовка хоста (от root, один раз)»
+sudo adduser tgshop && sudo usermod -aG docker tgshop
+sudo install -d -o tgshop -g tgshop /opt/tg_shop_platform /opt/tg_shop_platform_data
+sudo install -o tgshop -g tgshop -m 600 /secure/location/.env /opt/tg_shop_platform.env   # копия .env, доступная tgshop
+sudo -iu tgshop                         # новая сессия (группа docker); дальше — не root
+
+cd /opt/tg_shop_platform && git clone <repo> . && git fetch --tags
 git checkout <тег/коммит, из которого сделан backup>
-cp /secure/location/.env .env           # восстановленный .env, права 600
+install -m 600 /opt/tg_shop_platform.env .env && shred -u /opt/tg_shop_platform.env   # восстановленный .env
 make init-dirs                          # каталоги *_DATA_DIR, LOGS_DATA_DIR (+ system/tmp)
 ```
 
-Владелец каталогов данных — `APP_UID:APP_GID` из `.env` (при ошибке `init-dirs` выводит
-готовую команду `chown`). Сеть/VPN/firewall/NTP — см. [network.md](network.md).
+Владелец каталогов данных — `APP_UID:APP_GID` из `.env`: должны совпадать с `id -u`/`id -g`
+пользователя `tgshop` (иначе исправьте в `.env`; при ошибке `init-dirs` выводит готовую команду
+`chown`). Сеть/VPN/firewall/NTP — см. [network.md](network.md).
 
 ## 2. Восстановление PostgreSQL
 
@@ -133,8 +140,14 @@ docker run --rm --network "${PROJECT_NAME}_default" \
 ## 4. Migrations / config
 
 ```bash
-make migrate     # init-dirs + db_update: wait_for_db → alembic upgrade head → setup → sync retention
+make migrate     # init-dirs + db_update: wait_for_db → alembic upgrade head → setup → сброс кэша прав → sync retention
 ```
+
+После `setup` `migrate.sh` сбрасывает кэш снимков прав в Redis
+(`python -m app.entrypoints.cli.invalidate_permissions`, `INCR perms:gen`): миграция могла
+изменить справочник прав или права ролей, а Master Bot иначе видел бы старые права до
+истечения TTL снимка. Шаг best-effort: недоступный Redis — предупреждение в логе
+`db_update`, код возврата 0 (кэш тогда устареет не более чем на TTL).
 
 `db_update` идемпотентен: на восстановленной БД применяет только миграции новее дампа,
 `system_settings` не перезаписывает, синхронизирует retention pg_partman с настройками.
@@ -142,10 +155,15 @@ make migrate     # init-dirs + db_update: wait_for_db → alembic upgrade head �
 ## 5. Запуск
 
 ```bash
-make up                                  # основной стек + make ready
-make obs-up                              # стек наблюдаемости (на VPS 2)
+# один хост (ALLOY_SINGLE_HOST=1): строго в этом порядке
+make init-dirs
+make obs-up                              # стек наблюдаемости, сеть <PROJECT_NAME>_obs_default, SENTRY_DSN
+make agent-up                            # основной стек + Alloy + make ready
 docker compose --env-file .env ps        # все сервисы running/healthy
 ```
+
+Два сервера (VPS 1 + VPS 2): VPS 2 — `make init-dirs && make obs-up`, VPS 1 —
+`make init-dirs && make agent-up`; подробно — [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
 
 ## 6. Проверка health
 
@@ -175,3 +193,52 @@ curl -fsS http://127.0.0.1:<порт сервиса>/health/ready   # PostgreSQL
 - [ ] `make migrate` успешно
 - [ ] `make up` / `make obs-up`, все сервисы healthy
 - [ ] `/health/ready` = ok, Grafana/Prometheus/Loki в порядке
+
+## Архив аудита: колонка бота (`bot_id` → `telegram_bot_id`)
+
+Ревизия `bots` переименовала колонку бота в журналах: `bot_id uuid` → `telegram_bot_id
+bigint` (Telegram ID бота, `getMe().id`). RENAME/TYPE на родителе распространяется на все
+**присоединённые** партиции и `_default` (они переименовываются вместе с родителем), а также
+применяется к template-таблицам pg_partman (`partman.template_public_*`). Старая колонка
+`bot_id uuid` остаётся **только у таблиц, уже находившихся в схеме `archive` в момент
+upgrade** (отсоединены retention раньше). Партиции, отсоединённые после upgrade, имеют
+`telegram_bot_id`.
+
+### Guard ревизии `bots` (upgrade и downgrade)
+
+Каста uuid ↔ bigint нет, поэтому ревизия блокирует `user_activity` и `audit_logs`
+(`ACCESS EXCLUSIVE`) и отказывается работать, если остались ссылки на бота:
+
+* `public.user_activity is not empty` — click-log должен быть пуст: сделать бэкап
+  (`pg_dump -t 'public.user_activity*'`) и `TRUNCATE public.user_activity`;
+* `public.audit_logs has rows with <колонка> IS NOT NULL` — сделать бэкап и
+  `UPDATE public.audit_logs SET bot_id = NULL WHERE bot_id IS NOT NULL` (при downgrade —
+  `telegram_bot_id`). Строки `audit_logs` **не удалять**.
+
+Затем повторить `make migrate`.
+
+### Восстановление архива
+
+Архиватор (`app/modules/logging/audit_archive.py`) берёт список колонок из самой таблицы
+(`SELECT * … LIMIT 0`), не из модели: заголовок CSV и `columns` в `manifest.json` для
+таблиц, бывших в `archive` до ревизии `bots`, содержат `bot_id`, для остальных —
+`telegram_bot_id`. `COPY … FROM … (FORMAT csv, HEADER)` сопоставляет колонки по позиции,
+а не по имени, и не умеет пропустить колонку, поэтому архив со `bot_id` восстанавливать
+через staging-таблицу по `manifest.columns`:
+
+```sql
+-- колонки и порядок — строго из manifest.json -> columns
+CREATE TEMP TABLE audit_restore (id uuid, created_at timestamptz, tenant_id uuid,
+    bot_id uuid, actor_id bigint, actor_type text, action text, entity_type text,
+    entity_id uuid, payload jsonb, result text);
+\copy audit_restore FROM 'audit_logs_pYYYYMMDD.csv' WITH (FORMAT csv, HEADER true)
+INSERT INTO public.audit_logs (id, created_at, tenant_id, actor_id, actor_type, action,
+    entity_type, entity_id, payload, result)
+SELECT id, created_at, tenant_id, actor_id, actor_type, action, entity_type, entity_id,
+    payload, result
+FROM audit_restore;            -- bot_id отбрасывается: UUID → Telegram ID не сопоставить
+```
+
+`telegram_bot_id` таких строк остаётся `NULL`. На момент ревизии `archive` пуст на всех
+стендах (retention 24 мес.), поэтому архивы со `bot_id` могут появиться только там, где
+ревизию применят позже первой отсоединённой партиции.

@@ -21,12 +21,12 @@ from app.modules.logging.metrics import LogsDroppedCounter
 
 pytestmark = pytest.mark.req("R7")
 
-BOT = UUID("00000000-0000-0000-0000-000000000001")
+BOT = 7_000_000_001
 
 
 def ev(user: int = 1, action: str = "CLICK") -> ActivityEvent:
     return ActivityEvent(
-        bot_id=BOT,
+        telegram_bot_id=BOT,
         action_type=action,
         telegram_user_id=user,
         created_at=datetime(2026, 9, 14, 10, tzinfo=UTC),
@@ -91,7 +91,7 @@ def test_counter_by_reason() -> None:
 
 def test_event_to_row_maps_metadata() -> None:
     row = event_to_row(
-        ActivityEvent(bot_id=BOT, action_type="X", metadata={"k": 1})  # noqa: S106
+        ActivityEvent(telegram_bot_id=BOT, action_type="X", metadata={"k": 1})  # noqa: S106
     )
     assert row["metadata_"] == {"k": 1}
     assert "metadata" not in row
@@ -171,6 +171,24 @@ async def test_stop_drains_queue(tmp_path: Path, counter: LogsDroppedCounter) ->
     assert not buffer.running
 
 
+@pytest.mark.parametrize("count", [0, 1], ids=["empty", "partial"])
+async def test_stop_wakes_waiting_collector(
+    tmp_path: Path, counter: LogsDroppedCounter, count: int
+) -> None:
+    factory = FakeFactory()
+    buffer = make_buffer(tmp_path, factory, counter, batch_size=10, flush_interval_seconds=300)
+    await buffer.start()
+    for _ in range(count):
+        buffer.log(ev())
+    # Let the consumer enter the wait with an empty queue or a partial batch.
+    await asyncio.sleep(0)
+    assert factory.rows == []
+    await asyncio.wait_for(buffer.stop(5), timeout=1)
+    assert len(factory.rows) == count
+    assert counter.value == 0
+    assert not buffer.running
+
+
 @pytest.mark.req("S5")
 async def test_stop_timeout_dumps_rest(
     tmp_path: Path, counter: LogsDroppedCounter, capsys: pytest.CaptureFixture[str]
@@ -184,6 +202,37 @@ async def test_stop_timeout_dumps_rest(
     await buffer.stop(0.2)
     assert counter.by_reason == {"shutdown_timeout": 5}
     assert capsys.readouterr().err.count("reason=shutdown_timeout") == 5
+
+
+async def test_stop_budget_includes_blocked_file_writer(
+    tmp_path: Path, counter: LogsDroppedCounter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = make_buffer(tmp_path, FakeFactory(), counter, batch_size=1)
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    write_line, close_all = buffer._writer._write_line, buffer._writer.close_all
+
+    def blocked_write(path: Path, line: str) -> None:
+        started.set()
+        if not release.wait(5):
+            raise OSError("test writer did not unblock")
+        write_line(path, line)
+
+    def track_close() -> None:
+        close_all()
+        closed.set()
+
+    monkeypatch.setattr(buffer._writer, "_write_line", blocked_write)
+    monkeypatch.setattr(buffer._writer, "close_all", track_close)
+    await buffer.start()
+    buffer.log(ev())
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        await asyncio.wait_for(buffer.stop(0.05), timeout=1)
+        assert not closed.is_set()
+        assert counter.by_reason == {"shutdown_timeout": 1}
+    finally:
+        release.set()
+    assert await asyncio.to_thread(closed.wait, 1)
 
 
 async def test_log_from_other_thread(tmp_path: Path, counter: LogsDroppedCounter) -> None:

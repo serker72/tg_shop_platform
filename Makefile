@@ -3,6 +3,9 @@ SHELL := /bin/bash
 # command-line variables are expanded on export, so `make obs-bans UNBAN='$(shell cmd)'`
 # would run cmd at parse time (TEMPO_IMAGE_DEFAULT := $(shell ...)). See obs-bans.
 unexport UNBAN
+# ALLOW_ROOT (command-line only, never in .env): the same expand-on-export trap, compared by
+# $(value ...) (no expansion) in root_guard.
+unexport ALLOW_ROOT
 .DEFAULT_GOAL := help
 
 ENV_FILE ?= .env
@@ -21,9 +24,11 @@ PYTEST_ARGS ?= -q
 INTEGRATION_PYTEST_ARGS ?=
 # test-report: raw results (git-ignored build/) and the customer report (Markdown)
 REPORT_DIR ?= build/reports
-# For delivery: commit the code, then make test-report REPORT_MD=docs/reports/milestone-I-tests.md
+# Milestone label of the report header and default file name (I, II); passed to test_report.py
+MILESTONE ?= I
+# For delivery: commit the code, then make test-report MILESTONE=II REPORT_MD=docs/reports/milestone-II-tests.md
 # on the clean tree and commit the report separately (it names the verified commit).
-REPORT_MD ?= $(REPORT_DIR)/milestone-I-tests.md
+REPORT_MD ?= $(REPORT_DIR)/milestone-$(MILESTONE)-tests.md
 # promtool image = the Prometheus image pinned in docker-compose.obs.yml (single source)
 PROM_DIR := ops/observability/prometheus
 PROMTOOL_IMAGE ?= $(shell sed -n 's/.*PROMETHEUS_IMAGE:-\([^}]*\)}.*/\1/p' docker-compose.obs.yml | head -n1)
@@ -86,12 +91,42 @@ $(call load_env,$(ENV_FILE)); \
 test -n "$${OBS_TEMPO_OTLP_ENDPOINT:-}" || { echo "ERROR: OBS_TEMPO_OTLP_ENDPOINT is empty in $(ENV_FILE): set tempo:4317 (one host) or <VPN IP of VPS 2>:4317" >&2; exit 1; }
 endef
 
+# env/env-test/init-dirs refuse to run as root: loki/prometheus/grafana/alertmanager and the app
+# run as APP_UID:APP_GID and cannot write root-owned data dirs (root also passes the writability
+# probes of init-dirs). `id` is resolved via PATH (unit tests stub it). ALLOW_ROOT=1 overrides.
+# Exactly `1` (x1x): empty, `1 1`, `yes` are rejected; $(value) never expands the value.
+ROOT_ALLOWED := $(if $(filter-out x1x,x$(value ALLOW_ROOT)x),0,1)
+# Goal(s) the user asked for, named in the message instead of $@ (init-dirs runs env first;
+# test-integration/obs-up/agent-up reach init-dirs as a prerequisite or via $(MAKE)). Set only by
+# the top-level make and exported to sub-makes. `$` is stripped and the value is simple (:=), so
+# neither the export nor a sub-make can expand `$(shell ...)` given as a goal name; the recipe
+# reads it only as a shell variable.
+ifeq ($(MAKELEVEL),0)
+ROOT_GUARD_GOAL := $(subst $$,,$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL)))
+export ROOT_GUARD_GOAL
+endif
+define root_guard
+goal="$${ROOT_GUARD_GOAL:-$@}"; \
+if [ "$$(id -u)" = 0 ]; then \
+	if [ "$(ROOT_ALLOWED)" = 1 ]; then \
+		echo "WARN: running as root (ALLOW_ROOT=1): data dirs will be owned by root; containers loki/prometheus/grafana/alertmanager and the app run as APP_UID:APP_GID and may fail to write them" >&2; \
+	else \
+		echo "ERROR: do not run make $$goal as root." >&2; \
+		echo "       Containers loki/prometheus/grafana/alertmanager and the app run as APP_UID:APP_GID (the uid of the user running the stack);" >&2; \
+		echo "       data dirs created by root (root:root 755) are not writable for them." >&2; \
+		echo "       Use a dedicated non-root user in the docker group: README.md, section \"Подготовка хоста\"." >&2; \
+		echo "       Override (not recommended): make $$goal ALLOW_ROOT=1" >&2; \
+		exit 1; \
+	fi; \
+fi
+endef
+
 define version_env
 vars=$$(sh ops/scripts/version.sh --env) || exit 1; eval "$$vars"; \
 export APP_VERSION APP_COMMIT APP_BUILD_TIME; echo "App version: $$APP_VERSION ($$APP_COMMIT)"
 endef
 
-.PHONY: help install env env-check init-dirs env-test version up ready down migrate lint format format-check check \
+.PHONY: help install env env-check env-role init-dirs env-test version up ready down migrate lint format format-check check \
 	check-dev test test-unit test-unit-dev \
 	test-integration test-integration-down test-alerts test-report clean archive-audit \
 	obs-config obs-up obs-down obs-ps obs-logs obs-bootstrap obs-auth obs-bans obs-validate obs-crowdsec-rekey \
@@ -138,21 +173,21 @@ install: ## Install dependencies (uv sync) and pre-commit hooks
 	uv sync
 	uv run pre-commit install
 
-# FORCE=1: the new file is generated into <file>.new first; only after success the old one is
-# backed up to <file>.bak.<timestamp> (mode 600, never overwritten) and replaced.
-env: ## Generate ENV_FILE from .env.example with random secrets (SKIP if exists; FORCE=1 regenerates, backup .bak.<ts>)
+# Existing ENV_FILE (no FORCE): append missing keys only (values/order/comments are kept).
+# FORCE=1: generate the new file first, then replace the old one only on success.
+env: ## Generate ENV_FILE from .env.example with random secrets (existing file: add missing keys; FORCE=1 replaces it)
+	@$(root_guard)
 	@set -e; f="$(ENV_FILE)"; \
-	if [ -e "$$f" ] && [ "$(FORCE)" != "1" ]; then echo "SKIP: $$f exists (FORCE=1 to regenerate)"; exit 0; fi; \
+	if [ -e "$$f" ] && [ "$(FORCE)" != "1" ]; then \
+		OBS_AUTH_IMPLICIT="$(if $(filter env,$(MAKECMDGOALS)),0,1)" \
+			bash ops/scripts/env_test.sh --merge .env.example "$$f"; exit 0; fi; \
 	if [ ! -e "$$f" ]; then \
 		OBS_AUTH_IMPLICIT="$(if $(filter env,$(MAKECMDGOALS)),0,1)" \
 			bash ops/scripts/env_test.sh --init .env.example "$$f"; exit 0; fi; \
 	rm -f "$$f.new"; \
 	bash ops/scripts/env_test.sh --init .env.example "$$f.new"; \
-	bak="$$f.bak.$$(date +%Y%m%d%H%M%S)"; \
-	if [ -e "$$bak" ]; then bak="$$bak.$$$$"; fi; \
-	install -m 600 "$$f" "$$bak"; \
 	mv -f "$$f.new" "$$f"; \
-	echo "Backup: $$bak; $$f replaced (old passwords stay in existing PG/Redis/RabbitMQ data)"
+	echo "$$f replaced (old passwords stay in existing PG/Redis/RabbitMQ data)"
 
 # The main env file is generated automatically on a fresh clone (only for ENV_FILE=.env;
 # .env.test comes from make env-test).
@@ -160,16 +195,29 @@ INIT_DIRS_DEPS := $(if $(filter $(abspath .env),$(abspath $(ENV_FILE))),env)
 
 # Service dirs (db, redis, ...) are re-owned by their containers; the logs dir is written by
 # app containers running as APP_UID, so it must be writable by us or owned by APP_UID.
-# A permission problem ends with a chown hint instead of a raw `mkdir: Permission denied`.
+# A permission problem ends with a fix hint for the failing dir only (`deny <dir> [-R]`; -R only
+# for dirs of APP_UID processes: LOGS_DATA_DIR, OBS_APP_UID_DIRS) instead of a raw
+# `mkdir: Permission denied`. Never chown -R the whole PROJECT_DATA_DIR: db/redis/rabbitmq/minio/
+# crowdsec re-own their dirs, urgentry/Tempo are 10001 (README.md, "Если установка выполнена под root").
 init-dirs: $(INIT_DIRS_DEPS) ## Create bind-mount data directories from ENV_FILE (.env is generated if missing)
+	@$(root_guard)
 	@bash ops/scripts/env_check.sh --warn .env.example "$(ENV_FILE)"
 	@$(call load_env,$(ENV_FILE)); \
 	deny() { \
-		owner="$${APP_UID:-$$(id -u)}:$${APP_GID:-$$(id -g)}"; root="$${PROJECT_DATA_DIR%/}"; \
-		case "$$1" in "$$root"|"$$root"/*) [ -n "$$root" ] || root="$$1";; *) root="$$1";; esac; \
+		d="$${1%/}"; rec="$${2:-}"; uid="$${APP_UID:-$$(id -u)}"; gid="$${APP_GID:-$$(id -g)}"; \
+		root="$${PROJECT_DATA_DIR%/}"; \
+		if [ -e "$$d" ]; then fix="sudo chown $${rec:+$$rec }$$uid:$$gid $$(printf %q "$$d")"; \
+		elif [ -n "$$root" ] && [ ! -e "$$root" ]; then fix="sudo install -d -o $$uid -g $$gid $$(printf %q "$$root")"; \
+		else \
+			p="$$d"; while [ ! -e "$$p" ] && [ "$$p" != / ] && [ "$$p" != . ]; do p=$$(dirname -- "$$p"); done; \
+			fix="sudo install -d -o $$uid -g $$gid $$(printf %q "$$d")"; \
+			if [ -n "$$root" ]; then case "$$p" in "$$root"|"$$root"/*) fix="sudo chown $$uid:$$gid $$(printf %q "$$p")";; esac; fi; \
+		fi; \
 		echo "ERROR: $$1 is not writable for uid=$$(id -u) gid=$$(id -g)." >&2; \
-		echo "       Host data dirs must belong to APP_UID:APP_GID. Fix once on the host:" >&2; \
-		echo "       sudo mkdir -p $$root && sudo chown -R $$owner $$root && make init-dirs" >&2; \
+		echo "       Fix once on the host (this dir only; never chown -R the whole data dir)." >&2; \
+		echo "       Run as root/administrator (sudo), then as this user: make init-dirs" >&2; \
+		echo "       $$fix" >&2; \
+		echo "       Installed as root? See README.md, section \"Если установка выполнена под root\"." >&2; \
 		exit 1; \
 	}; \
 	for var in POSTGRES_DATA_DIR REDIS_DATA_DIR RABBITMQ_DATA_DIR MINIO_DATA_DIR LOGS_DATA_DIR; do \
@@ -178,10 +226,10 @@ init-dirs: $(INIT_DIRS_DEPS) ## Create bind-mount data directories from ENV_FILE
 		echo "OK $$var=$${!var}"; \
 	done; \
 	if [ ! -w "$$LOGS_DATA_DIR" ] && [ "$$(stat -c %u "$$LOGS_DATA_DIR")" != "$${APP_UID:-}" ]; then \
-		deny "$$LOGS_DATA_DIR"; \
+		deny "$$LOGS_DATA_DIR" -R; \
 	fi; \
 	for sub in users bots system system/tmp; do \
-		mkdir -p "$$LOGS_DATA_DIR/$$sub" 2>/dev/null || deny "$$LOGS_DATA_DIR"; \
+		mkdir -p "$$LOGS_DATA_DIR/$$sub" 2>/dev/null || deny "$$LOGS_DATA_DIR" -R; \
 	done; \
 	if [ -n "$${ALLOY_DATA_DIR:-}" ]; then \
 		mkdir -p "$$ALLOY_DATA_DIR" 2>/dev/null || deny "$$ALLOY_DATA_DIR"; \
@@ -204,7 +252,7 @@ init-dirs: $(INIT_DIRS_DEPS) ## Create bind-mount data directories from ENV_FILE
 		[ -n "$${!var:-}" ] || continue; \
 		probe="$${!var}/.init-dirs-probe"; \
 		{ touch "$$probe" 2>/dev/null && rm -f "$$probe"; } \
-			|| [ "$$(stat -c %u "$${!var}")" = "$${APP_UID:-}" ] || deny "$${!var}"; \
+			|| [ "$$(stat -c %u "$${!var}")" = "$${APP_UID:-}" ] || deny "$${!var}" -R; \
 	done; \
 	for var in $(OBS_10001_DIRS); do \
 		[ -n "$${!var:-}" ] || continue; d="$${!var}"; \
@@ -218,7 +266,14 @@ init-dirs: $(INIT_DIRS_DEPS) ## Create bind-mount data directories from ENV_FILE
 env-check: ## Check ENV_FILE and TEST_ENV_FILE have all keys of .env.example (names only, rc=1 if missing)
 	@bash ops/scripts/env_check.sh .env.example "$(ENV_FILE)" "$(TEST_ENV_FILE)"
 
+# Two-host deploy: one .env is made on VPS 2 and copied to VPS 1 (README.md); each host clears
+# the secrets of the other one (values only, keys stay; mode 600).
+env-role: ## Clear secrets of the other host in ENV_FILE: ROLE=app (VPS 1) | ROLE=obs (VPS 2)
+	@case "$(ROLE)" in app|obs) ;; *) echo "ERROR: ROLE=app|obs required: make env-role ROLE=app (VPS 1, application) or ROLE=obs (VPS 2, monitoring)" >&2; exit 2;; esac; \
+	sh ops/scripts/env_role.sh "$(ROLE)" "$(ENV_FILE)"
+
 env-test: ## Generate .env.test from .env (isolated data dirs, shifted ports, mock token, stable key)
+	@$(root_guard)
 	@bash ops/scripts/env_test.sh "$(ENV_FILE)" "$(TEST_ENV_FILE)"
 
 version: ## Print the application version (0.1.<milestone>.<commit>[+dirty])
@@ -239,6 +294,43 @@ down: ## Stop the stack
 migrate: init-dirs ## Apply DB migrations (db_update service); creates bind-mount dirs first
 	@$(version_env); \
 	$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update
+
+.PHONY: superuser
+# Superuser parameters are validated by make itself (also under `make -n`; `$(error)` -> rc 2)
+# before anything reaches the shell: TG_ID - digits only, TG_USERNAME - [A-Za-z0-9_@] only,
+# ACTION - create|revoke, FORCE - only the literal 1. Values are then single-quoted.
+# TG_* names on purpose: USERNAME is set by the OS environment of most shells.
+SU_DIGITS := 0 1 2 3 4 5 6 7 8 9
+SU_NAME_CHARS := $(SU_DIGITS) a b c d e f g h i j k l m n o p q r s t u v w x y z \
+	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z _ @
+# $(call su_rest,<value>,<allowed chars>): what is left after removing the allowed characters
+su_rest = $(if $2,$(call su_rest,$(subst $(firstword $2),,$1),$(wordlist 2,$(words $2),$2)),$(strip $1))
+SU_ACTION = $(or $(ACTION),create)
+su_check = $(strip \
+	$(if $(or $(filter-out 1,$(words $(SU_ACTION))),$(filter-out create revoke,$(SU_ACTION))),\
+		$(error ACTION must be create or revoke (got '$(ACTION)'))) \
+	$(if $(or $(filter-out 1,$(words $(TG_ID))),$(call su_rest,$(TG_ID),$(SU_DIGITS))),\
+		$(error TG_ID must be a positive integer: make superuser TG_ID=<telegram user id>)) \
+	$(if $(TG_USERNAME),$(if $(or $(filter-out 1,$(words $(TG_USERNAME))),$(call su_rest,$(TG_USERNAME),$(SU_NAME_CHARS))),\
+		$(error TG_USERNAME may contain only A-Z a-z 0-9 _ @))))
+
+# Not part of migrate.sh (Q10): run once on the started stack (after make agent-up).
+superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] [FORCE=1]; no rebuild (make agent-up first); rc 0/2, see error_code
+	@$(su_check)$(version_env); \
+	$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update python -m app.entrypoints.cli.superuser \
+		$(SU_ACTION) --telegram-id '$(TG_ID)' \
+		$(if $(filter revoke,$(SU_ACTION)),$(if $(filter 1,$(FORCE)),--force),$(if $(TG_USERNAME),--username '$(TG_USERNAME)'))
+
+.PHONY: i18n-extract i18n-update i18n-compile
+
+i18n-extract: ## gettext: collect _() strings of app/ into app/locales/messages.pot (Babel)
+	uv run pybabel extract -F babel.cfg --no-location --sort-output -o app/locales/messages.pot .
+
+i18n-update: ## gettext: merge messages.pot into app/locales/<lang>/LC_MESSAGES/messages.po
+	uv run pybabel update -i app/locales/messages.pot -d app/locales -D messages --no-fuzzy-matching
+
+i18n-compile: ## gettext: compile messages.po -> messages.mo (commit both)
+	uv run pybabel compile -d app/locales -D messages --statistics
 
 lint: ## Run ruff and mypy
 	uv run ruff check . && uv run mypy app tests
@@ -280,12 +372,13 @@ test-integration: env-test ## Start test infra (TEST_SERVICES) and run integrati
 	echo "Test stack is left running; stop it with: make test-integration-down [PURGE=1]"; \
 	exit $$rc
 
-test-alerts: ## Validate Prometheus alert rules and run their unit tests (promtool in Docker)
+test-alerts: ## Validate Prometheus alert rules and test rule and dashboard queries (promtool in Docker)
 	@test -n "$(PROMTOOL_IMAGE)" || { echo "ERROR: Prometheus image not found in docker-compose.obs.yml"; exit 1; }
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/$(PROM_DIR):/p:ro" -w /p/tests $(PROMTOOL_IMAGE) \
 		check rules $(patsubst $(PROM_DIR)/%,/p/%,$(wildcard $(PROM_DIR)/rules/*.yml))
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/$(PROM_DIR):/p:ro" -w /p/tests $(PROMTOOL_IMAGE) \
 		test rules rules_test.yml
+	python3 ops/scripts/check_maintenance_observability.py --promql-only --promtool-image "$(PROMTOOL_IMAGE)"
 
 # $(SUBMAKE) instead of $(MAKE): GNU make runs lines that mention $(MAKE) even under `make -n`,
 # which would start the test stack; an indirect reference keeps `make -n test-report` a dry run.
@@ -294,7 +387,7 @@ SUBMAKE = $(MAKE)
 # Failing tests do not stop the chain: the report is always written, the target exits non-zero.
 # The test stack is stopped afterwards only if it was not running before (test-integration
 # itself leaves it up).
-test-report: ## Unit + integration + promtool -> REPORT_MD (build/reports/milestone-I-tests.md; delivery: REPORT_MD=docs/reports/...)
+test-report: ## Unit + integration + promtool -> REPORT_MD (MILESTONE=I|II; delivery: REPORT_MD=docs/reports/...)
 	@mkdir -p $(REPORT_DIR); \
 	rm -f $(addprefix $(REPORT_DIR)/,unit.json unit.xml integration.json integration.xml promtool.txt promtool.rc); \
 	was_up=0; \
@@ -312,7 +405,7 @@ test-report: ## Unit + integration + promtool -> REPORT_MD (build/reports/milest
 	echo "== alert rules (promtool)"; \
 	prc=0; $(SUBMAKE) --no-print-directory test-alerts > $(REPORT_DIR)/promtool.txt 2>&1 || prc=$$?; \
 	cat $(REPORT_DIR)/promtool.txt; echo $$prc > $(REPORT_DIR)/promtool.rc; [ $$prc -eq 0 ] || rc=1; \
-	uv run python ops/scripts/test_report.py --reports $(REPORT_DIR) --output $(REPORT_MD) || rc=1; \
+	uv run python ops/scripts/test_report.py --reports $(REPORT_DIR) --milestone $(MILESTONE) --output $(REPORT_MD) || rc=1; \
 	exit $$rc
 
 test-integration-down: ## Stop integration stack (PURGE=1 also removes test data dir)
@@ -368,7 +461,7 @@ obs-up: init-dirs ## Start observability stack (ENV_FILE=.env.test for test copy
 	$(OBS_COMPOSE) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory obs-bootstrap ENV_FILE=$(ENV_FILE)
 
-obs-bootstrap: ## Idempotent: urgentry project key via API -> SENTRY_DSN in ENV_FILE (backup .bak)
+obs-bootstrap: ## Idempotent: urgentry project key via API -> SENTRY_DSN in ENV_FILE
 	@$(call obs_env); \
 	bash ops/scripts/obs_bootstrap.sh "$(ENV_FILE)"
 

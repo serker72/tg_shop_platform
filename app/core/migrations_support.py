@@ -52,6 +52,7 @@ logger = get_logger(__name__)
 MODEL_MODULES: tuple[str, ...] = (
     "app.modules.iam.models",
     "app.modules.bot_manager.models",
+    "app.modules.mailings.models",
     "app.modules.catalog.models",
     "app.modules.orders.models",
     "app.modules.billing.models",

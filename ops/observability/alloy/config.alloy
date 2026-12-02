@@ -186,12 +186,49 @@ prometheus.scrape "rabbitmq" {
 	forward_to      = [prometheus.remote_write.obs.receiver]
 }
 
+// App replicas via Docker discovery (the same docker-socket-proxy as logs): every
+// master_bot / bot_worker container is scraped, `--scale bot_worker=N` included.
+// `service` keeps the compose service name (dashboards/rules label compatibility).
+discovery.relabel "app" {
+	targets = discovery.docker.project.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "master_bot|bot_worker"
+		action        = "keep"
+	}
+
+	// docker SD yields one target per container network; keep only the compose default
+	// network (the app services do not join obs/docker_api).
+	rule {
+		source_labels = ["__meta_docker_network_name"]
+		regex         = sys.env("PROJECT_NAME") + "_default"
+		action        = "keep"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_network_ip"]
+		regex         = "(.+)"
+		replacement   = "$1:" + coalesce(sys.env("OBSERVABILITY_HTTP_PORT"), "8080")
+		target_label  = "__address__"
+	}
+
+	// instance = compose container name: stable per replica, distinct across --scale replicas.
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "instance"
+	}
+}
+
 prometheus.scrape "app" {
-	job_name = "app"
-	targets  = [
-		{"__address__" = "master_bot:" + coalesce(sys.env("OBSERVABILITY_HTTP_PORT"), "8080"), "service" = "master_bot"},
-		{"__address__" = "bot_worker:" + coalesce(sys.env("OBSERVABILITY_HTTP_PORT"), "8080"), "service" = "bot_worker"},
-	]
+	job_name        = "app"
+	targets         = discovery.relabel.app.output
 	metrics_path    = "/metrics"
 	scrape_interval = "15s"
 	forward_to      = [prometheus.remote_write.obs.receiver]
