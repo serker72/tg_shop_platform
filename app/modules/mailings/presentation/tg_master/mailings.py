@@ -319,7 +319,14 @@ def _queued_notice(status: str) -> str:
 
 
 async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    for key in ("draft_text", "bot_id", "button_ids", "draft_mailing_id", "edit_mailing"):
+    for key in (
+        "draft_text",
+        "bot_id",
+        "button_ids",
+        "draft_mailing_id",
+        "edit_mailing",
+        "media_hygiene",
+    ):
         manager.dialog_data.pop(key, None)
     _drop_media(manager)
     await manager.switch_to(MailingsSG.create_text)
@@ -328,6 +335,7 @@ async def enter_create(callback: CallbackQuery, button: Button, manager: DialogM
 async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     """Back from the constructor steps: an edit is cancelled, the marker is cleared."""
     manager.dialog_data.pop("edit_mailing", None)
+    manager.dialog_data.pop("media_hygiene", None)
     await manager.switch_to(MailingsSG.list)
 
 
@@ -416,7 +424,30 @@ async def media_received(message: Message, widget: MessageInput, manager: Dialog
     token = uuid4().hex
     _media_cache_put(token, media_type, filename, data)
     manager.dialog_data["media_token"] = token
+    # Round 6: album items / quick consecutive sends may be delivered after this switch;
+    # the buttons step deletes them until the user interacts with it or leaves it.
+    manager.dialog_data["media_hygiene"] = True
     await manager.switch_to(MailingsSG.create_buttons)
+
+
+async def media_hygiene(message: Message, widget: MessageInput, manager: DialogManager) -> None:
+    """Round 6: delete media sent while the media step was open but delivered after it
+    closed (album items, quick consecutive sends). Best effort, never changes the draft;
+    once the user interacts with the buttons step or leaves it, later media is untouched.
+    """
+    if not manager.dialog_data.get("media_hygiene"):
+        return
+    try:
+        await message.delete()
+    except TelegramAPIError as error:
+        _log.warning(
+            "mailing_media_message_delete_failed",
+            error_type=type(error).__name__,
+            detail=str(error),
+            actor=actor_id(manager),
+            tenant_id=str(_tenant(manager)),
+            draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
+        )
 
 
 async def skip_media(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -453,6 +484,7 @@ async def buttons_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
 
 
 async def toggle_button(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    manager.dialog_data.pop("media_hygiene", None)
     item_id = str(getattr(manager, "item_id", ""))
     selected = list(manager.dialog_data.get("button_ids", []))
     if item_id in selected:
@@ -463,6 +495,7 @@ async def toggle_button(callback: CallbackQuery, widget: Any, manager: DialogMan
 
 
 async def buttons_next(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    manager.dialog_data.pop("media_hygiene", None)
     await manager.switch_to(MailingsSG.create_bot)
 
 
@@ -871,6 +904,15 @@ def mailings_dialog() -> Dialog:
                 items="items",
                 item_id_getter=lambda x: x[0],
                 page_size=0,
+            ),
+            MessageInput(
+                media_hygiene,
+                content_types=[
+                    ContentType.PHOTO,
+                    ContentType.VIDEO,
+                    ContentType.ANIMATION,
+                    ContentType.DOCUMENT,
+                ],
             ),
             Button(Format("{next}"), id="ml_next", on_click=buttons_next, when="can_next"),
             Button(back, id="back", on_click=create_back),

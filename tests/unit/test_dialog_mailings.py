@@ -16,8 +16,12 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.state import State
+from aiogram.methods import AnswerCallbackQuery, DeleteMessage
+from aiogram.types import Message, PhotoSize, Update
 from aiogram_dialog import DialogManager
+from aiogram_dialog.test_tools.bot_client import FakeBot
 from structlog.testing import capture_logs
 
 from app.modules.iam.snapshot import PermissionSnapshot
@@ -1313,3 +1317,129 @@ async def test_create_bot_step_has_no_mark_or_keep() -> None:
     assert "Sender @sender_bot" in env.buttons()
     assert not any("✅" in b for b in env.buttons())
     assert "Оставить текущего" not in env.buttons()
+
+
+# --- round 6: media step hygiene ---------------------------------------------------------
+
+
+class _MediaBot(FakeBot):
+    """FakeBot that records DeleteMessage calls and can fail chosen message ids."""
+
+    def __init__(self, *, fail: set[int] | None = None) -> None:
+        self.deleted: list[int] = []
+        self.fail = fail or set()
+
+    async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
+        if isinstance(method, AnswerCallbackQuery):
+            return True
+        if isinstance(method, DeleteMessage):
+            if method.message_id in self.fail:
+                raise TelegramAPIError(method, "message to delete not found")
+            self.deleted.append(method.message_id)
+            return True
+        raise RuntimeError(f"unexpected telegram call: {type(method).__name__}")
+
+
+async def _send_photo(env: Env, message_id: int, *, media_group_id: str | None = None) -> None:
+    client = env.client
+    message = Message(
+        message_id=message_id,
+        date=datetime.fromtimestamp(1234567890),
+        chat=client.chat,
+        from_user=client.user,
+        photo=[
+            PhotoSize(file_id=f"f{message_id}", file_unique_id=f"u{message_id}", width=8, height=8)
+        ],
+        media_group_id=media_group_id,
+    ).as_(client.bot)
+    await client.dp.feed_update(client.bot, Update(update_id=10000 + message_id, message=message))
+
+
+async def test_two_photos_in_create_both_deleted_first_wins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 6: the second photo arrives after the switch to buttons — still deleted."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    download = AsyncMock(return_value=("photo", "a.jpg", b"img"))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await _send_photo(env, 901)
+    assert "Выберите кнопки рассылки:" in env.text()
+    await _send_photo(env, 902)
+    assert bot.deleted == [901, 902]
+    download.assert_awaited_once()
+    assert download.await_args is not None
+    assert download.await_args.args[0].message_id == 901  # media = the first photo
+    # once the user interacts with the buttons step, later media is not touched
+    await env.press("Shop · link")
+    await _send_photo(env, 903)
+    assert bot.deleted == [901, 902]
+
+
+async def test_album_of_two_photos_both_deleted_first_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 6: every album item is deleted; the accepted media stays the first one."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    download = AsyncMock(return_value=("photo", "a.jpg", b"img"))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await _send_photo(env, 901, media_group_id="grp1")
+    await _send_photo(env, 902, media_group_id="grp1")
+    assert bot.deleted == [901, 902]
+    download.assert_awaited_once()
+    assert download.await_args is not None
+    assert download.await_args.args[0].message_id == 901
+
+
+async def test_second_photo_delete_failure_logs_and_survives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 6: a failed late deletion is logged best effort; the flow does not crash."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    bot = _MediaBot(fail={902})
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    download = AsyncMock(return_value=("photo", "a.jpg", b"img"))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await _send_photo(env, 901)
+    with capture_logs() as logs:
+        await _send_photo(env, 902)
+    entry = next(e for e in logs if e["event"] == "mailing_media_message_delete_failed")
+    assert entry["error_type"] == "TelegramAPIError"
+    assert entry["actor"] == ACTOR
+    assert bot.deleted == [901]
+    download.assert_awaited_once()
+    assert "Выберите кнопки рассылки:" in env.text()  # still on the buttons step
+
+
+async def test_two_photos_in_edit_both_deleted_first_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 6: the edit flow shares the media step — the same hygiene applies."""
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
+    service = _service(tenant.id, mailings=[draft], buttons=[_button()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    download = AsyncMock(return_value=("photo", "a.jpg", b"img"))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    await env.send("Новый текст")
+    await _send_photo(env, 901)
+    await _send_photo(env, 902)
+    assert bot.deleted == [901, 902]
+    download.assert_awaited_once()
+    assert download.await_args is not None
+    assert download.await_args.args[0].message_id == 901
