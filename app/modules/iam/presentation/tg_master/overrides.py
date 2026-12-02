@@ -30,7 +30,6 @@ from aiogram_dialog.widgets.kbd import (
     Cancel,
     Column,
     Group,
-    ScrollingGroup,
     Select,
     SwitchTo,
 )
@@ -60,6 +59,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 __all__ = ["REASON_MAX_LENGTH", "end_of_day", "overrides_dialog", "parse_reason"]
 
@@ -594,7 +594,7 @@ def overrides_dialog() -> Dialog:
     return Dialog(
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("ov_sel", "items", on_item),
                 id="ov_scroll",
                 width=1,
@@ -647,7 +647,7 @@ def overrides_dialog() -> Dialog:
         Window(
             text,
             Button(Format("{btn_all}"), id="ov_all", on_click=on_all_shops, when="ok"),
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("ov_shop", "tenants", on_shop),
                 id="ov_shop_scroll",
                 width=1,

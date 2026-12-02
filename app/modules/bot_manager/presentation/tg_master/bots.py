@@ -35,6 +35,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 
 ICONS = {"running": "🟢", "starting": "🟡", "stopped": "⚪", "invalid_token": "🔑", "error": "🔴"}
 
@@ -97,8 +98,14 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         page = await service.page_for_tenant(actor, tenant, page=manager.dialog_data.get("page", 0))
     except DomainError as error:
         manager.dialog_data["page"] = 0
-        return {"text": escape(compose(manager, _error(error))), "items": [], "can_mutate": False}
+        return {
+            "text": escape(compose(manager, _error(error))),
+            "items": [],
+            "can_mutate": False,
+            **pager_state(0, 0),
+        }
     manager.dialog_data["page"] = page.index
+    manager.dialog_data["pages"] = page.page_count
     items = [
         (
             bot.id.hex,
@@ -112,8 +119,7 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         "text": compose_heading(manager, title),
         "items": items,
         "can_mutate": not page.read_only,
-        "has_prev": page.index > 0,
-        "has_next": page.index + 1 < page.page_count,
+        **pager_state(page.index + 1, page.page_count),
     }
 
 
@@ -123,6 +129,15 @@ def _change_page(step: int) -> Callable[..., Awaitable[None]]:
         manager.dialog_data["page"] = max(0, manager.dialog_data.get("page", 0) + step)
 
     return handler
+
+
+async def _first_page(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    manager.dialog_data["page"] = 0
+
+
+async def _last_page(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    # A forged/stale «pages» value is clamped by the scoped service page on the next render.
+    manager.dialog_data["page"] = max(0, int(manager.dialog_data.get("pages", 1)) - 1)
 
 
 async def _find(manager: DialogManager, bot_id: UUID) -> Bot:
@@ -360,9 +375,11 @@ def bots_dialog() -> Dialog:
                 item_id_getter=lambda x: x[0],
                 page_size=0,
             ),
-            Row(
-                Button(Const("<"), id="prev", on_click=_change_page(-1), when="has_prev"),
-                Button(Const(">"), id="next", on_click=_change_page(1), when="has_next"),
+            pager_row(
+                on_first=_first_page,
+                on_prev=_change_page(-1),
+                on_next=_change_page(1),
+                on_last=_last_page,
             ),
             Button(
                 Format("{add}"),

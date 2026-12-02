@@ -28,7 +28,6 @@ from aiogram_dialog.widgets.kbd import (
     Group,
     ManagedMultiselect,
     Multiselect,
-    ScrollingGroup,
     Select,
     SwitchTo,
 )
@@ -57,6 +56,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 __all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles_dialog"]
 
@@ -481,7 +481,7 @@ def roles_dialog() -> Dialog:
     return Dialog(
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 Select(
                     Format("{item[1]}"),
                     id="r_sel",

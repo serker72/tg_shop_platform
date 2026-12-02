@@ -23,8 +23,7 @@ from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.kbd import (
     Button,
     Cancel,
-    Group,
-    ScrollingGroup,
+    Row,
     Select,
     SwitchTo,
 )
@@ -58,6 +57,11 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
     short,
+)
+from app.shared_kernel.presentation.tg_master.pager import (
+    PagerScrollingGroup,
+    pager_row,
+    pager_state,
 )
 
 __all__ = ["PAGE_LIMIT", "effective_dialog", "paginate"]
@@ -111,16 +115,13 @@ def _labels() -> dict[str, Any]:
     return {
         "btn_shops": _("Права в магазине"),
         "btn_general": _("Общие права"),
-        "btn_prev": "‹",
-        "btn_next": "›",
         **nav_texts(),
     }
 
 
 def _page(manager: DialogManager, *lines: str, **data: Any) -> dict[str, Any]:
     return {
-        "has_prev": False,
-        "has_next": False,
+        **pager_state(0, 0),
         "ok": False,
         "tenants": [],
         **_labels(),
@@ -224,7 +225,8 @@ def _paged(manager: DialogManager, header: list[str], body: list[str]) -> dict[s
     if len(pages) > 1:
         lines.append(_("Страница {page} из {total}").format(page=page + 1, total=len(pages)))
     lines.append(pages[page])
-    return _page(manager, *lines, ok=True, has_prev=page > 0, has_next=page < len(pages) - 1)
+    manager.dialog_data["pages"] = len(pages)
+    return _page(manager, *lines, ok=True, **pager_state(page + 1, len(pages)))
 
 
 def _header(report: EffectivePermissionsReport) -> list[str]:
@@ -326,6 +328,17 @@ async def on_next(callback: CallbackQuery, button: Button, manager: DialogManage
         manager.dialog_data["page"] = int(manager.dialog_data.get("page", 0) or 0) + 1
 
 
+async def on_first(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if await _guard(callback, manager):
+        manager.dialog_data["page"] = 0
+
+
+async def on_last(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if await _guard(callback, manager):
+        # A forged/stale «pages» value is clamped by _paged on the next render.
+        manager.dialog_data["page"] = max(0, int(manager.dialog_data.get("pages", 1)) - 1)
+
+
 async def on_general(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if await _guard(callback, manager):
         manager.dialog_data["page"] = 0
@@ -347,11 +360,9 @@ async def on_shop(callback: CallbackQuery, widget: Any, manager: DialogManager, 
 # --- dialog ----------------------------------------------------------------------------
 
 
-def _pager(prefix: str) -> Group:
-    return Group(
-        Button(Format("{btn_prev}"), id=f"{prefix}_prev", on_click=on_prev, when="has_prev"),
-        Button(Format("{btn_next}"), id=f"{prefix}_next", on_click=on_next, when="has_next"),
-        width=2,
+def _pager(prefix: str) -> Row:
+    return pager_row(
+        prefix=f"{prefix}_", on_first=on_first, on_prev=on_prev, on_next=on_next, on_last=on_last
     )
 
 
@@ -370,7 +381,7 @@ def effective_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 Select(
                     Format("{item[1]}"),
                     id="ef_shop",

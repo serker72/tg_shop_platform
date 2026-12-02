@@ -634,14 +634,45 @@ async def test_delete_last_item_on_page_resets_to_first_page() -> None:
     service = _service(tenant.id, mailings=[*rows, draft])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📨 Рассылки")
-    await env.press(">")  # page 1 holds only the draft
+    await env.press("Далее")  # page 1 holds only the draft
     assert "📝 12.12 00:00 · 0/0" in env.buttons()
     await env.press("📝 12.12 00:00 · 0/0")
     await env.press("🗑 Удалить")
     await env.press("Да, удалить")
     assert "Рассылка удалена." in env.text()
     assert any("✅" in b for b in env.buttons())  # first page rendered, not empty
-    assert "<" not in env.buttons()
+    assert "Назад" not in env.buttons()
+
+
+async def test_stale_last_page_clamps_offset_before_render() -> None:
+    """Fix-wave E finding 1: concurrent deletes must not leave an empty «N/N» page."""
+    tenant = _tenant("Shop", "shop")
+    rows = [_mailing(tenant.id) for _ in range(9)]
+    service = _service(tenant.id, mailings=rows)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("В конец")
+    assert "2/2" in env.buttons()
+    live = rows[:1]  # all but one row deleted between the render and the click
+
+    async def shrunk(actor: int, tid: UUID, *, limit: int, offset: int) -> tuple[list[Any], int]:
+        return live[offset : offset + limit], len(live)
+
+    service.list_mailings.side_effect = shrunk
+    await env.press("2/2")  # the no-op caption click re-renders with the stale page
+    assert any("✅" in b for b in env.buttons())  # real last page with data, not empty
+    assert "Рассылок пока нет." not in env.text()
+    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+
+
+async def test_single_page_list_has_no_pager() -> None:
+    """Fix-wave E finding 4: a single page hides the pager entirely."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, mailings=[_mailing(tenant.id) for _ in range(3)])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    assert any("✅" in b for b in env.buttons())
+    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
 
 
 async def test_media_received_logs_delete_and_download_failures(

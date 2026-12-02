@@ -34,6 +34,7 @@ from app.modules.logging.query import (
 )
 from app.modules.logging.time_display import project_for_display
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 from app.shared_kernel.timezones import (
     AmbiguousLocalTimeError,
     NonexistentLocalTimeError,
@@ -316,10 +317,9 @@ def _buttons() -> dict[str, str]:
         "24h": _("24 ч"),
         "7d": _("7 д"),
         "30d": _("30 д"),
+        # The choices window keeps arrows: «Назад» there is its return button (caption clash).
         "prev": "←",
         "next": "→",
-        "first": "⏮",
-        "last": "⏭",
     }
 
 
@@ -356,11 +356,8 @@ async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         _nav_reset(data)
         return {
             **_buttons(),
+            **pager_state(0, 0),
             "screen": header + escape(_invalid()) + "\n0/0",
-            "has_prev": False,
-            "has_next": False,
-            "has_first": False,
-            "has_last": False,
             "can_export": False,
             "sort": sort_action,
         }
@@ -416,8 +413,12 @@ async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     screen += f"{min(page_no, pages)}/{pages}\n{rows}"
     if stale:
         screen += "\n" + escape(_("Список изменился. Вернитесь на первую страницу."))
+    pager = pager_state(page_no, pages)
     return {
         **_buttons(),
+        **pager,
+        # Stale single-page windows still need «Назад» to recover to the first page.
+        "pager_visible": pager["pager_visible"] or stale,
         "screen": screen,
         "can_export": True,
         "sort": sort_action,
@@ -760,12 +761,7 @@ def logs_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{screen}"),
-            Row(
-                _button("first", main=True, when="has_first"),
-                _button("prev", main=True, when="has_prev"),
-                _button("next", main=True, when="has_next"),
-                _button("last", main=True, when="has_last"),
-            ),
+            pager_row(on_first=_main, on_prev=_main, on_next=_main, on_last=_main),
             Row(_button("filters", main=True), _button("sort", main=True)),
             Row(_button("export", main=True, when="can_export"), _button("close", main=True)),
             state=LogsSG.list,

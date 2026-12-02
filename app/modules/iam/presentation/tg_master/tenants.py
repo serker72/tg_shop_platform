@@ -19,7 +19,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, ScrollingGroup, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -53,6 +53,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.timezones import TIMEZONE_PRESETS, timezone_page, validate_timezone
 
 __all__ = ["NAME_MAX_LENGTH", "parse_chat_id", "parse_name", "parse_slug", "tenants_dialog"]
@@ -665,7 +666,7 @@ def tenants_dialog() -> Dialog:
     return Dialog(
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("t_sel", "tenants", on_tenant),
                 id="t_scroll",
                 width=1,
@@ -683,7 +684,7 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("t_del_sel", "tenants", on_tenant),
                 id="t_del_scroll",
                 width=1,

@@ -51,6 +51,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 
 PAGE_SIZE = 8
 #: R5-a: Bot API getFile limit is 20 MB; pre-check before download (service keeps 50 MB).
@@ -158,12 +159,26 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         items, total = await service.list_mailings(
             actor_id(manager), _tenant(manager), limit=PAGE_SIZE, offset=page * PAGE_SIZE
         )
+        pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        if page > pages - 1:
+            # Concurrent deletes / forged «pages»: clamp BEFORE presenting and re-fetch
+            # the real last page, so the window is never an empty «N/N» offset slice.
+            page = pages - 1
+            items, total = await service.list_mailings(
+                actor_id(manager), _tenant(manager), limit=PAGE_SIZE, offset=page * PAGE_SIZE
+            )
+            pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+            page = min(page, pages - 1)
     except DomainError as error:
         manager.dialog_data["page"] = 0
-        return {"text": escape(compose(manager, _error(error))), "items": [], "can_mutate": False}
-    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = min(page, pages - 1)
+        return {
+            "text": escape(compose(manager, _error(error))),
+            "items": [],
+            "can_mutate": False,
+            **pager_state(0, 0),
+        }
     manager.dialog_data["page"] = page
+    manager.dialog_data["pages"] = pages
     return {
         "text": compose_heading(
             manager, _("Рассылки"), *(() if items else (_("Рассылок пока нет."),))
@@ -177,8 +192,7 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             for m in items
         ],
         "can_mutate": True,
-        "has_prev": page > 0,
-        "has_next": page + 1 < pages,
+        **pager_state(page + 1, pages),
     }
 
 
@@ -187,6 +201,15 @@ def _change_page(step: int) -> Any:
         manager.dialog_data["page"] = max(0, int(manager.dialog_data.get("page", 0)) + step)
 
     return handler
+
+
+async def _first_page(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    manager.dialog_data["page"] = 0
+
+
+async def _last_page(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    # A forged/stale «pages» value is clamped by list_getter on the next render.
+    manager.dialog_data["page"] = max(0, int(manager.dialog_data.get("pages", 1)) - 1)
 
 
 async def choose_mailing(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
@@ -720,9 +743,11 @@ def mailings_dialog() -> Dialog:
                 item_id_getter=lambda x: x[0],
                 page_size=0,
             ),
-            Row(
-                Button(Format("<"), id="prev", on_click=_change_page(-1), when="has_prev"),
-                Button(Format(">"), id="next", on_click=_change_page(1), when="has_next"),
+            pager_row(
+                on_first=_first_page,
+                on_prev=_change_page(-1),
+                on_next=_change_page(1),
+                on_last=_last_page,
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
             Cancel(Format("{back_root}")),

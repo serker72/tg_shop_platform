@@ -17,7 +17,7 @@ from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.common import ManagedScroll
 from aiogram_dialog.widgets.input import ManagedTextInput, MessageInput, TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, ScrollingGroup, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.config import Settings
@@ -55,6 +55,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 _log = structlog.get_logger(__name__)
 
@@ -727,7 +728,7 @@ def proxies_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            ScrollingGroup(
+            PagerScrollingGroup(
                 Column(
                     Select(
                         Format("{item[1]}"),

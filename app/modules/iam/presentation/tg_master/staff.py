@@ -18,7 +18,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, StartMode, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, ScrollingGroup, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.config import Settings
@@ -61,6 +61,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.timezones import (
     TIMEZONE_PRESETS,
     effective_staff_timezone,
@@ -670,7 +671,7 @@ def staff_dialog() -> Dialog:
     return Dialog(
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_onboarding_preset", "zones", on_onboarding_zone),
                 id="u_onboarding_preset_scroll",
                 width=1,
@@ -689,7 +690,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_onboarding_zone", "zones", on_onboarding_zone),
                 id="u_onboarding_scroll",
                 width=1,
@@ -705,7 +706,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_sel", "users", on_user),
                 id="u_scroll",
                 width=1,
@@ -772,7 +773,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_t_sel", "tenants", on_tenant),
                 id="u_t_scroll",
                 width=1,
@@ -785,7 +786,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_r_sel", "roles", on_role),
                 id="u_r_scroll",
                 width=1,
@@ -805,7 +806,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            ScrollingGroup(
+            PagerScrollingGroup(
                 _select("u_tz", "zones", on_timezone_value),
                 id="u_tz_scroll",
                 width=1,
