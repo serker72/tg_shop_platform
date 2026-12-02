@@ -178,7 +178,18 @@ def _draft(manager: DialogManager) -> dict[str, Any]:
 
 
 def _nav_reset(data: dict[str, Any]) -> None:
-    for key in ("cursor", "backward", "next", "prev", "page", "reset_page"):
+    for key in (
+        "cursor",
+        "backward",
+        "next",
+        "prev",
+        "page",
+        "reset_page",
+        "last_jump",
+        "tail",
+        "pages",
+        "total",
+    ):
         data.pop(key, None)
 
 
@@ -307,6 +318,8 @@ def _buttons() -> dict[str, str]:
         "30d": _("30 д"),
         "prev": "←",
         "next": "→",
+        "first": "⏮",
+        "last": "⏭",
     }
 
 
@@ -346,6 +359,8 @@ async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
             "screen": header + escape(_invalid()) + "\n0/0",
             "has_prev": False,
             "has_next": False,
+            "has_first": False,
+            "has_last": False,
             "can_export": False,
             "sort": sort_action,
         }
@@ -353,23 +368,44 @@ async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     page_no = data.get("page", 1)
     cursor = data.get("cursor")
     backward = data.get("backward", False)
-    page = await repository.search(
-        f,
-        order,
-        repository.decode_cursor(cursor) if cursor else None,
-        scope=scope,
-        backward=backward,
-    )
+    last_jump = bool(data.get("last_jump"))
+    if last_jump:
+        # «Last page» = reverse keyset: read the remainder in the opposite order and
+        # flip it back; the reverse next_cursor marks the first displayed row (for «←»).
+        tail = int(data.get("tail", UI_PAGE_SIZE))
+        page = await repository.search(f, _opposite_order(order), None, tail, scope=scope)
+        page.items.reverse()
+        next_cursor, previous_cursor = None, page.next_cursor
+    else:
+        page = await repository.search(
+            f,
+            order,
+            repository.decode_cursor(cursor) if cursor else None,
+            scope=scope,
+            backward=backward,
+        )
+        next_cursor, previous_cursor = page.next_cursor, page.previous_cursor
     incomplete = 0 < len(page.items) < min(UI_PAGE_SIZE, page.total)
     if cursor and backward and page_no == 1 and (page.previous_cursor or incomplete):
         # Inserts or deletions can make the backward window differ from the first page.
         _nav_reset(data)
         cursor = None
         page = await repository.search(f, order, scope=scope)
+        next_cursor, previous_cursor = page.next_cursor, page.previous_cursor
     pages = (page.total + UI_PAGE_SIZE - 1) // UI_PAGE_SIZE
-    stale = bool(cursor and (not page.items or page_no > pages))
+    if last_jump:
+        fresh_tail = page.total % UI_PAGE_SIZE or UI_PAGE_SIZE
+        # The target page is always the last one: (pages, remainder) pins total, so a
+        # pages mismatch (growth by k*12 keeps the remainder) is stale too.
+        stale = not page.items or page_no != pages or len(page.items) != fresh_tail
+    else:
+        stale = bool(cursor and (not page.items or page_no > pages))
     data.update(
-        next=page.next_cursor, prev=page.previous_cursor if page_no > 1 else None, reset_page=stale
+        next=next_cursor,
+        prev=previous_cursor if page_no > 1 else None,
+        reset_page=stale,
+        pages=pages,
+        total=page.total,
     )
     if stale:
         data.update(next=None, prev=None)
@@ -387,6 +423,8 @@ async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "sort": sort_action,
         "has_next": bool(data["next"]),
         "has_prev": bool(data["prev"]) or stale,
+        "has_first": bool(data["prev"]) or stale,
+        "has_last": not stale and bool(page.items) and page_no < pages,
     }
 
 
@@ -566,7 +604,17 @@ async def _main(callback: CallbackQuery, button: Button, manager: DialogManager)
         _nav_reset(data)
     elif key == "prev" and data.get("reset_page"):
         _nav_reset(data)
+    elif key == "first" and (data.get("page", 1) > 1 or data.get("reset_page")):
+        _nav_reset(data)
+    elif key == "last":
+        pages = data.get("pages", 1)
+        if 1 <= data.get("page", 1) < pages:
+            total = int(data.get("total", 0))
+            _nav_reset(data)
+            data.update(page=pages, last_jump=True, tail=total % UI_PAGE_SIZE or UI_PAGE_SIZE)
     elif key in ("prev", "next") and data.get(key):
+        data.pop("last_jump", None)
+        data.pop("tail", None)
         data.update(
             cursor=data[key],
             backward=key == "prev",
@@ -713,8 +761,10 @@ def logs_dialog() -> Dialog:
         Window(
             Format("{screen}"),
             Row(
+                _button("first", main=True, when="has_first"),
                 _button("prev", main=True, when="has_prev"),
                 _button("next", main=True, when="has_next"),
+                _button("last", main=True, when="has_last"),
             ),
             Row(_button("filters", main=True), _button("sort", main=True)),
             Row(_button("export", main=True, when="can_export"), _button("close", main=True)),

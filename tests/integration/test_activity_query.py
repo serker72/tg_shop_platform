@@ -16,7 +16,12 @@ from app.modules.iam.models import User
 from app.modules.logging.export import export_txt
 from app.modules.logging.filter_options import ActivityFilterOptions
 from app.modules.logging.models import UserActivity
-from app.modules.logging.query import ActivityFilter, ActivityQueryRepository, ActivityScope
+from app.modules.logging.query import (
+    ActivityFilter,
+    ActivityQueryRepository,
+    ActivityScope,
+    Order,
+)
 from app.shared_kernel.timezones import to_utc
 from tests.integration.test_iam_models import _tenant
 
@@ -384,6 +389,108 @@ async def test_visitor_choices_use_shop_scope_before_pagination(session: AsyncSe
     global_scope = ActivityScope(frozenset(), all_tenants=True)
     visitor = await options.get("visitor", global_scope, foreign.id, "1")
     assert visitor is not None and visitor.label == "@foreign"
+
+
+@pytest.mark.req("R-II.6")
+@pytest.mark.parametrize("order", ["newest", "oldest"])
+@pytest.mark.parametrize("total", [25, 24, 1, 0], ids=["partial", "exact", "single", "empty"])
+async def test_reverse_keyset_last_page_matches_full_keyset_walk(
+    session: AsyncSession, order: Order, total: int
+) -> None:
+    """Task 18 round 3: the UI «last page» reads the remainder in the opposite order."""
+    tenant = uuid4()
+    moment = datetime(2026, 3, 10, 12, tzinfo=UTC)
+    session.add_all(
+        [
+            UserActivity(
+                created_at=moment - timedelta(minutes=index),
+                tenant_id=tenant,
+                telegram_bot_id=9100,
+                telegram_user_id=index,
+                username=f"w{index:02d}",
+                action_type="OPEN_PRODUCT",
+            )
+            for index in range(total)
+        ]
+    )
+    await session.flush()
+    repo = ActivityQueryRepository(session)
+    scope = ActivityScope(frozenset({tenant}))
+    window = ActivityFilter(
+        tenant_id=tenant,
+        bot_id=9100,
+        start_at=moment - timedelta(days=1),
+        end_at=moment + timedelta(minutes=1),
+    )
+    opposite: Order = "oldest" if order == "newest" else "newest"
+    remainder = total % 12 or 12
+    tail = await repo.search(window, opposite, None, remainder, scope=scope)
+    assert tail.total == total
+    assert (tail.next_cursor is not None) == (total > remainder)
+    tail.items.reverse()
+    if total == 0:
+        assert tail.items == []
+        return
+    collected: list[Any] = []
+    page = await repo.search(window, order, scope=scope)
+    collected.extend(page.items)
+    while page.next_cursor:
+        page = await repo.search(window, order, repo.decode_cursor(page.next_cursor), scope=scope)
+        collected.extend(page.items)
+    assert len(collected) == total
+    expected = collected[-remainder:]
+    assert [row.activity.id for row in tail.items] == [row.activity.id for row in expected]
+    if total > remainder:
+        # «←» from the last page is an ordinary keyset-backward over its first row.
+        first = tail.items[0].activity
+        back = await repo.search(
+            window, order, (first.created_at, first.id), scope=scope, backward=True
+        )
+        assert [row.activity.id for row in back.items] == [
+            row.activity.id for row in collected[-remainder - 12 : -remainder]
+        ]
+
+
+@pytest.mark.req("R-II.6")
+async def test_reverse_keyset_last_detects_concurrent_insert(session: AsyncSession) -> None:
+    """A row inserted between the click and the render changes the remainder (stale)."""
+    tenant = uuid4()
+    moment = datetime(2026, 3, 10, 12, tzinfo=UTC)
+    session.add_all(
+        [
+            UserActivity(
+                created_at=moment - timedelta(minutes=index),
+                tenant_id=tenant,
+                telegram_bot_id=9100,
+                telegram_user_id=index,
+                action_type="OPEN_PRODUCT",
+            )
+            for index in range(25)
+        ]
+    )
+    await session.flush()
+    repo = ActivityQueryRepository(session)
+    scope = ActivityScope(frozenset({tenant}))
+    window = ActivityFilter(
+        tenant_id=tenant,
+        start_at=moment - timedelta(days=1),
+        end_at=moment + timedelta(minutes=1),
+    )
+    first = await repo.search(window, "newest", scope=scope)
+    remainder = first.total % 12 or 12  # cached at click time: 25 % 12 = 1
+    session.add(
+        UserActivity(
+            created_at=moment + timedelta(seconds=1),
+            tenant_id=tenant,
+            telegram_bot_id=9100,
+            telegram_user_id=999,
+            action_type="OPEN_PRODUCT",
+        )
+    )
+    await session.flush()
+    tail = await repo.search(window, "oldest", None, remainder, scope=scope)
+    assert tail.total == 26 and len(tail.items) == remainder == 1
+    assert len(tail.items) != (tail.total % 12 or 12)  # the stale signal used by the UI
 
 
 async def test_activity_query_explain_uses_bounded_query(session: AsyncSession) -> None:

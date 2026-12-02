@@ -28,6 +28,7 @@ from app.modules.storefront.presentation.tg_client.middlewares import (
     ClientClickLogMiddleware,
     ClientI18nMiddleware,
     ClientMaintenanceMiddleware,
+    LanguageContext,
 )
 from app.modules.storefront.presentation.tg_client.router import build_client_router
 from app.shared_kernel.timezones import TIMEZONE_PRESETS
@@ -41,6 +42,7 @@ from .test_client_bot import (
     TELEGRAM_BOT_ID,
     TENANT_ID,
     USER,
+    WELCOME,
     _Activity,
     _Gate,
 )
@@ -99,6 +101,8 @@ def _fake_repo(
 ) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
     stored: dict[str, Any] = {"timezone": customer[0] if customer is not None else None}
+    language: dict[str, Any] = {"code": customer[1] if customer is not None else None}
+    live = {code for code, _name in CONTEXT.choices}
 
     class _FakeRepo:
         def __init__(self, session: Any) -> None:
@@ -111,7 +115,25 @@ def _fake_repo(
             if customer is None:
                 return None
             stored["timezone"] = timezone  # the fake persists, not echoes the argument
-            return SimpleNamespace(timezone=stored["timezone"], language_code=customer[1])
+            return SimpleNamespace(timezone=stored["timezone"], language_code=language["code"])
+
+        async def set_language(
+            self, tenant_id: UUID, telegram_user_id: int, language_code: str
+        ) -> Any:
+            calls.append(
+                {
+                    "tenant_id": tenant_id,
+                    "telegram_user_id": telegram_user_id,
+                    "language_code": language_code,
+                }
+            )
+            if customer is None:
+                return None
+            code = language_code.strip().lower()
+            # Mirrors CustomerRepository.set_language: a dead code keeps the stored value.
+            if code in live:
+                language["code"] = code
+            return SimpleNamespace(timezone=stored["timezone"], language_code=language["code"])
 
     monkeypatch.setattr(client_router, "CustomerRepository", _FakeRepo)
     monkeypatch.setattr(client_router, "load_language_context", AsyncMock(return_value=CONTEXT))
@@ -170,6 +192,7 @@ async def test_profile_shows_customer_timezone_and_language(
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
         *(f"tz:{zone}" for zone in TIMEZONE_PRESETS),
+        "profile:lang",
         "profile:back",
     ]
     assert activity.events[0].callback_data == "profile:open"
@@ -242,7 +265,9 @@ async def test_unknown_callback_is_ignored(monkeypatch: pytest.MonkeyPatch) -> N
     assert activity.events[0].callback_data == "unknown:1"
 
 
-@pytest.mark.parametrize("data", ["profile:open", "tz:UTC", "profile:back"])
+@pytest.mark.parametrize(
+    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+)
 async def test_profile_handlers_are_private_only(
     monkeypatch: pytest.MonkeyPatch, data: str
 ) -> None:
@@ -279,17 +304,16 @@ async def test_back_returns_the_greeting(monkeypatch: pytest.MonkeyPatch) -> Non
     await _feed(_dispatcher(_Activity(), (None, "lv")), cast(Bot, mock), _callback("profile:back"))
     assert calls == []
     edits = _edits(mock)
-    assert edits and edits[0].text == GREETING
+    # Round 3: a stored language hides the list; the greeting keeps only Profile.
+    assert edits and edits[0].text == WELCOME
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == [
-        "lang:lv",
-        "lang:ru",
-        "profile:open",
-    ]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
 
 
-@pytest.mark.parametrize("data", ["profile:open", "tz:UTC", "profile:back"])
+@pytest.mark.parametrize(
+    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+)
 async def test_profile_callback_without_message_is_ignored(
     monkeypatch: pytest.MonkeyPatch, data: str
 ) -> None:
@@ -303,7 +327,9 @@ async def test_profile_callback_without_message_is_ignored(
     assert activity.events[0].action_type == "callback"
 
 
-@pytest.mark.parametrize("data", ["profile:open", "tz:UTC", "profile:back"])
+@pytest.mark.parametrize(
+    "data", ["profile:open", "tz:UTC", "profile:back", "profile:lang", "profile:lang:lv"]
+)
 async def test_profile_callback_inaccessible_message_answers_without_edit(
     monkeypatch: pytest.MonkeyPatch, data: str
 ) -> None:
@@ -324,5 +350,121 @@ async def test_profile_callback_inaccessible_message_answers_without_edit(
     assert not any(isinstance(m, EditMessageText) for m in sent)
     if data == "tz:UTC":
         assert calls[0]["timezone"] == "UTC"
+    elif data == "profile:lang:lv":
+        assert calls[0]["language_code"] == "lv"
     else:
         assert calls == []
+
+
+async def test_profile_language_list_offers_only_active_languages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_repo(monkeypatch, (None, "ru"))
+    mock = AsyncMock()
+    await _feed(_dispatcher(_Activity(), (None, "ru")), cast(Bot, mock), _callback("profile:lang"))
+    assert calls == []  # opening the list never writes
+    edits = _edits(mock)
+    assert edits and "Выберите язык" in (edits[0].text or "")
+    markup = edits[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "profile:lang:lv",
+        "profile:lang:ru",
+        "profile:open",
+    ]
+
+
+async def test_profile_language_choice_saves_and_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_repo(monkeypatch, ("Europe/Moscow", "ru"))
+    mock = AsyncMock()
+    await _feed(
+        _dispatcher(_Activity(), ("Europe/Moscow", "ru")),
+        cast(Bot, mock),
+        _callback("profile:lang:lv"),
+    )
+    assert calls == [{"tenant_id": TENANT_ID, "telegram_user_id": USER.id, "language_code": "lv"}]
+    answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
+    assert answers and answers[0].text == "Язык сохранён."
+    edit = _edits(mock)[0]
+    assert "Язык: Latviešu" in (edit.text or "")
+    assert "Выберите часовой пояс" in (edit.text or "")  # back on the profile screen
+    markup = edit.reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        *(f"tz:{zone}" for zone in TIMEZONE_PRESETS),
+        "profile:lang",
+        "profile:back",
+    ]
+
+
+async def test_profile_dead_language_is_not_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_repo(monkeypatch, (None, "ru"))
+    mock = AsyncMock()
+    await _feed(
+        _dispatcher(_Activity(), (None, "ru")), cast(Bot, mock), _callback("profile:lang:de")
+    )
+    assert calls[0]["language_code"] == "de"
+    answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
+    assert answers and answers[0].text == "Язык не найден или отключён."
+    assert "Язык: Русский" in (_edits(mock)[0].text or "")
+
+
+async def test_profile_language_without_customer_row_is_neutral(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_repo(monkeypatch, None)
+    mock = AsyncMock()
+    await _feed(_dispatcher(_Activity(), None), cast(Bot, mock), _callback("profile:lang:lv"))
+    assert calls[0]["language_code"] == "lv"
+    answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
+    assert answers and answers[0].text == GREETING  # no misleading "saved" toast
+    edits = _edits(mock)
+    assert edits and edits[0].text == GREETING
+
+
+async def test_repeated_profile_language_click_not_modified_is_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _fake_repo(monkeypatch, (None, "lv"))
+    mock = AsyncMock()
+
+    def effect(method: Any, *args: Any, **kwargs: Any) -> None:
+        if isinstance(method, EditMessageText):
+            raise TelegramBadRequest(method, "Bad Request: message is not modified")
+
+    mock.side_effect = effect
+    await _feed(
+        _dispatcher(_Activity(), (None, "lv")), cast(Bot, mock), _callback("profile:lang:lv")
+    )
+    assert calls[0]["language_code"] == "lv"
+
+
+@pytest.mark.parametrize("data", ["profile:lang:", "profile:lang:   "])
+async def test_forged_empty_profile_language_is_never_stored(
+    monkeypatch: pytest.MonkeyPatch, data: str
+) -> None:
+    calls = _fake_repo(monkeypatch, (None, "ru"))
+    activity = _Activity()
+    mock = AsyncMock()
+    await _feed(_dispatcher(activity, (None, "ru")), cast(Bot, mock), _callback(data))
+    assert calls == [] and mock.await_args_list == []
+    assert activity.events[0].action_type == "callback"  # click-log still records it
+
+
+async def test_profile_deactivated_stored_language_is_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code == stored one but deactivated: no false toast, profile shows the real language."""
+    narrow = LanguageContext(choices=(("ru", "Русский"),), tenant_default=None, global_default="ru")
+    monkeypatch.setattr("tests.unit.test_client_profile.CONTEXT", narrow)
+    calls = _fake_repo(monkeypatch, (None, "lv"))
+    mock = AsyncMock()
+    await _feed(
+        _dispatcher(_Activity(), (None, "lv")), cast(Bot, mock), _callback("profile:lang:lv")
+    )
+    assert calls[0]["language_code"] == "lv"
+    answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
+    assert answers and answers[0].text == "Язык не найден или отключён."
+    assert "Язык: Русский" in (_edits(mock)[0].text or "")

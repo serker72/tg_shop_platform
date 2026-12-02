@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 10:04+0300\n"
+"POT-Creation-Date: 2026-12-02 10:32+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -116,6 +116,10 @@ msgid "Боты (только просмотр)"
 msgstr ""
 
 msgid "Боты магазина"
+msgstr ""
+
+#, python-brace-format
+msgid "Боты магазина ({count}) будут остановлены, прокси освобождены."
 msgstr ""
 
 msgid "Боты магазина будут запущены автоматически."
@@ -235,6 +239,9 @@ msgstr ""
 msgid "Выберите часовой пояс"
 msgstr ""
 
+msgid "Выберите язык"
+msgstr ""
+
 msgid "Выберите язык по умолчанию магазина"
 msgstr ""
 
@@ -301,6 +308,9 @@ msgid "Добавить персональное право"
 msgstr ""
 
 msgid "Добавить сотрудника"
+msgstr ""
+
+msgid "Добро пожаловать!"
 msgstr ""
 
 msgid "Добро пожаловать! Выберите язык:"
@@ -771,6 +781,9 @@ msgid ""
 "пересечение пусто."
 msgstr ""
 
+msgid "После удаления магазин можно будет восстановить."
+msgstr ""
+
 #, python-brace-format
 msgid "Прав: {count} из {total}"
 msgstr ""
@@ -1069,13 +1082,8 @@ msgstr ""
 msgid "Удалить кнопку?"
 msgstr ""
 
-msgid "Удалить магазин? Его можно будет восстановить."
-msgstr ""
-
 #, python-brace-format
-msgid ""
-"Удалить магазин? Его можно будет восстановить. Боты магазина ({count}) "
-"будут остановлены, прокси освобождены."
+msgid "Удалить магазин \"{name}\" ?"
 msgstr ""
 
 msgid "Удалить персональное право?"
@@ -1160,6 +1168,9 @@ msgid "Этот slug роли уже занят."
 msgstr ""
 
 msgid "Этот slug уже занят (в том числе удалённым магазином)."
+msgstr ""
+
+msgid "Язык"
 msgstr ""
 
 msgid "Язык не найден или отключён."

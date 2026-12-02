@@ -55,6 +55,7 @@ TENANT_ID = uuid4()
 BOT_ID = uuid4()
 TELEGRAM_BOT_ID = 777000
 GREETING = "Добро пожаловать! Выберите язык:"
+WELCOME = "Добро пожаловать!"
 SAVED = "Язык сохранён."
 STUB = "Идут технические работы. Попробуйте позже."
 CONTEXT = LanguageContext(
@@ -457,7 +458,10 @@ async def test_language_choice_is_saved_and_answered(monkeypatch: pytest.MonkeyP
     answers = [m for m in sent if isinstance(m, AnswerCallbackQuery)]
     edits = [m for m in sent if isinstance(m, EditMessageText)]
     assert answers and answers[0].text == SAVED
-    assert edits and edits[0].text == GREETING
+    assert edits and edits[0].text == WELCOME  # round 3: the language list is gone
+    markup = edits[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
     assert locales == ["lv", "lv"]  # the answer really runs on the new locale
     assert activity.events[0].callback_data == "lang:lv"
     assert activity.events[0].result is None
@@ -619,7 +623,34 @@ async def test_start_keeps_previously_chosen_language(monkeypatch: pytest.Monkey
     assert calls[0]["language_code"] is None  # the Telegram code never overwrites a choice
     sent = _sent(mock)
     assert len(sent) == 1 and isinstance(sent[0], SendMessage)
+    assert sent[0].text == WELCOME  # round 3: a repeated /start has no language list
+    markup = sent[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
     assert locales == ["lv"]  # greeting on the stored language
+
+
+async def test_deactivated_stored_language_click_is_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Code == stored one but deactivated: coalesce keeps the old value without a write,
+    the live-list check must not claim success (fix-wave B)."""
+    narrow = LanguageContext(choices=(("ru", "Русский"),), tenant_default=None, global_default="ru")
+    monkeypatch.setattr("tests.unit.test_client_bot.CONTEXT", narrow)
+    stored = {"language_code": "lv"}
+    calls = _fake_repo(monkeypatch, stored)
+    mock = AsyncMock()
+    await _feed(
+        _dispatcher(_Activity(), stored=stored), cast(Bot, mock), _callback_update("lang:lv")
+    )
+    assert calls[0]["language_code"] == "lv"
+    answers = [m for m in _sent(mock) if isinstance(m, AnswerCallbackQuery)]
+    edits = [m for m in _sent(mock) if isinstance(m, EditMessageText)]
+    assert answers and answers[0].text == GREETING  # no false "saved"
+    assert edits and edits[0].text == GREETING
+    markup = edits[0].reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["lang:ru", "profile:open"]
 
 
 async def test_edit_greeting_other_bad_request_propagates(monkeypatch: pytest.MonkeyPatch) -> None:

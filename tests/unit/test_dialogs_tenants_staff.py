@@ -413,8 +413,8 @@ async def test_deactivate_with_confirmation_and_stale_cache_warning() -> None:
             "Удалить",
             "soft_delete",
             "tenant_deleted",
-            "Удалить магазин? Его можно будет восстановить.",
-            ", прокси освобождены.",
+            '<b>Удалить магазин "Shop" ?</b>',
+            "",
         ),
     ],
 )
@@ -446,8 +446,17 @@ async def test_tenant_autostop_confirmation(
     await env.press("Магазины")
     await env.press("Shop (shop)")
     await env.press(button)
-    expected = question + (f" Боты магазина ({count}) будут остановлены{suffix}" if count else "")
-    assert expected in env.text()
+    if operation == "soft_delete":
+        # Round 3 user format: bold named question, bots line, restore hint (HTML window).
+        env.assert_html_heading(question)
+        assert "После удаления магазин можно будет восстановить." in env.text()
+        if count:
+            assert f"Боты магазина ({count}) будут остановлены, прокси освобождены." in env.text()
+    else:
+        expected = question + (
+            f" Боты магазина ({count}) будут остановлены{suffix}" if count else ""
+        )
+        assert expected in env.text()
     if not count:
         assert "Боты магазина (" not in env.text()
     bots.count_for_tenant.assert_awaited_once_with(shop.id)
@@ -455,6 +464,21 @@ async def test_tenant_autostop_confirmation(
     await env.press("Да")
     bots.stop_tenant.assert_awaited_once_with(shop.id, reason=reason, actor=ACTOR)
     assert "остановка ботов не подтверждена" not in env.text()
+
+
+@pytest.mark.req("R-II.16")
+async def test_delete_confirmation_escapes_shop_name() -> None:
+    shop = _tenant("Shop <&> A", "shop-x")
+    bots = SimpleNamespace(count_for_tenant=AsyncMock(return_value=1), stop_tenant=AsyncMock())
+    env = Env(SUPER, [shop], bot_control_service=bots)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop <&> A (shop-x)")
+    await env.press("Удалить")
+    assert "Shop &lt;&amp;&gt; A" in env.text()  # HTML-escaped name, single escape
+    assert "Shop <&> A" not in env.text()
+    assert "Боты магазина (1) будут остановлены, прокси освобождены." in env.text()
+    assert "После удаления магазин можно будет восстановить." in env.text()
 
 
 @pytest.mark.req("R-II.16")

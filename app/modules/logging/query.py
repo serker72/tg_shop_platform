@@ -232,7 +232,9 @@ class ActivityQueryRepository:
         scope: ActivityScope,
         backward: bool = False,
     ) -> Page:
-        if limit not in (UI_PAGE_SIZE, EXPORT_BATCH_SIZE):
+        # Any bounded batch 1..UI_PAGE_SIZE (or the export batch): the UI "last page"
+        # jump reads the remainder (total % UI_PAGE_SIZE) in the opposite order.
+        if not (1 <= limit <= UI_PAGE_SIZE or limit == EXPORT_BATCH_SIZE):
             raise ValueError("invalid activity batch size")
         # Both branches share the statement snapshot; the outer join preserves total
         # even when the cursor has no matching rows. Only the page branch is bounded.

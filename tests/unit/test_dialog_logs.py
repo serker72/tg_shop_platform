@@ -694,3 +694,272 @@ async def test_log_filter_editor_headings_and_back_actions() -> None:
     await env.press("Отмена")
     env.assert_html_heading("<b>Логи активности</b>")
     _assert_log_editor_navigation(env, "« Назад")
+
+
+# --- round 3: first/last page jumps (reverse-keyset last) --------------------------------
+
+
+def _paged_repository(total: int) -> tuple[AsyncMock, list[Any]]:
+    """In-memory keyset fake mirroring ActivityQueryRepository.search semantics."""
+    moment = datetime(2026, 11, 21, 11, 54, tzinfo=UTC)
+    rows = [
+        ActivityRow(
+            UserActivity(
+                id=uuid4(),
+                created_at=moment - timedelta(minutes=i),
+                telegram_bot_id=1,
+                username=f"v_{i:02d}",
+                action_type="command",
+            )
+        )
+        for i in range(total)
+    ]
+    calls: list[Any] = []
+
+    def marker(row: ActivityRow) -> str:
+        return f"{row.activity.created_at.isoformat()}|{row.activity.id}"
+
+    async def search(
+        f: Any,
+        order: str,
+        cursor: Any = None,
+        limit: int = 12,
+        *,
+        scope: Any,
+        backward: bool = False,
+    ) -> Page:
+        calls.append((f, order, cursor, scope, backward, limit))
+        ordered = rows if order == "newest" else rows[::-1]
+        start = 0
+        if cursor is not None:
+            ts, ident = cursor
+            idx = next(
+                i
+                for i, row in enumerate(ordered)
+                if (row.activity.created_at, row.activity.id) == (ts, ident)
+            )
+            start = max(0, idx - limit) if backward else idx + 1
+        items = ordered[start : start + limit]
+        more = start + limit < len(ordered)
+        next_cursor = (
+            marker(items[-1]) if items and (more or (backward and cursor is not None)) else None
+        )
+        previous_cursor = (
+            marker(items[0]) if items and (start > 0 if backward else cursor is not None) else None
+        )
+        return Page(items, next_cursor, previous_cursor, next_cursor is not None, total)
+
+    repo = AsyncMock(search=search, decode_cursor=ActivityQueryRepository.decode_cursor)
+    return repo, calls
+
+
+@pytest.mark.req("R-II.6")
+@pytest.mark.parametrize("order", ["newest", "oldest"])
+@pytest.mark.parametrize("total", [30, 25], ids=["partial-6", "partial-1"])
+async def test_last_reverse_keyset_and_first_reset(order: str, total: int) -> None:
+    repo, calls = _paged_repository(total)
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    if order == "oldest":
+        await env.press("Показать сначала старые")
+    pages = (total + 11) // 12
+    assert f"1/{pages}" in env.text()
+    assert "⏮" not in env.buttons() and "⏭" in env.buttons()  # first page: no first
+    await env.press("→")
+    assert f"2/{pages}" in env.text()
+    await env.press("⏭")
+    assert f"{pages}/{pages}" in env.text()
+    jumped = calls[-1]
+    opposite = "oldest" if order == "newest" else "newest"
+    assert jumped[1] == opposite and jumped[2] is None and jumped[4] is False
+    tail = total % 12
+    assert jumped[5] == tail  # reverse keyset reads only the remainder (no offset)
+    if order == "newest":
+        expected = [f"@v_{i:02d}" for i in range(total - tail, total)]
+        absent = f"@v_{total - tail - 1:02d}"
+    else:
+        expected = [f"@v_{i:02d}" for i in range(tail - 1, -1, -1)]
+        absent = f"@v_{tail:02d}"
+    assert all(name in env.text() for name in expected)
+    assert absent not in env.text()
+    assert "⏭" not in env.buttons() and "⏮" in env.buttons()  # last page: no last
+    await env.press("←")  # keyset-backward from the last page over its first row
+    assert f"{pages - 1}/{pages}" in env.text()
+    back = calls[-1]
+    assert back[1] == order and back[4] is True and back[2] is not None
+    await env.press("⏮")
+    assert f"1/{pages}" in env.text()
+    assert calls[-1][2] is None and calls[-1][1] == order and calls[-1][5] == 12
+    assert "⏮" not in env.buttons() and "⏭" in env.buttons()
+
+
+@pytest.mark.req("R-II.6")
+async def test_last_full_page_when_total_is_multiple_of_page_size() -> None:
+    repo, calls = _paged_repository(24)
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    await env.press("⏭")
+    assert "2/2" in env.text()
+    assert calls[-1][1] == "oldest" and calls[-1][5] == 12  # remainder 0 -> full page
+    assert env.text().count(" | command") == 12
+    assert "@v_23" in env.text() and "@v_11" not in env.text()
+    assert "⏭" not in env.buttons() and "⏮" in env.buttons()
+
+
+@pytest.mark.req("R-II.6")
+async def test_first_last_keep_applied_filters_and_order() -> None:
+    repo, calls = _paged_repository(30)
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    await env.press("Фильтры")
+    await env.press("Пользователи")
+    await env.press("Telegram ID")
+    await env.send("456")
+    await env.press("Назад")
+    await env.press("Применить")
+    applied = calls[-1][0]
+    assert applied.telegram_user_id == 456
+    await env.press("→")
+    await env.press("⏭")
+    assert "3/3" in env.text()
+    assert calls[-1][0] == applied and calls[-1][1] == "oldest" and calls[-1][5] == 6
+    await env.press("Показать сначала старые")
+    assert calls[-1][0] == applied and calls[-1][2] is None
+    await env.press("⏭")
+    assert "3/3" in env.text()
+    assert calls[-1][0] == applied and calls[-1][1] == "newest" and calls[-1][5] == 6
+    await env.press("⏮")
+    assert "1/3" in env.text()
+    assert calls[-1][0] == applied and calls[-1][1] == "oldest" and calls[-1][5] == 12
+
+
+@pytest.mark.req("R-II.6")
+@pytest.mark.parametrize("total", [0, 5])
+async def test_first_last_hidden_on_empty_and_single_page(total: int) -> None:
+    repo, _calls = _paged_repository(total)
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    assert "⏮" not in env.buttons() and "⏭" not in env.buttons()
+    assert ("0/0" if total == 0 else "1/1") in env.text()
+
+
+@pytest.mark.req("R-II.6")
+@pytest.mark.parametrize("change", ["shrunk", "grown"])
+async def test_last_jump_stale_window_recovers_via_back(change: str) -> None:
+    moment = datetime(2026, 11, 21, 11, 54, tzinfo=UTC)
+    rows = [
+        ActivityRow(
+            UserActivity(id=uuid4(), created_at=moment, telegram_bot_id=1, username=f"v_{i}")
+        )
+        for i in range(12)
+    ]
+    tail_rows = [
+        ActivityRow(
+            UserActivity(id=uuid4(), created_at=moment, telegram_bot_id=1, username=f"t_{i}")
+        )
+        for i in range(6)
+    ]
+    cursor = f"{moment.isoformat()}|{uuid4()}"
+    if change == "shrunk":
+        jump_page = Page([], None, None, False, 10)  # empty window, pages collapsed to 1
+        recovered = Page(rows[:10], None, None, False, 10)
+        final = "1/1"
+    else:
+        jump_page = Page(tail_rows, None, None, False, 31)  # 6 rows, fresh remainder 7
+        recovered = Page(rows, cursor, None, True, 31)
+        final = "1/3"
+    repo = AsyncMock(decode_cursor=ActivityQueryRepository.decode_cursor)
+    repo.search.side_effect = [
+        Page(rows, cursor, None, True, 30),
+        Page(rows, None, cursor, False, 30),
+        jump_page,
+        recovered,
+    ]
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    await env.press("→")
+    assert "2/3" in env.text()
+    await env.press("⏭")
+    jump = repo.search.await_args_list[-1]
+    assert jump.args[1] == "oldest" and jump.args[2] is None and jump.args[3] == 6
+    assert "Список изменился" in env.text()
+    assert "⏮" in env.buttons() and "⏭" not in env.buttons()
+    await env.press("←")  # stale recovery resets to the first page
+    reset = repo.search.await_args_list[-1]
+    assert reset.args[2] is None and "offset" not in reset.kwargs
+    assert final in env.text()
+
+
+@pytest.mark.req("R-II.6")
+async def test_last_jump_growth_by_full_page_is_stale() -> None:
+    """25 -> 37 between click and render: remainder stays 1, but pages 3 -> 4 is stale."""
+    moment = datetime(2026, 11, 21, 11, 54, tzinfo=UTC)
+    rows = [
+        ActivityRow(
+            UserActivity(id=uuid4(), created_at=moment, telegram_bot_id=1, username=f"v_{i}")
+        )
+        for i in range(12)
+    ]
+    tail_one = [
+        ActivityRow(UserActivity(id=uuid4(), created_at=moment, telegram_bot_id=1, username="t_0"))
+    ]
+    cursor = f"{moment.isoformat()}|{uuid4()}"
+    repo = AsyncMock(decode_cursor=ActivityQueryRepository.decode_cursor)
+    repo.search.side_effect = [
+        Page(rows, cursor, None, True, 25),
+        Page(rows, None, cursor, False, 25),
+        Page(tail_one, None, None, False, 37),  # +12 rows: remainder still 1, pages 3 -> 4
+        Page(rows, cursor, None, True, 37),
+    ]
+    env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    await env.press("→")
+    assert "2/3" in env.text()
+    await env.press("⏭")
+    jump = repo.search.await_args_list[-1]
+    assert jump.args[3] == 1  # cached remainder of total=25
+    assert "Список изменился" in env.text() and "3/4" in env.text()
+    assert "⏮" in env.buttons() and "⏭" not in env.buttons()
+    await env.press("←")  # stale recovery resets to the first page
+    reset = repo.search.await_args_list[-1]
+    assert reset.args[2] is None
+    assert "1/4" in env.text()
+
+
+@pytest.mark.req("R-II.6")
+async def test_last_page_survives_choices_pagination_offset() -> None:
+    """choices pagination writes dialog_data['offset']; the list last-jump must ignore it."""
+    shop = uuid4()
+    option_rows = [FilterOption(str(1000 + i), f"Bot {i:02d}", shop) for i in range(15)]
+    options = AsyncMock()
+
+    def page(kind: str, scope: Any, tenant: Any, offset: int) -> tuple[list[FilterOption], bool]:
+        return option_rows[offset : offset + 10], offset + 10 < len(option_rows)
+
+    options.page.side_effect = page
+    options.get.return_value = None
+    repo, calls = _paged_repository(30)
+    env = Env(SUPER, activity_repository=repo, filter_options=options, master_telegram_bot_id=1)
+    await env.start()
+    await env.press("Логи")
+    await env.press("⏭")
+    assert "3/3" in env.text()
+    await env.press("Фильтры")
+    await env.press("Боты")
+    await env.press("Бот магазина")
+    await env.press("→")  # choices offset becomes 10 in the same dialog_data
+    assert "Bot 10" in env.buttons()
+    await env.press("Назад")
+    await env.press("Назад")
+    await env.press("Отмена")
+    assert "3/3" in env.text()  # still the last page, no offset collision
+    assert "@v_29" in env.text() and "@v_23" not in env.text()
+    assert calls[-1][1] == "oldest" and calls[-1][5] == 6
+    await env.press("←")
+    assert "2/3" in env.text()

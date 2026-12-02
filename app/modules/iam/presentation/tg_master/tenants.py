@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from datetime import timedelta
+from html import escape
 from operator import itemgetter
 from typing import Any, Final, Literal
 from uuid import UUID
@@ -278,31 +279,34 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
 
 
 async def confirm_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
-    questions = {
-        "delete": _("Удалить магазин? Его можно будет восстановить."),
-        "deactivate": _("Деактивировать магазин?"),
-    }
     action = str(dialog_manager.dialog_data.get("confirm", ""))
     if not _can_manage(dialog_manager):
-        return {"text": compose(dialog_manager, denied_text()), **nav_texts()}
-    if action not in questions:
-        return _not_found(dialog_manager)
-    text = questions[action]
-    found = await _current(dialog_manager)
+        return {"text": escape(compose(dialog_manager, denied_text())), **nav_texts()}
+    found = await _current(dialog_manager) if action in ("delete", "deactivate") else None
     if found is None or found[0].is_deleted or (action == "deactivate" and not found[0].is_active):
-        return _not_found(dialog_manager)
+        not_found = _not_found(dialog_manager)
+        not_found["text"] = escape(not_found["text"])
+        return not_found
     service = await resolve(dialog_manager, BotControlService)
     count = await service.count_for_tenant(found[0].id)
-    if count and action == "delete":
-        text = _(
-            "Удалить магазин? Его можно будет восстановить. "
-            "Боты магазина ({count}) будут остановлены, прокси освобождены."
-        ).format(count=count)
-    elif count:
+    if action == "delete":
+        # Round 3 (user format): bold question with the name, bots line, restore hint.
+        lines: list[str] = []
+        if count:
+            lines.append(
+                _("Боты магазина ({count}) будут остановлены, прокси освобождены.").format(
+                    count=count
+                )
+            )
+        lines.append(_("После удаления магазин можно будет восстановить."))
+        title = _('Удалить магазин "{name}" ?').format(name=found[0].name)
+        return {"text": compose_heading(dialog_manager, title, *lines), **nav_texts()}
+    text = _("Деактивировать магазин?")
+    if count:
         text = _("Деактивировать магазин? Боты магазина ({count}) будут остановлены.").format(
             count=count
         )
-    return {"text": compose(dialog_manager, text), **nav_texts()}
+    return {"text": escape(compose(dialog_manager, text)), **nav_texts()}
 
 
 # --- handlers --------------------------------------------------------------------------
@@ -828,5 +832,6 @@ def tenants_dialog() -> Dialog:
             _back(TenantsSG.card, "t_no"),
             state=TenantsSG.confirm,
             getter=confirm_getter,
+            parse_mode=ParseMode.HTML,
         ),
     )

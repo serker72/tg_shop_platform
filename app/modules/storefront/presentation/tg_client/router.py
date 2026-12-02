@@ -39,9 +39,13 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     LANG_CALLBACK_PREFIX,
     PROFILE_BACK_CALLBACK,
     PROFILE_CALLBACK,
+    PROFILE_LANG_CALLBACK,
+    PROFILE_LANG_SET_PREFIX,
     TZ_CALLBACK_PREFIX,
     greeting_keyboard,
+    profile_language_keyboard,
     timezone_keyboard,
+    welcome_keyboard,
 )
 from app.modules.storefront.presentation.tg_client.middlewares import (
     LanguageContext,
@@ -219,13 +223,18 @@ def _greeting() -> str:
     return _("Добро пожаловать! Выберите язык:")
 
 
-def _profile_text(effective: str, language_name: str) -> str:
+def _welcome() -> str:
+    """Greeting of a customer with a stored language: no language list (round 3)."""
+    return _("Добро пожаловать!")
+
+
+def _profile_text(effective: str, language_name: str, *, choosing_language: bool = False) -> str:
     return "\n".join(
         (
             _("Профиль"),
             _("Часовой пояс: {timezone}").format(timezone=effective),
             _("Язык: {language}").format(language=language_name),
-            _("Выберите часовой пояс"),
+            _("Выберите язык") if choosing_language else _("Выберите часовой пояс"),
         )
     )
 
@@ -294,7 +303,11 @@ def build_client_router(
                 context = await load_language_context(session, tenant_id)
         locale = context.resolve(customer.language_code or user.language_code)
         with _locale_ctx(i18n, locale):
-            await message.answer(_greeting(), reply_markup=greeting_keyboard(context.choices))
+            if stored:
+                # Round 3: a stored choice hides the language list; change it via Profile.
+                await message.answer(_welcome(), reply_markup=welcome_keyboard())
+            else:
+                await message.answer(_greeting(), reply_markup=greeting_keyboard(context.choices))
 
     async def choose_language(
         callback: CallbackQuery,
@@ -317,13 +330,19 @@ def build_client_router(
         locale = context.resolve(customer.language_code or code)
         # A dead/unknown code keeps the stored language (upsert coalesce): never claim
         # success then - show the greeting on the actually resolved language (A3).
-        saved = customer.language_code == code
+        # A deactivated code equal to the stored one also fails the live-list check:
+        # coalesce returned the old value without a write - never claim success then.
+        saved = customer.language_code == code and any(c == code for c, _n in context.choices)
         with _locale_ctx(i18n, locale):
             await _answer(callback, _("Язык сохранён.") if saved else _greeting())
             if isinstance(callback.message, Message):
-                await _edit_screen(
-                    callback.message, _greeting(), greeting_keyboard(context.choices)
-                )
+                if saved:
+                    # Round 3: the language list disappears after an explicit choice.
+                    await _edit_screen(callback.message, _welcome(), welcome_keyboard())
+                else:
+                    await _edit_screen(
+                        callback.message, _greeting(), greeting_keyboard(context.choices)
+                    )
 
     async def _profile_view(
         session: AsyncSession,
@@ -422,6 +441,96 @@ def build_client_router(
                     callback.message, _profile_text(effective, language_name), timezone_keyboard()
                 )
 
+    async def open_profile_languages(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """Profile -> «Язык»: the active-language list (round 3), read-only."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        user = callback.from_user
+        async with session_factory() as session:
+            row = (
+                await session.execute(
+                    select(Customer.timezone, Customer.language_code).where(
+                        Customer.tenant_id == tenant_id,
+                        Customer.telegram_user_id == user.id,
+                    )
+                )
+            ).one_or_none()
+            customer = (row[0], row[1]) if row is not None else None
+            context = client_language_context
+            if context is None:
+                context = await load_language_context(session, tenant_id)
+            locale, effective, language_name = await _profile_view(
+                session, tenant_id, customer, user.language_code, context
+            )
+        with _locale_ctx(i18n, locale):
+            await _answer(callback)
+            if isinstance(callback.message, Message):
+                await _edit_screen(
+                    callback.message,
+                    _profile_text(effective, language_name, choosing_language=True),
+                    profile_language_keyboard(context.choices),
+                )
+
+    async def choose_profile_language(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """Profile language choice: save (live codes only) and return to the profile."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        code = (callback.data or "").removeprefix(PROFILE_LANG_SET_PREFIX).strip().lower()
+        if not code:
+            return  # anti-forged: an empty code is never stored (whitelist pattern)
+        user = callback.from_user
+        context = client_language_context
+        async with session_factory.begin() as session:
+            customer = await CustomerRepository(session).set_language(tenant_id, user.id, code)
+            if context is None:
+                context = await load_language_context(session, tenant_id)
+            view = None
+            if customer is not None:
+                view = await _profile_view(
+                    session,
+                    tenant_id,
+                    (customer.timezone, customer.language_code),
+                    user.language_code,
+                    context,
+                )
+        if view is None:
+            # No customer row: nothing stored - the greeting instead of a false "saved".
+            _log.debug("client_bot_language_save_skipped_no_customer_row", tenant_id=tenant_id)
+            locale = context.resolve(user.language_code)
+            with _locale_ctx(i18n, locale):
+                await _answer(callback, _greeting())
+                if isinstance(callback.message, Message):
+                    await _edit_screen(
+                        callback.message, _greeting(), greeting_keyboard(context.choices)
+                    )
+            return
+        saved = (
+            customer is not None
+            and customer.language_code == code
+            and any(c == code for c, _n in context.choices)
+        )
+        locale, effective, language_name = view
+        with _locale_ctx(i18n, locale):
+            await _answer(
+                callback, _("Язык сохранён.") if saved else _("Язык не найден или отключён.")
+            )
+            if isinstance(callback.message, Message):
+                await _edit_screen(
+                    callback.message, _profile_text(effective, language_name), timezone_keyboard()
+                )
+
     async def back_to_greeting(
         callback: CallbackQuery,
         bot_id: UUID,
@@ -448,12 +557,19 @@ def build_client_router(
         with _locale_ctx(i18n, locale):
             await _answer(callback)
             if isinstance(callback.message, Message):
-                await _edit_screen(
-                    callback.message, _greeting(), greeting_keyboard(context.choices)
-                )
+                if stored:
+                    await _edit_screen(callback.message, _welcome(), welcome_keyboard())
+                else:
+                    await _edit_screen(
+                        callback.message, _greeting(), greeting_keyboard(context.choices)
+                    )
 
     router.message.register(start, CommandStart())
     router.callback_query.register(choose_language, F.data.startswith(LANG_CALLBACK_PREFIX))
+    router.callback_query.register(
+        choose_profile_language, F.data.startswith(PROFILE_LANG_SET_PREFIX)
+    )
+    router.callback_query.register(open_profile_languages, F.data == PROFILE_LANG_CALLBACK)
     router.callback_query.register(open_profile, F.data == PROFILE_CALLBACK)
     router.callback_query.register(choose_timezone, F.data.startswith(TZ_CALLBACK_PREFIX))
     router.callback_query.register(back_to_greeting, F.data == PROFILE_BACK_CALLBACK)

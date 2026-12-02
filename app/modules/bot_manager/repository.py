@@ -247,3 +247,39 @@ class CustomerRepository:
         )
         result = await self._session.scalars(stmt, execution_options={"populate_existing": True})
         return result.one_or_none()
+
+    async def set_language(
+        self, tenant_id: UUID, telegram_user_id: int, language_code: str
+    ) -> Customer | None:
+        """Store an explicit language choice (round 3); ``None`` when there is no row.
+
+        Only a live language code (active, not deleted) is written - the same guard as
+        :meth:`upsert`; a dead code keeps the previous value (coalesce). Kept apart from
+        :meth:`upsert` so a ``/start`` never overwrites an explicit choice.
+        """
+        code = language_code.strip().lower()
+        if not code:
+            raise ValueError("language code is required")
+        live_code: Any = (
+            select(Language.code)
+            .where(
+                Language.code == code,
+                Language.is_active.is_(true()),
+                Language.is_deleted.is_(false()),
+            )
+            .scalar_subquery()
+        )
+        stmt = (
+            update(Customer)
+            .where(
+                Customer.tenant_id == tenant_id,
+                Customer.telegram_user_id == telegram_user_id,
+            )
+            .values(
+                language_code=func.coalesce(live_code, Customer.language_code),
+                updated_at=func.now(),
+            )
+            .returning(Customer)
+        )
+        result = await self._session.scalars(stmt, execution_options={"populate_existing": True})
+        return result.one_or_none()
