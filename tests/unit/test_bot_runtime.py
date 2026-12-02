@@ -68,6 +68,121 @@ async def test_polling_requests_only_handled_update_types() -> None:
         await runner.stop()
 
 
+async def test_first_poll_is_short_then_long_polling() -> None:
+    """Round 5: the first getUpdates uses timeout=0, subsequent ones timeout=30."""
+    session = MockedSession([], [])
+    statuses: list[str] = []
+
+    async def sink(status: str, error: str | None) -> None:
+        statuses.append(status)
+
+    runner = BotRunner(
+        uuid4(), 42, uuid4(), TEST_TOKEN, None, None, Dispatcher(), sink, session=session
+    )
+    task = runner.start()
+    try:
+        await asyncio.wait_for(session.polling.wait(), timeout=2)
+        assert len(session.requests) >= 2
+        assert cast(GetUpdates, session.requests[0]).timeout == 0
+        assert cast(GetUpdates, session.requests[1]).timeout == 30
+        # running is written after the FIRST successful (empty) reply, not after a long poll
+        assert statuses == ["starting", "running"]
+        await runner.close()
+        await task
+    finally:
+        await runner.stop()
+    assert session.closed
+
+
+async def test_idle_bot_reaches_running_on_first_empty_reply() -> None:
+    """Round 5: an idle bot (empty updates) turns running fast, without a 30 s wait."""
+    running = asyncio.Event()
+
+    async def sink(status: str, error: str | None) -> None:
+        if status == "running":
+            running.set()
+
+    session = MockedSession([])  # one empty reply, then the session blocks
+    runner = BotRunner(
+        uuid4(), 42, uuid4(), TEST_TOKEN, None, None, Dispatcher(), sink, session=session
+    )
+    task = runner.start()
+    try:
+        await asyncio.wait_for(running.wait(), timeout=2)
+        assert cast(GetUpdates, session.requests[0]).timeout == 0
+        await runner.close()
+        await task
+    finally:
+        await runner.stop()
+
+
+async def test_retry_after_on_first_poll_keeps_short_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review fix 4: RetryAfter on the FIRST poll - the retry stays timeout=0, running
+    is written only after the first successful reply."""
+    method = GetUpdates(offset=None, timeout=0, allowed_updates=["message", "callback_query"])
+    session = MockedSession(TelegramRetryAfter(method, "slow down", 3), [], [])
+    delays: list[float] = []
+    statuses: list[str] = []
+
+    async def sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    async def sink(status: str, error: str | None) -> None:
+        statuses.append(status)
+
+    runner = BotRunner(
+        uuid4(), 42, uuid4(), TEST_TOKEN, None, None, Dispatcher(), sink, session=session
+    )
+    monkeypatch.setattr(runner, "_sleep", sleep)
+    task = runner.start()
+    try:
+        await asyncio.wait_for(session.polling.wait(), timeout=2)
+        assert delays == [3.0]  # the RetryAfter branch is untouched
+        assert cast(GetUpdates, session.requests[0]).timeout == 0
+        assert cast(GetUpdates, session.requests[1]).timeout == 0  # first poll retried short
+        assert cast(GetUpdates, session.requests[2]).timeout == 30
+        assert statuses == ["starting", "running"]
+        await runner.close()
+        await task
+    finally:
+        await runner.stop()
+
+
+async def test_network_error_on_first_poll_keeps_short_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review fix 4: a network failure on the FIRST poll backs off and retries timeout=0."""
+    method = GetUpdates(offset=None, timeout=0, allowed_updates=["message", "callback_query"])
+    session = MockedSession(TelegramNetworkError(method, "net down"), [], [])
+    delays: list[float] = []
+    statuses: list[str] = []
+
+    async def sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    async def sink(status: str, error: str | None) -> None:
+        statuses.append(status)
+
+    runner = BotRunner(
+        uuid4(), 42, uuid4(), TEST_TOKEN, None, None, Dispatcher(), sink, session=session
+    )
+    monkeypatch.setattr(runner, "_sleep", sleep)
+    task = runner.start()
+    try:
+        await asyncio.wait_for(session.polling.wait(), timeout=2)
+        assert len(delays) == 1  # one backoff sleep, no running before success
+        assert cast(GetUpdates, session.requests[0]).timeout == 0
+        assert cast(GetUpdates, session.requests[1]).timeout == 0
+        assert cast(GetUpdates, session.requests[2]).timeout == 30
+        assert statuses == ["starting", "running"]
+        await runner.close()
+        await task
+    finally:
+        await runner.stop()
+
+
 @pytest.mark.req("S-II.11")
 async def test_unauthorized_does_not_report_proxy_failure() -> None:
     method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])

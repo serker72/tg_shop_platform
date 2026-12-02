@@ -131,6 +131,7 @@ class BotRunner:
         offset: int | None = None
         retries = proxy_failures = 0
         running = False
+        first_poll = True
         while not self._stop.is_set() and self._can_poll():
             try:
                 # Only the types the client bot handles (task 13): message (/start) and
@@ -140,7 +141,9 @@ class BotRunner:
                 # not processed either.
                 updates = await bot.get_updates(
                     offset=offset,
-                    timeout=30,
+                    # Round 5: the first poll is short (timeout=0) so an idle bot confirms
+                    # connectivity and turns running in ~1-2 s instead of ~31 s.
+                    timeout=0 if first_poll else 30,
                     request_timeout=40,
                     allowed_updates=["message", "callback_query"],
                 )
@@ -176,6 +179,7 @@ class BotRunner:
             if self._stop.is_set() or not self._can_poll():
                 return
             self.polling_succeeded = True
+            first_poll = False
             retries = proxy_failures = 0
             if self.proxy_id is not None and self.health is not None:
                 if self._lease is None:

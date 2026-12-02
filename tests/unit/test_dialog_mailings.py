@@ -302,11 +302,11 @@ async def test_preview_edit_and_exit_delete_message() -> None:
     await _reach_preview(env)
     await env.press("✏️ Редактировать")
     bot.delete_message.assert_awaited_with(ACTOR, 9002)
-    assert "Отправьте текст рассылки" in env.text()
+    assert "Текущий текст:" in env.text()  # round 5: edit shows the current text
     await env.send("Новый текст")
     await env.press("Без медиа")
     await env.press("Далее")
-    await env.press("Sender @sender_bot")
+    await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
     await env.press("Назад")
     assert bot.delete_message.await_count == 2
@@ -838,7 +838,12 @@ async def test_preview_button_url_invalid_gets_targeted_notice() -> None:
     tenant = _tenant("Shop", "shop")
     service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
     bot = AsyncMock()
-    bot.send_message.side_effect = TelegramBadRequest(Mock(), "Bad Request: BUTTON_URL_INVALID")
+    # Round 5: the REAL aiogram description - the BUTTON_URL_INVALID token never appears.
+    bot.send_message.side_effect = TelegramBadRequest(
+        Mock(),
+        "Telegram server says - Bad Request: inline keyboard button URL "
+        "'https://localhost:8000' is invalid: Wrong HTTP URL",
+    )
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
     await _open(env, "📨 Рассылки")
     await env.press("➕ Новая рассылка")
@@ -886,13 +891,13 @@ async def test_report_draft_edit_seeds_draft_and_keeps_media() -> None:
     assert "✏️ Редактировать" in env.buttons()
     await env.press("✏️ Редактировать")
     storage.get.assert_awaited_once_with(draft.media_ref)
-    assert "Отправьте текст рассылки" in env.text()
+    assert "Текущий текст:" in env.text()  # round 5: edit shows the current text
     await env.send("Новый текст")
     assert "Оставить текущее медиа" in env.buttons()
     await env.press("Оставить текущее медиа")
     assert "✅ Shop · link" in env.buttons()  # кнопки засижены из snapshot
     await env.press("Далее")
-    await env.press("Sender @sender_bot")
+    await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
     assert service.update_draft.await_args is not None
     kwargs = service.update_draft.await_args.kwargs
@@ -1002,7 +1007,7 @@ async def test_preview_edit_seeds_media_from_storage() -> None:
     assert "Оставить текущее медиа" in env.buttons()
     await env.press("Оставить текущее медиа")
     await env.press("Далее")
-    await env.press("Sender @sender_bot")
+    await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
     assert service.update_draft.await_args is not None
     kwargs = service.update_draft.await_args.kwargs
@@ -1045,3 +1050,266 @@ async def test_double_click_keep_target_updates_once() -> None:
     assert "Кнопка обновлена." in env.text()
     await env.client.click(env.messages.last_message(), Forged(data))
     service.update_button.assert_awaited_once()
+
+
+async def test_edit_text_step_prefill_skip_and_combined_save() -> None:
+    """Round 5: the text step shows the full current text; skip keeps text+media+buttons."""
+    tenant = _tenant("Shop", "shop")
+    link = _button()
+    sender = _bot_row()
+    draft = _mailing(
+        tenant.id,
+        status="DRAFT",
+        total_recipients=0,
+        sent_count=0,
+        blocked_count=0,
+        text="Старый текст",
+        media_type="photo",
+        media_ref="mailings/t/m/a.jpg",
+        bot_id=sender.id,
+        buttons_snapshot=[
+            {
+                "id": str(link.id),
+                "label": link.label,
+                "button_type": link.button_type,
+                "target_value": link.target_value,
+            }
+        ],
+    )
+    service = _service(tenant.id, buttons=[link], bots=[sender], mailings=[draft])
+    storage = AsyncMock()
+    storage.get.return_value = b"img"
+    bot = AsyncMock()
+    bot.send_photo.return_value = SimpleNamespace(message_id=9300)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, storage=storage, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    assert "Текущий текст:" in env.text()
+    assert "Старый текст" in env.text()
+    assert "Оставить текущее" in env.buttons()
+    await env.press("Оставить текущее")  # text skip
+    await env.press("Оставить текущее медиа")
+    await env.press("Далее")
+    await env.press("✅ Sender @sender_bot")
+    service.update_draft.assert_awaited_once()
+    assert service.update_draft.await_args is not None
+    kwargs = service.update_draft.await_args.kwargs
+    assert kwargs["text"] == "Старый текст"
+    assert kwargs["media"] == b"img"
+    assert kwargs["button_ids"] == [link.id]
+
+
+async def test_edit_text_empty_input_keeps_current() -> None:
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(
+        tenant.id,
+        status="DRAFT",
+        total_recipients=0,
+        sent_count=0,
+        blocked_count=0,
+        text="Старый текст",
+    )
+    service = _service(tenant.id, mailings=[draft], bots=[_bot_row()])
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=9302)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    await env.send("   ")  # empty input must not wipe the current text
+    assert "Без медиа" in env.buttons()
+    await env.press("Без медиа")
+    await env.press("Далее")
+    # the fake draft's bot_id is not the listed sender: no ✅ mark, plain click
+    await env.press("Sender @sender_bot")
+    service.update_draft.assert_awaited_once()
+    assert service.update_draft.await_args is not None
+    assert service.update_draft.await_args.kwargs["text"] == "Старый текст"
+
+
+async def test_create_text_step_has_no_prefill_or_skip() -> None:
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    assert "Отправьте текст рассылки:" in env.text()
+    assert "Текущий текст" not in env.text()
+    assert "Оставить текущее" not in env.buttons()
+    await env.send("Привет")
+    assert "Без медиа" in env.buttons()
+
+
+async def test_keep_text_forged_without_marker_answers_only() -> None:
+    callback = AsyncMock()
+    manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock())
+    await ui.keep_text(callback, Mock(), cast(Any, manager))
+    manager.switch_to.assert_not_awaited()
+    callback.answer.assert_awaited_once()
+
+
+async def test_stale_keep_text_callback_after_save_is_inert() -> None:
+    from tests.unit._master_bot_env import Forged
+
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
+    service = _service(tenant.id, mailings=[draft], bots=[_bot_row()])
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=9301)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    data = env._data("ml_keep_text")
+    await env.send("Новый текст")
+    await env.press("Без медиа")
+    await env.press("Далее")
+    await env.press("Sender @sender_bot")
+    service.update_draft.assert_awaited_once()
+    await env.client.click(env.messages.last_message(), Forged(data))
+    service.update_draft.assert_awaited_once()  # the replayed keep changes nothing
+
+
+async def test_preview_bad_request_without_url_pattern_gets_generic_notice() -> None:
+    from aiogram.exceptions import TelegramBadRequest
+
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    bot = AsyncMock()
+    bot.send_message.side_effect = TelegramBadRequest(Mock(), "Bad Request: message text is empty")
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Shop · link")
+    await env.press("Далее")
+    await env.press("Sender @sender_bot")
+    assert "Telegram недоступен" in env.text()
+    assert "URL кнопки недействителен" not in env.text()
+
+
+async def test_edit_text_prompt_truncates_long_draft() -> None:
+    """Review fix 1: a 4096-char draft must not blow the Telegram message limit."""
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(
+        tenant.id,
+        status="DRAFT",
+        total_recipients=0,
+        sent_count=0,
+        blocked_count=0,
+        text="X" * 4096,
+    )
+    service = _service(tenant.id, mailings=[draft], bots=[_bot_row()])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    assert "Текущий текст:" in env.text()
+    assert "показаны первые 3500 символов" in env.text()
+    assert "X" * 3501 not in env.text()
+    assert len(env.text()) <= 4096
+
+
+async def test_preview_url_notice_matches_description_without_quoted_url() -> None:
+    from aiogram.exceptions import TelegramBadRequest
+
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    bot = AsyncMock()
+    bot.send_message.side_effect = TelegramBadRequest(Mock(), "Bad Request: button URL is invalid")
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Shop · link")
+    await env.press("Далее")
+    await env.press("Sender @sender_bot")
+    assert "URL кнопки недействителен — замените URL кнопки." in env.text()
+
+
+async def test_edit_back_clears_marker_and_reentry_reseeds() -> None:
+    """Review fix 3: «Назад» from an edit step cancels the edit (marker cleared)."""
+    from tests.unit._master_bot_env import Forged
+
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(
+        tenant.id,
+        status="DRAFT",
+        total_recipients=0,
+        sent_count=0,
+        blocked_count=0,
+        text="Старый текст",
+    )
+    service = _service(tenant.id, mailings=[draft], bots=[_bot_row()])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    data = env._data("ml_keep_text")
+    await env.press("Назад")
+    assert "➕ Новая рассылка" in env.buttons()  # back on the list
+    await env.client.click(env.messages.last_message(), Forged(data))
+    assert "➕ Новая рассылка" in env.buttons()  # the replayed keep is inert
+    service.update_draft.assert_not_awaited()
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    assert "Текущий текст:" in env.text()  # re-entry seeds the prefill again
+    assert "Старый текст" in env.text()
+    assert "Оставить текущее" in env.buttons()
+
+
+async def test_bot_step_marks_current_and_keep_saves() -> None:
+    """Approved extension: ✅ on the seeded sender + «Оставить текущего» saves the draft."""
+    tenant = _tenant("Shop", "shop")
+    sender = _bot_row()
+    draft = _mailing(
+        tenant.id,
+        status="DRAFT",
+        total_recipients=0,
+        sent_count=0,
+        blocked_count=0,
+        text="Старый текст",
+        bot_id=sender.id,
+    )
+    service = _service(tenant.id, mailings=[draft], bots=[sender])
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=9400)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("✏️ Редактировать")
+    await env.press("Оставить текущее")  # text skip
+    await env.press("Без медиа")
+    await env.press("Далее")
+    assert "✅ Sender @sender_bot" in env.buttons()
+    assert "Оставить текущего" in env.buttons()
+    await env.press("Оставить текущего")
+    service.update_draft.assert_awaited_once()
+    assert service.update_draft.await_args is not None
+    assert service.update_draft.await_args.kwargs["bot_id"] == sender.id
+    assert "Предпросмотр отправлен выше" in env.text()
+
+
+async def test_keep_bot_forged_without_marker_answers_only() -> None:
+    callback = AsyncMock()
+    manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock())
+    await ui.keep_bot(callback, Mock(), cast(Any, manager))
+    manager.switch_to.assert_not_awaited()
+    callback.answer.assert_awaited_once()
+
+
+async def test_create_bot_step_has_no_mark_or_keep() -> None:
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, bots=[_bot_row()])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Далее")
+    assert "Sender @sender_bot" in env.buttons()
+    assert not any("✅" in b for b in env.buttons())
+    assert "Оставить текущего" not in env.buttons()

@@ -10,6 +10,7 @@ deleted on exit / launch / editing (also on dialog close). Every getter/handler 
 
 from __future__ import annotations
 
+import re
 import time
 from collections import OrderedDict
 from html import escape
@@ -54,6 +55,8 @@ from app.shared_kernel.presentation.tg_master.common import (
 from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 
 PAGE_SIZE = 8
+#: Round 5 (review): cap the shown current text so the prompt (+notice) stays ≤4096 chars.
+TEXT_PREVIEW_LIMIT = 3500
 #: R5-a: Bot API getFile limit is 20 MB; pre-check before download (service keeps 50 MB).
 UI_MEDIA_MAX_BYTES = 20 * 1024 * 1024
 STATUS_ICONS = {"DRAFT": "📝", "QUEUED": "🕓", "RUNNING": "🚀", "COMPLETED": "✅", "FAILED": "🔴"}
@@ -316,14 +319,30 @@ def _queued_notice(status: str) -> str:
 
 
 async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    for key in ("draft_text", "bot_id", "button_ids", "draft_mailing_id"):
+    for key in ("draft_text", "bot_id", "button_ids", "draft_mailing_id", "edit_mailing"):
         manager.dialog_data.pop(key, None)
     _drop_media(manager)
     await manager.switch_to(MailingsSG.create_text)
 
 
+async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Back from the constructor steps: an edit is cancelled, the marker is cleared."""
+    manager.dialog_data.pop("edit_mailing", None)
+    await manager.switch_to(MailingsSG.list)
+
+
 async def text_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
-    manager.dialog_data["draft_text"] = value
+    # Round 5: an empty input in edit never wipes the current mailing text.
+    if value.strip() or not manager.dialog_data.get("edit_mailing"):
+        manager.dialog_data["draft_text"] = value
+    await manager.switch_to(MailingsSG.create_media)
+
+
+async def keep_text(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Round 5: skip the text step in edit; the marker guards forged callbacks."""
+    if not manager.dialog_data.get("edit_mailing"):
+        await callback.answer()
+        return
     await manager.switch_to(MailingsSG.create_media)
 
 
@@ -453,17 +472,23 @@ async def bot_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str,
         service = await _service(manager)
         bots = await service.list_bots(actor_id(manager), _tenant(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "items": []}
+        return {"text": compose(manager, _error(error)), "items": [], "is_edit": False}
+    selected = str(manager.dialog_data.get("bot_id", ""))
     return {
         "text": compose(manager, _("Выберите бота-отправителя:")),
         "items": [
             (
                 b.id.hex,
-                " ".join(filter(None, (b.name, f"@{b.username}" if b.username else None)))
-                or str(b.telegram_bot_id),
+                # Round 5 (approved): mark the seeded current sender in edit.
+                ("✅ " if b.id.hex == selected else "")
+                + (
+                    " ".join(filter(None, (b.name, f"@{b.username}" if b.username else None)))
+                    or str(b.telegram_bot_id)
+                ),
             )
             for b in bots
         ],
+        "is_edit": bool(manager.dialog_data.get("edit_mailing")),
     }
 
 
@@ -491,15 +516,28 @@ async def _save_draft(manager: DialogManager) -> Any:
     return mailing
 
 
-async def choose_bot(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
-    manager.dialog_data["bot_id"] = str(getattr(manager, "item_id", ""))
+async def _finish_draft(callback: CallbackQuery, manager: DialogManager) -> None:
     try:
         await _save_draft(manager)
     except DomainError as error:
         await callback.answer(_error(error))
         return
+    manager.dialog_data.pop("edit_mailing", None)
     await _delete_preview(manager)
     await manager.switch_to(MailingsSG.preview, show_mode=ShowMode.DELETE_AND_SEND)
+
+
+async def choose_bot(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    manager.dialog_data["bot_id"] = str(getattr(manager, "item_id", ""))
+    await _finish_draft(callback, manager)
+
+
+async def keep_bot(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Round 5 (approved): keep the seeded sender in edit; the marker guards forgeries."""
+    if not manager.dialog_data.get("edit_mailing"):
+        await callback.answer()
+        return
+    await _finish_draft(callback, manager)
 
 
 def _preview_keyboard(snapshot: list[dict[str, Any]]) -> InlineKeyboardMarkup | None:
@@ -549,7 +587,11 @@ async def _send_preview(manager: DialogManager, mailing: Any) -> int | None:
             error_type=type(error).__name__,
             detail=str(error),
         )
-        if isinstance(error, TelegramBadRequest) and "BUTTON_URL_INVALID" in str(error):
+        # Round 5: aiogram never emits the BUTTON_URL_INVALID token; match the real
+        # description ("... button URL 'https://...' is invalid: Wrong HTTP URL").
+        if isinstance(error, TelegramBadRequest) and re.search(
+            r"button URL\b.*\bis invalid", str(error), re.IGNORECASE
+        ):
             set_notice(manager, _("URL кнопки недействителен — замените URL кнопки."))
         else:
             set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
@@ -615,6 +657,7 @@ async def launch_draft(callback: CallbackQuery, button: Button, manager: DialogM
         await callback.answer(_error(error))
         return
     manager.dialog_data.pop("draft_mailing_id", None)
+    manager.dialog_data.pop("edit_mailing", None)
     _drop_media(manager)
     set_notice(manager, _queued_notice(mailing.status))
     await manager.switch_to(MailingsSG.list)
@@ -652,6 +695,8 @@ async def edit_draft(callback: CallbackQuery, button: Button, manager: DialogMan
         except DomainError as error:
             await callback.answer(_error(error))
             return
+    if draft_id:
+        manager.dialog_data["edit_mailing"] = True
     await _delete_preview(manager)
     await manager.switch_to(MailingsSG.create_text)
 
@@ -686,10 +731,11 @@ async def edit_saved(callback: CallbackQuery, button: Button, manager: DialogMan
         return
     manager.dialog_data["draft_mailing_id"] = mailing.id.hex
     manager.dialog_data["draft_text"] = mailing.text
-    manager.dialog_data["bot_id"] = str(mailing.bot_id)
+    manager.dialog_data["bot_id"] = mailing.bot_id.hex
     manager.dialog_data["button_ids"] = [
         _uuid(entry["id"]).hex for entry in mailing.buttons_snapshot if entry.get("id")
     ]
+    manager.dialog_data["edit_mailing"] = True
     await manager.switch_to(MailingsSG.create_text)
 
 
@@ -705,9 +751,28 @@ async def _on_close(_result: Any, manager: DialogManager) -> None:
 
 
 async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    data = dialog_manager.dialog_data
+    edit = bool(data.get("edit_mailing"))
+    prompt = _("Отправьте текст рассылки:")
+    if edit:
+        # Round 5: show the current text (plain window); long drafts are truncated so the
+        # whole prompt (with a notice) stays under the 4096-char Telegram limit.
+        text = str(data.get("draft_text", ""))
+        shown = text[:TEXT_PREVIEW_LIMIT]
+        if len(text) > TEXT_PREVIEW_LIMIT:
+            shown += _("… (показаны первые {n} символов)").format(n=TEXT_PREVIEW_LIMIT)
+        prompt = (
+            _("Текущий текст:")
+            + "\n"
+            + shown
+            + "\n\n"
+            + _("Отправьте новый текст или нажмите «Оставить текущее»:")
+        )
     return {
         "notice": compose(dialog_manager, ""),
-        "has_media": bool(dialog_manager.dialog_data.get("media_token")),
+        "has_media": bool(data.get("media_token")),
+        "is_edit": edit,
+        "prompt": prompt,
     }
 
 
@@ -716,10 +781,11 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "add": _("➕ Новая рассылка"),
         "back": _("Назад"),
         "back_root": _("« Назад"),
-        "text_prompt": _("Отправьте текст рассылки:"),
         "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
         "skip_media": _("Без медиа"),
         "keep_media": _("Оставить текущее медиа"),
+        "keep": _("Оставить текущее"),
+        "keep_bot": _("Оставить текущего"),
         "next": _("Далее"),
         "launch": _("🚀 Запустить"),
         "edit": _("✏️ Редактировать"),
@@ -771,9 +837,10 @@ def mailings_dialog() -> Dialog:
             getter=report_getter,
         ),
         Window(
-            Format("{notice}{text_prompt}"),
+            Format("{notice}{prompt}"),
             TextInput(id="ml_text", on_success=text_received),
-            SwitchTo(back, id="back", state=MailingsSG.list),
+            Button(Format("{keep}"), id="ml_keep_text", on_click=keep_text, when="is_edit"),
+            Button(back, id="back", on_click=create_back),
             state=MailingsSG.create_text,
             getter=prompt_getter,
         ),
@@ -792,7 +859,7 @@ def mailings_dialog() -> Dialog:
                 Format("{keep_media}"), id="ml_keep_media", on_click=keep_media, when="has_media"
             ),
             Button(Format("{skip_media}"), id="ml_skip", on_click=skip_media),
-            SwitchTo(back, id="back", state=MailingsSG.list),
+            Button(back, id="back", on_click=create_back),
             state=MailingsSG.create_media,
             getter=prompt_getter,
         ),
@@ -806,7 +873,7 @@ def mailings_dialog() -> Dialog:
                 page_size=0,
             ),
             Button(Format("{next}"), id="ml_next", on_click=buttons_next, when="can_next"),
-            SwitchTo(back, id="back", state=MailingsSG.list),
+            Button(back, id="back", on_click=create_back),
             state=MailingsSG.create_buttons,
             getter=buttons_getter,
         ),
@@ -819,7 +886,8 @@ def mailings_dialog() -> Dialog:
                 item_id_getter=lambda x: x[0],
                 page_size=0,
             ),
-            SwitchTo(back, id="back", state=MailingsSG.list),
+            Button(Format("{keep_bot}"), id="ml_keep_bot", on_click=keep_bot, when="is_edit"),
+            Button(back, id="back", on_click=create_back),
             state=MailingsSG.create_bot,
             getter=bot_getter,
         ),
