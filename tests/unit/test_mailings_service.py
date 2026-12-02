@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.modules.bot_manager.repository import BotRepository
 from app.modules.iam.permissions import MAILINGS_MANAGE
@@ -190,3 +191,103 @@ async def test_launch_requires_permission(env: SimpleNamespace) -> None:
     with pytest.raises(PermissionDeniedError):
         await env.service.launch(ACTOR, mailing.id)
     env.publisher.publish_transactional.assert_not_awaited()
+
+
+async def test_update_button_validates_and_saves(env: SimpleNamespace) -> None:
+    button = SimpleNamespace(
+        id=uuid4(), label="old", button_type="link", target_value="https://old.example"
+    )
+    env.repo.get_button.return_value = button
+    with pytest.raises(ValidationError, match="http"):
+        await env.service.update_button(
+            ACTOR,
+            env.tenant.id,
+            button.id,
+            label="Shop",
+            button_type="link",
+            target_value="ftp://x",
+        )
+    env.session.commit.assert_not_awaited()
+    updated = await env.service.update_button(
+        ACTOR,
+        env.tenant.id,
+        button.id,
+        label=" New ",
+        button_type="link",
+        target_value="https://new.example",
+    )
+    assert updated is button
+    assert (button.label, button.target_value) == ("New", "https://new.example")
+    env.session.commit.assert_awaited_once()
+    env.permissions.require.assert_awaited_with(ACTOR, MAILINGS_MANAGE, env.tenant.id)
+
+
+async def test_update_button_logs_destructive_operation(env: SimpleNamespace) -> None:
+    button = SimpleNamespace(
+        id=uuid4(), label="old", button_type="link", target_value="https://old.example"
+    )
+    env.repo.get_button.return_value = button
+    with capture_logs() as logs:
+        await env.service.update_button(
+            ACTOR,
+            env.tenant.id,
+            button.id,
+            label="New",
+            button_type="link",
+            target_value="https://new.example",
+        )
+    entry = next(e for e in logs if e["event"] == "mailing_button_updated")
+    assert entry["button_id"] == str(button.id)
+    assert entry["actor"] == ACTOR
+
+
+async def test_update_button_foreign_tenant_button_not_found(env: SimpleNamespace) -> None:
+    env.repo.get_button.return_value = None
+    button_id = uuid4()
+    with pytest.raises(EntityNotFoundError):
+        await env.service.update_button(
+            ACTOR,
+            env.tenant.id,
+            button_id,
+            label="Shop",
+            button_type="link",
+            target_value="https://x.example",
+        )
+    env.repo.get_button.assert_awaited_once_with(env.tenant.id, button_id)
+    env.session.commit.assert_not_awaited()
+
+
+async def test_delete_mailing_draft_removes_row_and_media(env: SimpleNamespace) -> None:
+    mailing = _draft(env.tenant.id, [])
+    mailing.media_ref = "mailings/t/m/a.jpg"
+    env.repo.get.return_value = mailing
+    env.storage.delete.side_effect = RuntimeError("minio down")  # best-effort cleanup
+    with capture_logs() as logs:
+        await env.service.delete_mailing(ACTOR, mailing.id)
+    env.repo.delete_mailing.assert_awaited_once_with(mailing)
+    env.session.commit.assert_awaited_once()
+    env.storage.delete.assert_awaited_once_with("mailings/t/m/a.jpg")
+    assert any(e["event"] == "mailing_deleted" for e in logs)
+    entry = next(e for e in logs if e["event"] == "mailing_media_cleanup_failed")
+    assert entry["media_ref"] == "mailings/t/m/a.jpg"
+    assert entry["error_type"] == "RuntimeError"
+
+
+async def test_delete_mailing_rejects_non_draft(env: SimpleNamespace) -> None:
+    mailing = _draft(env.tenant.id, [])
+    mailing.status = MAILING_STATUS_QUEUED
+    env.repo.get.return_value = mailing
+    with pytest.raises(ValidationError) as exc:
+        await env.service.delete_mailing(ACTOR, mailing.id)
+    assert exc.value.code == "mailing_not_draft"
+    env.repo.delete_mailing.assert_not_awaited()
+    env.session.commit.assert_not_awaited()
+
+
+async def test_delete_mailing_requires_permission(env: SimpleNamespace) -> None:
+    mailing = _draft(env.tenant.id, [])
+    env.repo.get.return_value = mailing
+    env.permissions.require.side_effect = PermissionDeniedError("denied", code="permission_denied")
+    with pytest.raises(PermissionDeniedError):
+        await env.service.delete_mailing(ACTOR, mailing.id)
+    env.repo.delete_mailing.assert_not_awaited()

@@ -9,10 +9,11 @@ Bot seam; the DB and Redis are real.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -47,6 +48,11 @@ from app.modules.mailings.models import (
 from app.modules.mailings.publisher import MailingPublisher
 from app.modules.mailings.repository import MailingRepository
 from app.modules.mailings.service import MailingService
+from app.shared_kernel.domain.exceptions import (
+    EntityNotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from app.shared_kernel.domain.storage import StorageUnavailableError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
 
@@ -597,3 +603,167 @@ async def test_handle_requeue_cap_fails_with_transient_metric(
     report.assert_awaited_once()
     assert report.await_args is not None
     assert report.await_args.args[2].failed_count == 2
+
+
+@pytest.mark.req("R-II.19")
+async def test_delete_mailing_draft_only_and_tenant_scope(
+    session: AsyncSession, engine: AsyncEngine
+) -> None:
+    """Round 3 item 9: only DRAFT is deletable; foreign tenant is refused."""
+    env = await _setup(session)
+    service = _service(session, engine)
+    draft = await service.create_mailing(ACTOR, env.tenant.id, text="Draft", bot_id=env.bot.id)
+    queued = await service.create_mailing(ACTOR, env.tenant.id, text="Queued", bot_id=env.bot.id)
+    await service.launch(ACTOR, queued.id)
+    completed = await service.create_mailing(ACTOR, env.tenant.id, text="Done", bot_id=env.bot.id)
+    await service.launch(ACTOR, completed.id)
+    await _process(session, completed, FakeBot())
+    draft_id, queued_id, completed_id = draft.id, queued.id, completed.id
+    for mailing_id in (queued_id, completed_id):
+        with pytest.raises(ValidationError) as exc:
+            await service.delete_mailing(ACTOR, mailing_id)
+        assert exc.value.code == "mailing_not_draft"
+    foreign = Mailing(
+        id=uuid.uuid4(),
+        tenant_id=env.other.id,
+        bot_id=env.bot.id,
+        text="x",
+        created_by=env.user.id,
+    )
+    session.add(foreign)
+    await session.flush()
+    foreign_id = foreign.id
+
+    async def require(actor: int, slug: str, tenant_id: UUID | None = None) -> None:
+        if tenant_id != env.tenant.id:
+            raise PermissionDeniedError("denied", code="permission_denied")
+
+    permissions = cast(AsyncMock, service.permissions)
+    permissions.require.side_effect = require
+    with pytest.raises(PermissionDeniedError):
+        await service.delete_mailing(ACTOR, foreign_id)
+    permissions.require.side_effect = None
+    await service.delete_mailing(ACTOR, draft_id)
+    with pytest.raises(EntityNotFoundError):
+        await service.get_mailing(ACTOR, draft_id)
+
+
+@pytest.mark.req("R-II.19")
+async def test_update_button_persists_and_launched_snapshot_frozen(
+    session: AsyncSession, engine: AsyncEngine
+) -> None:
+    """Round 3 item 10: template edit persists; mailing snapshots stay frozen (by design)."""
+    env = await _setup(session)
+    service = _service(session, engine)
+    button = await service.create_button(
+        ACTOR, env.tenant.id, label="Shop", button_type="link", target_value="https://old.example"
+    )
+    mailing = await service.create_mailing(
+        ACTOR, env.tenant.id, text="Hello", bot_id=env.bot.id, button_ids=[button.id]
+    )
+    await service.launch(ACTOR, mailing.id)
+    snapshot = list(mailing.buttons_snapshot)
+    button_id = button.id
+    with pytest.raises(ValidationError) as exc:
+        await service.update_button(
+            ACTOR,
+            env.tenant.id,
+            button_id,
+            label="Shop",
+            button_type="link",
+            target_value="ftp://bad",
+        )
+    assert exc.value.code == "invalid_button_url"
+    with pytest.raises(EntityNotFoundError):
+        await service.update_button(
+            ACTOR,
+            env.other.id,
+            button_id,
+            label="X",
+            button_type="link",
+            target_value="https://x.example",
+        )
+    updated = await service.update_button(
+        ACTOR,
+        env.tenant.id,
+        button_id,
+        label="New",
+        button_type="link",
+        target_value="https://new.example",
+    )
+    assert (updated.label, updated.target_value) == ("New", "https://new.example")
+    await session.refresh(mailing)
+    assert mailing.buttons_snapshot == snapshot
+
+
+@pytest.mark.req("R-II.19")
+async def test_concurrent_delete_vs_launch_serialized_by_row_lock(engine: AsyncEngine) -> None:
+    """Fix-wave C: FOR UPDATE serializes delete vs launch in both orders.
+
+    Independent committed sessions (the savepoint ``session`` fixture is invisible to
+    other connections); explicit cleanup in ``finally``.
+    """
+    tenant_id: UUID | None = None
+    bot_id: UUID | None = None
+    user_id: UUID | None = None
+    id1: UUID | None = None
+    id2: UUID | None = None
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as setup:
+            tenant = Tenant(name="Race", slug=f"shop-{uuid.uuid4().hex[:8]}")
+            user = User(telegram_user_id=ACTOR)
+            setup.add_all([tenant, user])
+            await setup.flush()
+            bot = Bot(
+                tenant_id=tenant.id,
+                telegram_bot_id=uuid.uuid4().int % 10**12 + 1,
+                encrypted_token="123456:token",  # noqa: S106 - test fixture
+                token_hash=uuid.uuid4().hex,
+            )
+            setup.add(bot)
+            await setup.flush()
+            svc = _service(setup, engine)
+            m1 = await svc.create_mailing(ACTOR, tenant.id, text="A", bot_id=bot.id)
+            m2 = await svc.create_mailing(ACTOR, tenant.id, text="B", bot_id=bot.id)
+            id1, id2 = m1.id, m2.id
+            tenant_id, bot_id, user_id = tenant.id, bot.id, user.id
+            await setup.commit()
+        assert id1 is not None and id2 is not None
+
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as holder,
+            AsyncSession(engine, expire_on_commit=False) as racer,
+        ):
+            holder_svc = _service(holder, engine)
+            racer_svc = _service(racer, engine)
+            # Launch wins: delete blocks on the row lock, then sees QUEUED.
+            assert await holder_svc.repo.get(id1, for_update=True) is not None
+            delete_task = asyncio.create_task(racer_svc.delete_mailing(ACTOR, id1))
+            await asyncio.sleep(0.2)
+            assert not delete_task.done()
+            await holder_svc.launch(ACTOR, id1)
+            with pytest.raises(ValidationError) as exc:
+                await delete_task
+            assert exc.value.code == "mailing_not_draft"
+            # Delete wins: launch blocks, then the row is gone (EvalPlanQual).
+            assert await holder_svc.repo.get(id2, for_update=True) is not None
+            launch_task = asyncio.create_task(racer_svc.launch(ACTOR, id2))
+            await asyncio.sleep(0.2)
+            assert not launch_task.done()
+            await holder_svc.delete_mailing(ACTOR, id2)
+            with pytest.raises(EntityNotFoundError):
+                await launch_task
+    finally:
+        if id1 is not None and id2 is not None:
+            async with AsyncSession(engine) as cleanup:
+                await cleanup.execute(
+                    delete(MailingDelivery).where(MailingDelivery.mailing_id.in_([id1, id2]))
+                )
+                await cleanup.execute(delete(Mailing).where(Mailing.id.in_([id1, id2])))
+                await cleanup.execute(
+                    text("DELETE FROM outbox_messages WHERE queue = 'bot.mailings'")
+                )
+                await cleanup.execute(delete(Bot).where(Bot.id == bot_id))
+                await cleanup.execute(delete(User).where(User.id == user_id))
+                await cleanup.execute(delete(Tenant).where(Tenant.id == tenant_id))
+                await cleanup.commit()

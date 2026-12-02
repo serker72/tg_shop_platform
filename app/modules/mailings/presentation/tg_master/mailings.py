@@ -208,7 +208,11 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
         )
     except DomainError as error:
-        return {"text": escape(compose(manager, _error(error))), "can_launch": False}
+        return {
+            "text": escape(compose(manager, _error(error))),
+            "can_launch": False,
+            "can_delete": False,
+        }
     return {
         "text": compose_heading(
             manager,
@@ -221,6 +225,7 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             _("Ошибок: {n}").format(n=mailing.failed_count),
         ),
         "can_launch": mailing.status == MAILING_STATUS_DRAFT,
+        "can_delete": mailing.status == MAILING_STATUS_DRAFT,
     }
 
 
@@ -234,6 +239,41 @@ async def launch_saved(callback: CallbackQuery, button: Button, manager: DialogM
         await callback.answer(_error(error))
         return
     set_notice(manager, _queued_notice(mailing.status))
+    await manager.switch_to(MailingsSG.list)
+
+
+async def delete_mailing_request(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """Server-side DRAFT re-check before the confirmation (``when`` is render-only)."""
+    try:
+        service = await _service(manager)
+        mailing = await service.get_mailing(
+            actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
+        )
+        if mailing.status != MAILING_STATUS_DRAFT:
+            raise DomainError("Mailing is not a draft", code="mailing_not_draft")
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    await manager.switch_to(MailingsSG.confirm_delete)
+
+
+async def delete_mailing_confirmed(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    try:
+        service = await _service(manager)
+        await service.delete_mailing(
+            actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
+        )
+    except DomainError as error:
+        await callback.answer(_error(error))
+        return
+    manager.dialog_data.pop("mailing_id", None)
+    # The deleted draft may have been the only item of the last page: start over.
+    manager.dialog_data["page"] = 0
+    set_notice(manager, _("Рассылка удалена."))
     await manager.switch_to(MailingsSG.list)
 
 
@@ -299,7 +339,15 @@ async def _download_media(message: Message) -> tuple[str, str, bytes]:
 async def media_received(message: Message, widget: MessageInput, manager: DialogManager) -> None:
     try:
         await message.delete()
-    except TelegramAPIError:
+    except TelegramAPIError as error:
+        _log.warning(
+            "mailing_media_message_delete_failed",
+            error_type=type(error).__name__,
+            detail=str(error),
+            actor=actor_id(manager),
+            tenant_id=str(_tenant(manager)),
+            draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
+        )
         set_notice(manager, _("Не удалось удалить сообщение. Повторите ввод."))
         return
     try:
@@ -307,7 +355,15 @@ async def media_received(message: Message, widget: MessageInput, manager: Dialog
     except ValueError as error:
         set_notice(manager, str(error))
         return
-    except TelegramAPIError:
+    except TelegramAPIError as error:
+        _log.warning(
+            "mailing_media_download_failed",
+            error_type=type(error).__name__,
+            detail=str(error),
+            actor=actor_id(manager),
+            tenant_id=str(_tenant(manager)),
+            draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
+        )
         set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
         return
     _drop_media(manager)
@@ -454,10 +510,22 @@ async def _send_preview(manager: DialogManager, mailing: Any) -> int | None:
                 caption=mailing.text,
                 reply_markup=keyboard,
             )
-    except TelegramAPIError:
+    except TelegramAPIError as error:
+        _log.warning(
+            "mailing_preview_send_failed",
+            mailing_id=str(mailing.id),
+            error_type=type(error).__name__,
+            detail=str(error),
+        )
         set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
         return None
-    except StorageError:  # F5: MinIO unavailable must not crash the preview getter
+    except StorageError as error:  # F5: MinIO unavailable must not crash the preview getter
+        _log.warning(
+            "mailing_preview_storage_failed",
+            mailing_id=str(mailing.id),
+            error_type=type(error).__name__,
+            detail=str(error),
+        )
         set_notice(manager, _("Хранилище недоступно. Повторите предпросмотр."))
         return None
     return int(sent.message_id)
@@ -471,19 +539,27 @@ async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
             actor_id(manager), _uuid(manager.dialog_data.get("draft_mailing_id"))
         )
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "can_launch": False, "can_retry": True}
+        return {
+            "text": compose(manager, _error(error)),
+            "can_launch": False,
+            "can_edit": False,
+            "can_retry": True,
+        }
+    can_edit = mailing.status == MAILING_STATUS_DRAFT
     if not manager.dialog_data.get("preview_message_id"):
         message_id = await _send_preview(manager, mailing)
         if message_id is None:
             return {
                 "text": compose(manager, _("Не удалось отправить предпросмотр. Повторите.")),
                 "can_launch": False,
+                "can_edit": can_edit,
                 "can_retry": True,
             }
         manager.dialog_data["preview_message_id"] = message_id
     return {
         "text": compose(manager, _("Предпросмотр отправлен выше. Запустить рассылку?")),
         "can_launch": True,
+        "can_edit": can_edit,
         "can_retry": False,
     }
 
@@ -541,6 +617,10 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "launch": _("🚀 Запустить"),
         "edit": _("✏️ Редактировать"),
         "retry": _("🔄 Повторить предпросмотр"),
+        "delete": _("🗑 Удалить"),
+        "yes": _("Да, удалить"),
+        "no": _("Нет"),
+        "delete_prompt": _("Удалить рассылку?"),
     }
 
 
@@ -569,6 +649,12 @@ def mailings_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"),
+            Button(
+                Format("{delete}"),
+                id="ml_delete",
+                on_click=delete_mailing_request,
+                when="can_delete",
+            ),
             SwitchTo(back, id="back", state=MailingsSG.list),
             state=MailingsSG.report,
             parse_mode=ParseMode.HTML,
@@ -628,12 +714,19 @@ def mailings_dialog() -> Dialog:
             Format("{text}"),
             Row(
                 Button(Format("{launch}"), id="ml_go", on_click=launch_draft, when="can_launch"),
-                Button(Format("{edit}"), id="ml_edit", on_click=edit_draft, when="can_launch"),
+                Button(Format("{edit}"), id="ml_edit", on_click=edit_draft, when="can_edit"),
             ),
             Button(Format("{retry}"), id="ml_retry", on_click=retry_preview, when="can_retry"),
             Button(back, id="ml_exit", on_click=exit_preview),
             state=MailingsSG.preview,
             getter=preview_getter,
+        ),
+        Window(
+            Format("{notice}{delete_prompt}"),
+            Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
+            SwitchTo(Format("{no}"), id="ml_del_no", state=MailingsSG.report),
+            state=MailingsSG.confirm_delete,
+            getter=prompt_getter,
         ),
         getter=labels,
         on_close=_on_close,

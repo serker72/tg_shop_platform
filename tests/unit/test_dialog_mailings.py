@@ -18,13 +18,18 @@ import pytest
 from aiogram.enums import ParseMode
 from aiogram.fsm.state import State
 from aiogram_dialog import DialogManager
+from structlog.testing import capture_logs
 
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.mailings.presentation.tg_master import buttons as buttons_ui
 from app.modules.mailings.presentation.tg_master import mailings as ui
 from app.modules.mailings.presentation.tg_master.states import MailingsSG
 from app.modules.mailings.service import PHOTO_MAX_BYTES, MailingService
-from app.shared_kernel.domain.exceptions import EntityNotFoundError, ValidationError
+from app.shared_kernel.domain.exceptions import (
+    EntityNotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from app.shared_kernel.presentation.tg_master.common import NOTICE_KEY, set_notice
 from tests.unit._master_bot_env import ACTOR, Env, _tenant
 
@@ -92,6 +97,8 @@ def _service(
         actor: int, tid: UUID, *, label: str, button_type: str, target_value: str
     ) -> SimpleNamespace:
         check(tid)
+        if not target_value.strip():
+            raise ValidationError("target", code="invalid_button_target")
         if button_type == "link" and not target_value.startswith(("http://", "https://")):
             raise ValidationError("url", code="invalid_button_url")
         button = _button(label, button_type, target_value)
@@ -105,6 +112,28 @@ def _service(
                 buttons.remove(button)
                 return
         raise EntityNotFoundError("x", code="mailing_button_not_found")
+
+    async def update_button(
+        actor: int, tid: UUID, bid: UUID, *, label: str, button_type: str, target_value: str
+    ) -> SimpleNamespace:
+        check(tid)
+        if not target_value.strip():
+            raise ValidationError("target", code="invalid_button_target")
+        if button_type == "link" and not target_value.startswith(("http://", "https://")):
+            raise ValidationError("url", code="invalid_button_url")
+        for button in buttons:
+            if button.id == bid:
+                button.label = label
+                button.button_type = button_type
+                button.target_value = target_value
+                return cast(SimpleNamespace, button)
+        raise EntityNotFoundError("x", code="mailing_button_not_found")
+
+    async def delete_mailing(actor: int, mid: UUID) -> None:
+        mailing = await get_mailing(actor, mid)
+        if mailing.status != "DRAFT":
+            raise ValidationError("not a draft", code="mailing_not_draft")
+        mailings.remove(mailing)
 
     async def list_mailings(
         actor: int, tid: UUID, *, limit: int, offset: int
@@ -160,6 +189,8 @@ def _service(
     service.list_buttons.side_effect = list_buttons
     service.create_button.side_effect = create_button
     service.delete_button.side_effect = delete_button
+    service.update_button.side_effect = update_button
+    service.delete_mailing.side_effect = delete_mailing
     service.list_mailings.side_effect = list_mailings
     service.get_mailing.side_effect = get_mailing
     service.list_bots.side_effect = list_bots
@@ -210,8 +241,11 @@ async def test_buttons_link_validation_stub_and_delete() -> None:
     assert "заглушка" in env.text()
     await env.send("42")
     assert any("Каталог · Категория · доступно позже" in b for b in env.buttons())
-    # Delete with confirmation.
+    # Card -> delete with confirmation.
     await env.press("Каталог · Категория · доступно позже")
+    assert "Кнопка рассылки" in env.text()
+    assert "Цель: 42" in env.text()
+    await env.press("🗑 Удалить")
     assert "Удалить кнопку?" in env.text()
     await env.press("Да, удалить")
     assert not any("Каталог" in b for b in env.buttons())
@@ -360,7 +394,7 @@ async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
 
 
 async def test_preview_failure_offers_retry_not_dead_end() -> None:
-    """F5/F6: a failed preview hides launch/edit and offers an explicit retry."""
+    """F5/F6: a failed preview hides launch (edit stays) and offers an explicit retry."""
     from aiogram.exceptions import TelegramAPIError
 
     tenant = _tenant("Shop", "shop")
@@ -371,10 +405,16 @@ async def test_preview_failure_offers_retry_not_dead_end() -> None:
     bot.send_message.side_effect = TelegramAPIError(Mock(), "telegram down")
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
     await _open(env, "📨 Рассылки")
-    await _reach_preview(env)
+    with capture_logs() as logs:
+        await _reach_preview(env)
+    entry = next(e for e in logs if e["event"] == "mailing_preview_send_failed")
+    assert entry["error_type"] == "TelegramAPIError"
+    assert "telegram down" in entry["detail"]
+    assert all("exc_info" not in e and "exception" not in e for e in logs)
     assert "🔄 Повторить предпросмотр" in env.buttons()
     assert "🚀 Запустить" not in env.buttons()
-    assert "✏️ Редактировать" not in env.buttons()
+    # Round 3 item 9: editing a DRAFT stays available even after a failed preview.
+    assert "✏️ Редактировать" in env.buttons()
     # Recover and retry -> preview succeeds, launch available.
     bot.send_message.side_effect = None
     bot.send_message.return_value = SimpleNamespace(message_id=9010)
@@ -408,11 +448,16 @@ async def test_preview_storage_error_offers_retry(monkeypatch: pytest.MonkeyPatc
     bot = AsyncMock()
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
     await _open(env, "📨 Рассылки")
-    await _reach_preview(env)
+    with capture_logs() as logs:
+        await _reach_preview(env)
+    assert any(
+        e["event"] == "mailing_preview_storage_failed" and e["error_type"] == "StorageError"
+        for e in logs
+    )
     assert "Хранилище недоступно" in env.text()
     assert "🔄 Повторить предпросмотр" in env.buttons()
     assert "🚀 Запустить" not in env.buttons()
-    assert "✏️ Редактировать" not in env.buttons()
+    assert "✏️ Редактировать" in env.buttons()
 
 
 async def test_retry_preview_deletes_old_message() -> None:
@@ -485,3 +530,179 @@ async def test_buttons_html_error_fallback_escapes_pending_notice(
     result = await buttons_ui.list_getter(manager)
     assert result["text"] == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
     assert "notice" not in manager.dialog_data
+
+
+async def test_draft_delete_confirmation_and_status_guard() -> None:
+    """Round 3 item 9: DRAFT delete with confirmation; non-DRAFT refused server-side."""
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
+    done = _mailing(tenant.id)
+    service = _service(tenant.id, mailings=[done, draft])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    # COMPLETED card: no delete button; a forged ml_delete callback is refused.
+    await env.press("✅ 12.12 00:00 · 4/5")
+    assert "🗑 Удалить" not in env.buttons()
+    await env.forge("back", "back", "ml_delete")
+    assert "Удалить рассылку?" not in env.text()
+    service.delete_mailing.assert_not_awaited()
+    await env.press("Назад")
+    # DRAFT card: delete -> confirm -> decline keeps it, confirm removes it.
+    await env.press("📝 12.12 00:00 · 0/0")
+    assert "🗑 Удалить" in env.buttons()
+    await env.press("🗑 Удалить")
+    assert "Удалить рассылку?" in env.text()
+    await env.press("Нет")
+    assert "Получателей" in env.text()
+    await env.press("🗑 Удалить")
+    await env.press("Да, удалить")
+    service.delete_mailing.assert_awaited_once_with(ACTOR, draft.id)
+    assert "Рассылка удалена." in env.text()
+    assert not any("📝" in b for b in env.buttons())
+
+
+async def test_draft_delete_permission_denied_keeps_mailing() -> None:
+    tenant = _tenant("Shop", "shop")
+    draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
+    service = _service(tenant.id, mailings=[draft])
+    service.delete_mailing.side_effect = PermissionDeniedError("denied", code="permission_denied")
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("🗑 Удалить")
+    await env.press("Да, удалить")
+    assert "Удалить рассылку?" in env.text()  # stays on the confirmation
+    assert "Рассылка удалена." not in env.text()
+
+
+async def test_button_edit_flow_reuses_create_windows() -> None:
+    """Round 3 item 10: card -> edit -> label/type/target -> update_button."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "🔘 Кнопки рассылок")
+    await env.press("➕ Добавить кнопку")
+    await env.send("Магазин")
+    await env.press("Ссылка")
+    await env.send("https://shop.example")
+    await env.press("Магазин · Ссылка")
+    assert "Название: Магазин" in env.text()
+    await env.press("✏️ Редактировать")
+    assert "Отправьте название кнопки" in env.text()
+    await env.send("Новый магазин")
+    await env.press("Ссылка")
+    await env.send("ftp://bad")
+    assert "Нужна ссылка" in env.text()
+    await env.send("https://new.example")
+    assert "Кнопка обновлена." in env.text()
+    # Two awaits: the invalid ftp target (refused) and the successful retry.
+    assert service.update_button.await_count == 2
+    service.create_button.assert_awaited_once()
+    assert any("Новый магазин · Ссылка" in b for b in env.buttons())
+
+
+async def test_button_card_escapes_html_and_foreign_id_rejected() -> None:
+    tenant = _tenant("Shop", "shop")
+    button = _button("<b>&", "link", "https://x.example/?a=1&b=2")
+    service = _service(tenant.id, buttons=[button])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "🔘 Кнопки рассылок")
+    # Forged row callback with a foreign button id: server re-check denies it.
+    await env.forge(button.id.hex, button.id.hex, uuid4().hex)
+    assert "Кнопка рассылки" not in env.text()
+    await env.press("<b>& · Ссылка")
+    assert "Название: &lt;b&gt;&amp;" in env.text()
+    assert "a=1&amp;b=2" in env.text()
+    assert env.messages.last_parse_mode == ParseMode.HTML
+
+
+async def test_delete_last_item_on_page_resets_to_first_page() -> None:
+    """Fix-wave C finding 1: deleting the only item of the last page must not leave
+    the list empty (page is reset before the next fetch)."""
+    tenant = _tenant("Shop", "shop")
+    rows = [_mailing(tenant.id) for _ in range(8)]
+    draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
+    service = _service(tenant.id, mailings=[*rows, draft])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(">")  # page 1 holds only the draft
+    assert "📝 12.12 00:00 · 0/0" in env.buttons()
+    await env.press("📝 12.12 00:00 · 0/0")
+    await env.press("🗑 Удалить")
+    await env.press("Да, удалить")
+    assert "Рассылка удалена." in env.text()
+    assert any("✅" in b for b in env.buttons())  # first page rendered, not empty
+    assert "<" not in env.buttons()
+
+
+async def test_media_received_logs_delete_and_download_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix-wave C findings 4/6: media branches log type, detail and actor/tenant."""
+    from aiogram.exceptions import TelegramAPIError
+
+    tenant_id = uuid4()
+    manager = SimpleNamespace(
+        dialog_data={},
+        start_data={"tenant_id": tenant_id.hex},
+        middleware_data={"event_from_user": SimpleNamespace(id=ACTOR)},
+        switch_to=AsyncMock(),
+    )
+    message = SimpleNamespace(delete=AsyncMock(side_effect=TelegramAPIError(Mock(), "del down")))
+    with capture_logs() as logs:
+        await ui.media_received(cast(Any, message), Mock(), cast(Any, manager))
+    entry = next(e for e in logs if e["event"] == "mailing_media_message_delete_failed")
+    assert entry["error_type"] == "TelegramAPIError"
+    assert "del down" in entry["detail"]
+    assert entry["actor"] == ACTOR
+    assert entry["tenant_id"] == str(tenant_id)
+    assert "Не удалось удалить сообщение" in manager.dialog_data["notice"]
+
+    message.delete = AsyncMock()
+
+    async def boom(_message: Any) -> Any:
+        raise TelegramAPIError(Mock(), "get_file down")
+
+    monkeypatch.setattr(ui, "_download_media", boom)
+    with capture_logs() as logs:
+        await ui.media_received(cast(Any, message), Mock(), cast(Any, manager))
+    entry = next(e for e in logs if e["event"] == "mailing_media_download_failed")
+    assert entry["error_type"] == "TelegramAPIError"
+    assert "get_file down" in entry["detail"]
+    assert entry["actor"] == ACTOR
+
+
+async def test_edit_marker_reset_by_enter_create() -> None:
+    """Fix-wave C finding 7: edit -> back -> create must not update the old button."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "🔘 Кнопки рассылок")
+    await env.press("Shop · Ссылка")
+    await env.press("✏️ Редактировать")
+    await env.press("Назад")
+    await env.press("➕ Добавить кнопку")
+    await env.send("Другая")
+    await env.press("Ссылка")
+    await env.send("https://other.example")
+    assert "Кнопка создана." in env.text()
+    service.update_button.assert_not_awaited()
+    service.create_button.assert_awaited_once()
+
+
+async def test_button_edit_stub_type_rejects_empty_target() -> None:
+    """Fix-wave C finding 7: non-link edit validates the target like create."""
+    tenant = _tenant("Shop", "shop")
+    stub = _button("Каталог", "category", "42")
+    service = _service(tenant.id, buttons=[stub])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "🔘 Кнопки рассылок")
+    await env.press("Каталог · Категория · доступно позже")
+    await env.press("✏️ Редактировать")
+    await env.send("Каталог 2")
+    await env.press("Категория")
+    await env.send("   ")
+    assert "Укажите цель кнопки" in env.text()
+    await env.send("43")
+    assert "Кнопка обновлена." in env.text()
+    assert stub.target_value == "43"

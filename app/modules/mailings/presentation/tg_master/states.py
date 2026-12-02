@@ -6,6 +6,7 @@ class MailingButtonsSG(StatesGroup):
     create_label = State()
     create_type = State()
     create_target = State()
+    card = State()
     confirm_delete = State()
 
 
@@ -17,6 +18,7 @@ class MailingsSG(StatesGroup):
     create_buttons = State()
     create_bot = State()
     preview = State()
+    confirm_delete = State()
 
 
 __all__ = ["MailingButtonsSG", "MailingsSG"]

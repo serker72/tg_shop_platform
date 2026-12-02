@@ -104,7 +104,7 @@ async def choose_button(callback: CallbackQuery, widget: Any, manager: DialogMan
         await callback.answer(_error(error))
         return
     manager.dialog_data["pending_button"] = button_id.hex
-    await manager.switch_to(MailingButtonsSG.confirm_delete)
+    await manager.switch_to(MailingButtonsSG.card)
 
 
 async def label_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -124,23 +124,50 @@ async def type_chosen(callback: CallbackQuery, widget: Any, manager: DialogManag
 async def target_received(
     message: Message, widget: Any, manager: DialogManager, value: str
 ) -> None:
+    edit_id = manager.dialog_data.get("edit_button")
     try:
         service = await _service(manager)
-        await service.create_button(
-            actor_id(manager),
-            _tenant(manager),
-            label=str(manager.dialog_data.get("draft_label", "")),
-            button_type=str(manager.dialog_data.get("draft_type", "")),
-            target_value=value,
-        )
+        label = str(manager.dialog_data.get("draft_label", ""))
+        button_type = str(manager.dialog_data.get("draft_type", ""))
+        if edit_id:
+            await service.update_button(
+                actor_id(manager),
+                _tenant(manager),
+                _uuid(edit_id),
+                label=label,
+                button_type=button_type,
+                target_value=value,
+            )
+        else:
+            await service.create_button(
+                actor_id(manager),
+                _tenant(manager),
+                label=label,
+                button_type=button_type,
+                target_value=value,
+            )
     except DomainError as error:
         set_notice(manager, _error(error))
         return
-    set_notice(manager, _("Кнопка создана."))
+    manager.dialog_data.pop("edit_button", None)
+    set_notice(manager, _("Кнопка обновлена.") if edit_id else _("Кнопка создана."))
     await manager.switch_to(MailingButtonsSG.list)
 
 
 async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    manager.dialog_data.pop("draft_label", None)
+    manager.dialog_data.pop("draft_type", None)
+    manager.dialog_data.pop("edit_button", None)
+    await manager.switch_to(MailingButtonsSG.create_label)
+
+
+async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Reuse the create flow (label -> type -> target); the id is re-checked by the service."""
+    pending = manager.dialog_data.get("pending_button")
+    if not pending:
+        await callback.answer(_error(DomainError(code="mailing_button_not_found")))
+        return
+    manager.dialog_data["edit_button"] = pending
     manager.dialog_data.pop("draft_label", None)
     manager.dialog_data.pop("draft_type", None)
     await manager.switch_to(MailingButtonsSG.create_label)
@@ -185,6 +212,29 @@ async def confirm_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
     return {"notice": compose(dialog_manager, ""), "prompt": _("Удалить кнопку?")}
 
 
+async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        button_id = _uuid(manager.dialog_data.get("pending_button"))
+        buttons = await service.list_buttons(actor_id(manager), _tenant(manager))
+        button = next((b for b in buttons if b.id == button_id), None)
+        if button is None:
+            raise EntityNotFoundError("Not found", code="mailing_button_not_found")
+    except DomainError as error:
+        return {"text": escape(compose(manager, _error(error))), "can_mutate": False}
+    return {
+        "text": compose_heading(
+            manager,
+            _("Кнопка рассылки"),
+            _("Название: {label}").format(label=button.label),
+            _("Тип: {type}").format(type=_type_label(button.button_type)),
+            _("Цель: {target}").format(target=button.target_value),
+        ),
+        "can_mutate": True,
+    }
+
+
 async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         "add": _("➕ Добавить кнопку"),
@@ -192,6 +242,8 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "back_root": _("« Назад"),
         "yes": _("Да, удалить"),
         "no": _("Нет"),
+        "edit": _("✏️ Редактировать"),
+        "delete": _("🗑 Удалить"),
     }
 
 
@@ -239,6 +291,20 @@ def buttons_dialog() -> Dialog:
             SwitchTo(back, id="back", state=MailingButtonsSG.list),
             state=MailingButtonsSG.create_target,
             getter=target_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Button(Format("{edit}"), id="mb_edit", on_click=enter_edit, when="can_mutate"),
+            SwitchTo(
+                Format("{delete}"),
+                id="mb_delete",
+                state=MailingButtonsSG.confirm_delete,
+                when="can_mutate",
+            ),
+            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            state=MailingButtonsSG.card,
+            parse_mode=ParseMode.HTML,
+            getter=card_getter,
         ),
         Window(
             Format("{notice}{prompt}"),

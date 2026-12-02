@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 10:32+0300\n"
+"POT-Creation-Date: 2026-12-02 11:49+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -387,6 +387,12 @@ msgstr ""
 msgid "Кнопка не найдена."
 msgstr ""
 
+msgid "Кнопка обновлена."
+msgstr ""
+
+msgid "Кнопка рассылки"
+msgstr ""
+
 msgid "Кнопка создана."
 msgstr ""
 
@@ -486,6 +492,10 @@ msgid "Название должно содержать от 1 до 128 симв
 msgstr ""
 
 msgid "Название не должно быть пустым."
+msgstr ""
+
+#, python-brace-format
+msgid "Название: {label}"
 msgstr ""
 
 msgid "Название: от 1 до 128 символов."
@@ -873,6 +883,9 @@ msgstr ""
 msgid "Рассылка поставлена в очередь."
 msgstr ""
 
+msgid "Рассылка удалена."
+msgstr ""
+
 msgid "Рассылка уже была запущена."
 msgstr ""
 
@@ -1061,6 +1074,10 @@ msgstr ""
 msgid "Тип действия"
 msgstr ""
 
+#, python-brace-format
+msgid "Тип: {type}"
+msgstr ""
+
 msgid "Товар"
 msgstr ""
 
@@ -1087,6 +1104,9 @@ msgid "Удалить магазин \"{name}\" ?"
 msgstr ""
 
 msgid "Удалить персональное право?"
+msgstr ""
+
+msgid "Удалить рассылку?"
 msgstr ""
 
 msgid "Удалить роль? Она будет снята со всех сотрудников."
@@ -1143,6 +1163,10 @@ msgid "Хранение файловых логов (дн.)"
 msgstr ""
 
 msgid "Хранилище недоступно. Повторите предпросмотр."
+msgstr ""
+
+#, python-brace-format
+msgid "Цель: {target}"
 msgstr ""
 
 msgid "Часовой пояс"

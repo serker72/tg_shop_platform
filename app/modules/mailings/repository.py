@@ -97,6 +97,11 @@ class MailingRepository:
         stmt = select(func.count()).select_from(Mailing).where(Mailing.tenant_id == tenant_id)
         return (await self._session.scalars(stmt)).one()
 
+    async def delete_mailing(self, mailing: Mailing) -> None:
+        """Hard delete; only DRAFT mailings reach this (no delivery rows exist yet)."""
+        await self._session.execute(delete(Mailing).where(Mailing.id == mailing.id))
+        await self._session.flush()
+
     # --- claim / heartbeat (R2-a) ----------------------------------------------------------
 
     async def claim(self, mailing_id: UUID, *, ttl_seconds: int, owner: UUID) -> Mailing | None:
