@@ -142,13 +142,12 @@ def _display_label(proxy: ProxySummary) -> str:
         return "—"
 
 
-def _details(proxy: ProxySummary) -> str:
-    moment = proxy.last_ban_at
+def _summary_lines(proxy: ProxySummary) -> str:
+    """Card lines without the ban moment: reused by the ban confirmation window."""
     userbot = proxy.purpose == PROXY_PURPOSE_USERBOT
     activity = "🟢" if proxy.status == PROXY_STATUS_ACTIVE else "⚪"
     return _(
-        "{purpose}\n{activity} {label}\n{address}\nштрафы: {strikes}\n"
-        "{kind}: {load}/{limit}\nбан: {ban}"
+        "{purpose}\n{activity} {label}\n{address}\nштрафы: {strikes}\n{kind}: {load}/{limit}"
     ).format(
         purpose=escape(_purpose_name(proxy.purpose)),
         activity=activity,
@@ -158,7 +157,17 @@ def _details(proxy: ProxySummary) -> str:
         kind=_("сессии") if userbot else _("боты"),
         load=proxy.bot_count,
         limit=proxy.bot_limit,
-        ban=moment.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC") if moment else "—",
+    )
+
+
+def _details(proxy: ProxySummary) -> str:
+    moment = proxy.last_ban_at
+    return (
+        _summary_lines(proxy)
+        + "\n"
+        + _("бан: {ban}").format(
+            ban=moment.astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC") if moment else "—"
+        )
     )
 
 
@@ -287,18 +296,14 @@ async def _confirmation(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
         or pending["updated_at"] != proxy.version.updated_at.isoformat()
     ):
         return {"text": _("Карточка прокси устарела. Повторите действие."), "confirmation": []}
-    question = (
-        _("Заблокировать прокси? Назначенные боты будут отвязаны.")
-        if pending["action"] == "ban"
-        else _("Вернуть прокси в активный пул?")
-    )
-    details = (
-        f"{_display_label(proxy)} · {escape(proxy.masked_url)}"
-        if pending["action"] == "ban"
-        else _details(proxy)
-    )
+    if pending["action"] == "ban":
+        lines = [hbold(_("Заблокировать прокси?")), _summary_lines(proxy)]
+        if proxy.bot_count:
+            lines.append(_("⚠️ После блокировки прокси все назначенные боты будут отвязаны!"))
+    else:
+        lines = [_("Вернуть прокси в активный пул?"), _details(proxy)]
     return {
-        "text": compose(manager, question, details),
+        "text": compose(manager, *lines),
         "confirmation": [(pending["token"], _("Да"))],
     }
 

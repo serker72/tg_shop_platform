@@ -162,6 +162,9 @@ class BotRunner:
                     proxy_failures += 1
                     if proxy_failures == self.failure_threshold:
                         await self._report_proxy_failure(self.proxy_id, exc)
+                        # Reset so a continuous failure series reports every N failures;
+                        # the per-window rate limit lives in the service (SET NX EX dedup).
+                        proxy_failures = 0
                 else:
                     proxy_failures = 0
                     log.warning("bot polling failed: %s", type(exc).__name__)

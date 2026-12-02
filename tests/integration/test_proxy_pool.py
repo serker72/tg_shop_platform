@@ -322,6 +322,33 @@ async def test_correlation_strike_when_others_ok(factory: Any, redis: Any) -> No
     assert pool.verdicts.snapshot()["strike"] == 1
 
 
+async def test_second_window_report_failure_quarantines_without_restart(
+    factory: Any, redis: Any
+) -> None:
+    """R-II.14: a continuous failure series reports every window (runtime resets its counter);
+    window 2 gives strike 2 -> quarantine + bots released, without a runner RESTART."""
+    pool = Pool(factory, redis, _settings(proxy_max_bots_per_ip=5))
+    (a, b), bots = await _seed(factory, 2, 2)
+    for bot in bots:
+        await pool.sql("UPDATE bots SET proxy_id = :p WHERE id = :bot", p=a, bot=bot)
+    await pool.tracker.mark_ok(b)  # real traffic of the second ACTIVE proxy (correlation)
+    await pool.tracker.mark_fail(a)
+    first = await pool.call("report_failure", a, TimeoutError())
+    assert first.verdict == "strike" and not first.released_bot_ids
+    # the dedup key carries a real TTL (SET NX EX): it expires on its own next window
+    assert 0 < await redis.ttl(strike_key(a)) <= 3600
+    # same window: the service-side SET NX EX dedup still holds
+    assert (await pool.call("report_failure", a, TimeoutError())).verdict == "deduplicated"
+    await redis.delete(strike_key(a))  # next window, no RESTART
+    second = await pool.call("report_failure", a, TimeoutError())
+    assert second.verdict == "strike"
+    assert set(second.released_bot_ids) == set(bots)
+    rows = await pool.sql("SELECT status, strike_count FROM proxies WHERE id = :p", p=a)
+    assert tuple(rows[0]) == ("quarantine", 2)
+    rows = await pool.sql("SELECT count(*) FROM bots WHERE proxy_id IS NOT NULL")
+    assert rows[0][0] == 0
+
+
 async def test_correlation_outage_when_all_fail(factory: Any, redis: Any) -> None:
     pool = Pool(factory, redis, _settings())
     (a, b), _ = await _seed(factory, 2, 0)

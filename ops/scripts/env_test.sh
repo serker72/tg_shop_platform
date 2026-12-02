@@ -358,7 +358,7 @@ k == "MASTER_BOT_PROXY_URL"  { print k "="; next }  # tests never use the real p
 k == "MASTER_BOT_USE_PROXY"  { print k "=false"; next }
 k == "ENCRYPTION_KEY"       { print k "=" key; next }
 k == "ENCRYPTION_KEYS_OLD"  { print k "="; next }
-k == "ALERT_TELEGRAM_BOT_TOKEN" || k == "ALERT_TELEGRAM_CHAT_ID" { print k "="; next }  # no test alerts to the real chat
+k == "ALERT_TELEGRAM_BOT_TOKEN" || k == "ALERT_TELEGRAM_CHAT_ID" || k == "ALERT_TELEGRAM_BOT_PROXY_URL" { print k "="; next }  # no test alerts to the real chat
 k == "APP_ENV_FILE"         { print k "=" tenv; next }
 k == "URGENTRY_BOOTSTRAP_PASSWORD"     { print k "=" gtpw; next }  # own test obs stack values
 k == "URGENTRY_BOOTSTRAP_PAT" { print k "=" gtpk; next }

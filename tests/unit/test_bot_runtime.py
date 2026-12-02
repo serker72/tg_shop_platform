@@ -414,6 +414,64 @@ async def test_proxy_failure_threshold_is_reported_once_and_counter_resets(
     assert statuses == ["starting", "running", "stopped"]
 
 
+async def test_proxy_failure_report_repeats_every_threshold_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Continuous network failures: the counter resets after each report (no RESTART needed);
+    the per-window rate limit is the service-side SET NX EX dedup, not the runner."""
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
+    failure = TelegramNetworkError(method, "proxy connection failed")
+    session = MockedSession(failure, failure, failure, failure, [])
+    proxy_id = uuid4()
+    marked_fail: list[object] = []
+    failures: list[Exception] = []
+    probes: list[str] = []
+
+    class Health:
+        async def mark_ok(self, value: Any) -> None:
+            pass
+
+        async def mark_fail(self, value: Any) -> None:
+            marked_fail.append(value)
+
+    async def probe(url: str) -> None:
+        probes.append(url)
+
+    async def on_failure(bot_id: Any, value: Any, error: Exception) -> None:
+        failures.append(error)
+
+    async def no_sleep(seconds: float) -> None:
+        pass
+
+    async def sink(status: str, error: str | None) -> None:
+        pass
+
+    monkeypatch.setattr("app.modules.bot_manager.runtime.probe_handshake", probe)
+    runner = BotRunner(
+        uuid4(),
+        42,
+        uuid4(),
+        TEST_TOKEN,
+        proxy_id,
+        "socks5://user:password@127.0.0.1:1",
+        Dispatcher(),
+        sink,
+        cast(Any, Health()),
+        on_failure,
+        failure_threshold=2,
+        session=session,
+    )
+    monkeypatch.setattr(runner, "_sleep", no_sleep)
+    runner.start()
+    try:
+        await asyncio.wait_for(session.polling.wait(), timeout=2)
+    finally:
+        await runner.stop()
+    assert marked_fail == [proxy_id, proxy_id]
+    assert probes == ["socks5://user:password@127.0.0.1:1"] * 2
+    assert failures == [failure, failure]
+
+
 async def test_supervisor_enforces_capacity_and_stop_is_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -800,7 +858,9 @@ async def test_polling_backoff_is_bounded_and_hook_errors_are_isolated(
         await runner.stop()
     assert delays == [1, 2, 4, 8, 16, 32] + [60] * 6 + [1]
     assert statuses == ["starting", "running", "stopped"]
-    assert reports == ([failure, failure] if use_proxy else [])
+    # threshold=1: every network failure reports (counter resets after each report);
+    # the per-window rate limit is the service-side SET NX EX dedup, not the runner.
+    assert reports == ([failure] * 13 if use_proxy else [])
     assert "private-" not in caplog.text
 
 

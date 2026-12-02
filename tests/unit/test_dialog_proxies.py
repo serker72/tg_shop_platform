@@ -526,7 +526,7 @@ async def test_proxy_add_errors_are_localized_without_echoing_input(
 @pytest.mark.parametrize(
     ("status", "button", "method", "question"),
     [
-        (PROXY_STATUS_ACTIVE, "Заблокировать", "ban", "Назначенные боты будут отвязаны."),
+        (PROXY_STATUS_ACTIVE, "Заблокировать", "ban", "Заблокировать прокси?"),
         (PROXY_STATUS_BANNED, "Активировать", "activate", "Вернуть прокси в активный пул?"),
     ],
 )
@@ -540,8 +540,13 @@ async def test_proxy_confirmation_cancel_and_old_nonce_cannot_apply(
     assert question in env.text()
     if method == "ban":
         assert env.text().splitlines() == [
-            f"Заблокировать прокси? {question}",
-            f"{proxy.label} · {_ADDRESS}",
+            "<b>Заблокировать прокси?</b>",
+            "Боты магазина",
+            "🟢 Тестовый прокси",
+            _ADDRESS,
+            "штрафы: 2",
+            "боты: 3/20",
+            "⚠️ После блокировки прокси все назначенные боты будут отвязаны!",
         ]
     else:
         assert env.text().splitlines() == [
@@ -589,6 +594,39 @@ async def test_proxy_confirmation_sends_original_version_after_concurrent_change
     assert _STALE in env.text()
     assert "Статус прокси обновлён." not in env.text()
     assert "internal stale version" not in env.text()
+
+
+@pytest.mark.parametrize("bot_count", [3, 0])
+async def test_ban_confirmation_repeats_card_lines_and_warns_only_with_bots(
+    proxy: ProxySummary, bot_count: int
+) -> None:
+    proxy = replace(proxy, bot_count=bot_count)
+    env, _ = await _open(proxy)
+    await _open_card(env, proxy)
+    await env.press("Заблокировать")
+    lines = [
+        "<b>Заблокировать прокси?</b>",
+        "Боты магазина",
+        "🟢 Тестовый прокси",
+        _ADDRESS,
+        "штрафы: 2",
+        f"боты: {bot_count}/20",
+    ]
+    if bot_count:
+        lines.append("⚠️ После блокировки прокси все назначенные боты будут отвязаны!")
+    assert env.text().splitlines() == lines
+    assert "бан:" not in env.text()
+    _assert_secret_is_hidden(env)
+
+
+async def test_ban_confirmation_hides_unsafe_legacy_label(proxy: ProxySummary) -> None:
+    legacy = replace(proxy, id=uuid4(), label=_SECRET, bot_count=0)
+    env, _ = await _open(legacy)
+    await _open_card(env, legacy)
+    await env.press("Заблокировать")
+    assert "🟢 —" in env.text().splitlines()
+    assert "⚠️" not in env.text()
+    _assert_secret_is_hidden(env)
 
 
 # --- task 13a: purpose and capacity (R-II.18) ----------------------------------------------
