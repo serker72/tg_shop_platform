@@ -394,6 +394,9 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
 применяет сервис `db_update` автоматически; `master_bot` и `bot_worker` ждут его успешного
 завершения — отдельный `make migrate` не нужен.
 
+Обновление с вехи I на веху II (особенности миграций, superuser):
+[docs/ops/upgrade-milestone-I-to-II.md](docs/ops/upgrade-milestone-I-to-II.md).
+
 #### 1 VPS
 
 1. **Остановка** — одной составной командой (порядок важен: агент → стек → observability):
