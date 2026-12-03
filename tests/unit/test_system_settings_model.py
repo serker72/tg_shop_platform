@@ -52,6 +52,8 @@ def test_server_defaults() -> None:
     assert server_default("user_activity_retention_months") == "3"
     assert server_default("audit_logs_retention_months") == "24"
     assert server_default("file_logs_retention_days") == "90"
+    assert server_default("global_requires_moderation") == "false"
+    assert getattr(TABLE.c.global_requires_moderation.default, "arg", None) is False
     assert DEFAULT_USER_ACTIVITY_RETENTION_MONTHS == 3
     assert DEFAULT_AUDIT_LOGS_RETENTION_MONTHS == 24
     for name in TABLE.c.keys():

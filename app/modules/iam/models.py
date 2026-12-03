@@ -30,7 +30,9 @@ from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
     "DEFAULT_LANGUAGE_CODE",
+    "DEFAULT_SHOP_CURRENCY",
     "LANGUAGE_CODE_PATTERN",
+    "SHOP_CURRENCIES",
     "PERMISSION_SLUG_PATTERN",
     "ROLE_SLUG_PATTERN",
     "SEED_LANGUAGES",
@@ -50,6 +52,10 @@ __all__ = [
 
 #: Global default language; mirrored (as literals) by the ``iam_tenants_languages`` revision.
 DEFAULT_LANGUAGE_CODE = "ru"
+#: Shop currencies (milestone III): one currency per shop, balance and purchases use it.
+#: Mirrored (as literals) by the ``tenant_currency`` revision.
+SHOP_CURRENCIES: tuple[str, ...] = ("RUB", "USD", "EUR")
+DEFAULT_SHOP_CURRENCY = "RUB"
 #: ``(code, name, is_default)`` rows seeded by the ``iam_tenants_languages`` revision.
 SEED_LANGUAGES: tuple[tuple[str, str, bool], ...] = (
     ("ru", "Русский", True),
@@ -87,6 +93,12 @@ class Tenant(BusinessEntity, Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     slug: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     timezone: Mapped[str] = mapped_column(IanaTimezone(), nullable=False, server_default="UTC")
+    #: Per-shop moderation flag (milestone III). Effective moderation is
+    #: ``system_settings.global_requires_moderation OR tenants.requires_moderation``;
+    #: the read logic arrives with task-06, this is only the column.
+    requires_moderation: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     @validates("timezone")
     def _validate_timezone(self, _key: str, value: str) -> str:
@@ -151,6 +163,11 @@ class TenantSettings(BaseEntity, Base):
     """
 
     __tablename__ = "tenant_settings"
+    __table_args__ = (
+        CheckConstraint(
+            f"currency IN ({', '.join(f'{c!r}' for c in SHOP_CURRENCIES)})", name="currency"
+        ),
+    )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -172,6 +189,14 @@ class TenantSettings(BaseEntity, Base):
     )
     is_notifications_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
+    )
+    #: Shop currency (milestone III, user decision): balance and purchases are kept
+    #: in it; CHECK limits the values to :data:`SHOP_CURRENCIES`.
+    currency: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default=DEFAULT_SHOP_CURRENCY,
+        server_default=text(f"'{DEFAULT_SHOP_CURRENCY}'"),
     )
     default_language_code: Mapped[str | None] = mapped_column(
         Text,

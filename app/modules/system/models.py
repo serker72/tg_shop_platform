@@ -75,6 +75,12 @@ class SystemSettings(TimestampMixin, Base):
     is_maintenance_mode: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    #: Platform-wide moderation flag (milestone III, task-04). Effective moderation is
+    #: this flag OR ``tenants.requires_moderation``; the super-admin switch and the read
+    #: logic arrive with task-06, this is only the column.
+    global_requires_moderation: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     iam_cache_ttl_seconds: Mapped[int] = mapped_column(
         Integer,
         nullable=False,

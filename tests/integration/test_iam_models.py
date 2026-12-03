@@ -102,6 +102,7 @@ SETTINGS_DEFAULT_COLUMNS = (
     "is_notifications_enabled",
     "faq",
     "extra",
+    "currency",
 )
 
 
@@ -331,7 +332,7 @@ async def test_tenant_settings_defaults(session: AsyncSession) -> None:
     query = text(f"SELECT {columns} FROM tenant_settings WHERE tenant_id = :t")  # noqa: S608
     orm_row = (await session.execute(query, {"t": orm_tenant.id})).one()
     raw_row = (await session.execute(query, {"t": raw_tenant.id})).one()
-    assert tuple(orm_row) == tuple(raw_row) == (False, True, True, False, True, {}, {})
+    assert tuple(orm_row) == tuple(raw_row) == (False, True, True, False, True, {}, {}, "RUB")
 
 
 # --- RBAC --------------------------------------------------------------------------------
@@ -773,6 +774,7 @@ def test_models_match_migrations(migrated_scratch_db: tuple[str, Query]) -> None
         "ck_languages_code_format",
         "ck_languages_default_is_live",
         "ck_tenants_slug_format",
+        "ck_tenant_settings_currency",
         "ck_permissions_slug_format",
         "ck_roles_slug_format",
         "ck_roles_system_is_live",

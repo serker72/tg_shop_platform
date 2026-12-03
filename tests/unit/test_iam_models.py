@@ -96,7 +96,7 @@ def test_checks() -> None:
         "ck_languages_code_format": "code ~ '^[a-z]{2,3}(-[a-z0-9]{2,8})?$'",
         "ck_languages_default_is_live": "NOT is_default OR (is_active AND NOT is_deleted)",
     }
-    assert _checks(SETTINGS) == {}
+    assert _checks(SETTINGS) == {"ck_tenant_settings_currency": "currency IN ('RUB', 'USD', 'EUR')"}
 
 
 @pytest.mark.parametrize(

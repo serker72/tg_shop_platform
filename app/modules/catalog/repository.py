@@ -1,0 +1,174 @@
+"""Catalog repositories (milestone III, task-04). They never commit: the caller owns
+the transaction. Hard DELETE of business entities is forbidden - only ``soft_delete``.
+
+Every business entity gets a scoped :class:`BaseRepository` descendant: the tenant
+filter is pushed into SQL through the physical ``tenant_id`` column
+(``tenant_column="tenant_id"``), pages are capped by ``MAX_SCOPED_LIMIT`` and report
+``truncated``. ``category_subcategories`` is a pure M2M link (the ``RolePermission``
+pattern: no ``BusinessEntity``, no timestamps), so it gets a plain link repository -
+``BaseRepository`` is not applicable to it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from operator import attrgetter
+from typing import Any, cast
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.catalog.models import (
+    Category,
+    CategorySubcategory,
+    Product,
+    ProductItem,
+    ProductPlacement,
+    Section,
+    Subcategory,
+)
+from app.shared_kernel.domain.base_entity import BusinessEntity
+from app.shared_kernel.domain.exceptions import EntityNotFoundError
+from app.shared_kernel.domain.tenant import TenantScope
+from app.shared_kernel.infrastructure.base_repository import BaseRepository, ScopedPage
+
+__all__ = [
+    "CategoryRepository",
+    "CategorySubcategoryRepository",
+    "ProductItemRepository",
+    "ProductPlacementRepository",
+    "ProductRepository",
+    "SectionRepository",
+    "SubcategoryRepository",
+]
+
+#: Post-read tenant verification accessor (every catalog business table has the column).
+_TENANT_OF = attrgetter("tenant_id")
+
+
+class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
+    """Tenant-scoped reads over the physical ``tenant_id`` column."""
+
+    async def list_for_tenant(
+        self,
+        scope: TenantScope,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        include_deleted: bool = False,
+    ) -> ScopedPage[T]:
+        """Page of the caller's tenant rows; foreign rows never enter the window."""
+        page = await self.list(
+            include_deleted=include_deleted,
+            limit=limit,
+            offset=offset,
+            scope=scope,
+            tenant_of=lambda row: cast(uuid.UUID, _TENANT_OF(row)),
+            tenant_column="tenant_id",
+        )
+        return cast(ScopedPage[T], page)
+
+
+class SectionRepository(_ScopedCatalogRepository[Section]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, Section)
+
+
+class CategoryRepository(_ScopedCatalogRepository[Category]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, Category)
+
+
+class SubcategoryRepository(_ScopedCatalogRepository[Subcategory]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, Subcategory)
+
+
+class ProductRepository(_ScopedCatalogRepository[Product]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, Product)
+
+
+class ProductPlacementRepository(_ScopedCatalogRepository[ProductPlacement]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, ProductPlacement)
+
+
+class ProductItemRepository(_ScopedCatalogRepository[ProductItem]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, ProductItem)
+
+
+class CategorySubcategoryRepository:
+    """Category <-> subcategory links: inserted and physically deleted (association
+    rows carry no history; the ``RolePermission`` precedent). Every read and unlink is
+    filtered by the caller's tenant in SQL."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def link(self, link: CategorySubcategory, *, scope: TenantScope) -> CategorySubcategory:
+        """Create a category <-> subcategory link of the caller's tenant.
+
+        Both parents must belong to the caller's tenant and be alive: a cross-tenant
+        link is refused with :class:`TenantIsolationError` (the FKs cannot see a tenant
+        mismatch), missing or soft-deleted parents raise ``EntityNotFoundError``.
+        """
+        scope.ensure_owns(link.tenant_id)
+        row = (
+            await self._session.execute(
+                select(Category.tenant_id, Subcategory.tenant_id).where(
+                    Category.id == link.category_id,
+                    Category.is_deleted.is_(False),
+                    Subcategory.id == link.subcategory_id,
+                    Subcategory.is_deleted.is_(False),
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise EntityNotFoundError("category or subcategory not found", code="entity_not_found")
+        scope.ensure_owns(row[0])
+        scope.ensure_owns(row[1])
+        self._session.add(link)
+        await self._session.flush()
+        return link
+
+    async def unlink(
+        self, category_id: uuid.UUID, subcategory_id: uuid.UUID, *, scope: TenantScope
+    ) -> bool:
+        """Remove one link of the caller's tenant; ``False`` when no row matched."""
+        result = await self._session.execute(
+            delete(CategorySubcategory).where(
+                CategorySubcategory.category_id == category_id,
+                CategorySubcategory.subcategory_id == subcategory_id,
+                CategorySubcategory.tenant_id == scope.tenant_id,
+            )
+        )
+        return bool(cast(Any, result).rowcount > 0)
+
+    async def subcategory_ids(
+        self, category_id: uuid.UUID, *, scope: TenantScope
+    ) -> Sequence[uuid.UUID]:
+        stmt = (
+            select(CategorySubcategory.subcategory_id)
+            .where(
+                CategorySubcategory.category_id == category_id,
+                CategorySubcategory.tenant_id == scope.tenant_id,
+            )
+            .order_by(CategorySubcategory.subcategory_id)
+        )
+        return (await self._session.scalars(stmt)).all()
+
+    async def category_ids(
+        self, subcategory_id: uuid.UUID, *, scope: TenantScope
+    ) -> Sequence[uuid.UUID]:
+        stmt = (
+            select(CategorySubcategory.category_id)
+            .where(
+                CategorySubcategory.subcategory_id == subcategory_id,
+                CategorySubcategory.tenant_id == scope.tenant_id,
+            )
+            .order_by(CategorySubcategory.category_id)
+        )
+        return (await self._session.scalars(stmt)).all()
