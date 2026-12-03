@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from aiogram.fsm.state import State, StatesGroup
 
-__all__ = ["CatalogSG"]
+__all__ = ["CatalogSG", "ItemsSG"]
 
 
 class CatalogSG(StatesGroup):
@@ -38,3 +38,11 @@ class CatalogSG(StatesGroup):
     placement_bulk_prices = State()
     bulk = State()
     bulk_prices = State()
+
+
+class ItemsSG(StatesGroup):
+    list = State()
+    upload = State()
+    pending = State()
+    card = State()
+    description = State()

@@ -86,6 +86,7 @@ def _error_messages() -> dict[str, str]:
         "system_settings_missing": _(
             "Системные настройки не инициализированы. Обратитесь к администратору."
         ),
+        "invalid_moderation_flag": _("Некорректное значение флага модерации."),
     }
 
 
@@ -133,6 +134,8 @@ def _field_title(field: str) -> str:
 def _texts() -> dict[str, Any]:
     return {
         **nav_texts(),
+        "can_global": False,
+        "btn_global_moderation": _("Глобальная модерация"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
@@ -146,10 +149,15 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     except DomainError as error:
         return {**data, "allowed": False, "text": compose(dialog_manager, error_text(error.code))}
     on = bool(settings.is_maintenance_mode)
+    global_on = bool(getattr(settings, "global_requires_moderation", False))
+    is_super = snapshot_of(dialog_manager).is_superuser
     lines = [
         _("Системные настройки"),
         "",
         _("Технические работы: {state}").format(state=_("включены") if on else _("выключены")),
+        _("Глобальная модерация: {state}").format(
+            state=_("включена") if global_on else _("выключена")
+        ),
         f"{_field_title('ttl')}: {settings.iam_cache_ttl_seconds}",
         f"{_field_title('ua')}: {settings.user_activity_retention_months}",
         f"{_field_title('audit')}: {settings.audit_logs_retention_months}",
@@ -158,8 +166,12 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     return {
         **data,
         "allowed": True,
+        "can_global": is_super,
         "text": compose_heading(dialog_manager, lines[0], *lines[1:]),
         "btn_maintenance": _("Выключить техработы") if on else _("Включить техработы"),
+        "btn_global_moderation": (
+            _("Выключить глобальную модерацию") if global_on else _("Включить глобальную модерацию")
+        ),
     }
 
 
@@ -252,6 +264,25 @@ async def _on_confirm(callback: CallbackQuery, button: Button, manager: DialogMa
     enabled = target
     actor = actor_id(manager)
     await mutate(manager, SystemSettingsService, lambda s: s.set_maintenance(actor, enabled))
+    await manager.switch_to(SettingsSG.main)
+
+
+async def _on_global_moderation(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    if not snapshot_of(manager).is_superuser:  # server-side, not just visibility
+        await _deny(callback)
+        return
+    try:
+        settings = await (await resolve(manager, SystemSettingsService)).get()
+    except DomainError as error:
+        await callback.answer(error_text(error.code))
+        return
+    enabled = not bool(getattr(settings, "global_requires_moderation", False))
+    actor = actor_id(manager)
+    await mutate(
+        manager, SystemSettingsService, lambda s: s.set_global_requires_moderation(actor, enabled)
+    )
     await manager.switch_to(SettingsSG.main)
 
 
@@ -352,6 +383,12 @@ def settings_dialog() -> Dialog:
                 *(
                     Button(Format(f"{{btn_{field}}}"), id=field, on_click=_on_edit, when="allowed")
                     for field in FIELDS
+                ),
+                Button(
+                    Format("{btn_global_moderation}"),
+                    id="global_moderation",
+                    on_click=_on_global_moderation,
+                    when="can_global",
                 ),
             ),
             Cancel(Format("{btn_back}")),

@@ -41,6 +41,8 @@ from app.modules.iam.presentation.tg_master.common import (
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import TenantsSG
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
+from app.modules.system.service import SystemSettingsService
+from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
@@ -244,8 +246,21 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     ]
     language = getattr(settings, _LANGUAGE_FIELD, None)
     manage = _can_manage(dialog_manager)
+    shop_on = bool(getattr(found[0], "requires_moderation", False))
+    global_on = False
+    try:
+        system = await resolve(dialog_manager, SystemSettingsService)
+        global_on = bool(getattr(await system.get(), "global_requires_moderation", False))
+    except DomainError:
+        global_on = False
+    lines = [
+        _("Настройки магазина"),
+        _("Модерация: {state}").format(state=_("включена") if shop_on else _("выключена")),
+    ]
+    if global_on:
+        lines.append(_("Модерация принудительно включена глобально"))
     return {
-        "text": compose(dialog_manager, _("Настройки магазина")),
+        "text": compose(dialog_manager, *lines),
         "flags": flags,
         "chats": chats,
         "btn_language": f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}",
@@ -255,6 +270,8 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
             else ""
         ),
         "can_timezone": manage,
+        "can_shop_moderation": manage,
+        "btn_shop_moderation": (_("Выключить модерацию") if shop_on else _("Включить модерацию")),
         **nav_texts(),
     }
 
@@ -504,6 +521,20 @@ async def _update_settings(manager: DialogManager, changes: dict[str, Any]) -> b
         manager, TenantAdminService, lambda s: s.update_settings(actor, tenant_id, changes)
     )
     return outcome.ok
+
+
+async def on_shop_moderation(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    found = await _current(manager)
+    if found is None or not _can_manage(manager):
+        set_notice(manager, error_text("tenant_not_found"))
+        return
+    enabled = not bool(getattr(found[0], "requires_moderation", False))
+    actor, tenant_id = actor_id(manager), found[0].id
+    await mutate(
+        manager, TenantAdminService, lambda s: s.set_requires_moderation(actor, tenant_id, enabled)
+    )
 
 
 async def on_flag(callback: CallbackQuery, widget: Any, manager: DialogManager, item: str) -> None:
@@ -794,6 +825,12 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 _select("t_flag", "flags", on_flag),
+                Button(
+                    Format("{btn_shop_moderation}"),
+                    id="t_shop_moderation",
+                    on_click=on_shop_moderation,
+                    when="can_shop_moderation",
+                ),
                 SwitchTo(Format("{btn_language}"), id="t_lang", state=TenantsSG.language),
                 _timezone_nav(
                     "{btn_timezone}", "t_timezone", TenantsSG.timezone_presets, when="can_timezone"

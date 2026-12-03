@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-03 19:48+0300\n"
+"POT-Creation-Date: 2026-12-03 21:23+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -109,6 +109,9 @@ msgstr ""
 msgid "Активность: вкл/выкл"
 msgstr ""
 
+msgid "Архивировать можно только доступную единицу."
+msgstr ""
+
 msgid "Без изменений."
 msgstr ""
 
@@ -157,6 +160,9 @@ msgid "Боты магазина будут запущены автоматич�
 msgstr "Боты магазина будут запущены автоматически."
 
 msgid "Бухгалтерия"
+msgstr ""
+
+msgid "В архив"
 msgstr ""
 
 msgid "В конец"
@@ -238,6 +244,9 @@ msgstr ""
 msgid "Введите описание"
 msgstr ""
 
+msgid "Введите описание («-» — очистить)"
+msgstr ""
+
 msgid "Введите положительное число: только цифры, без пробелов и знаков."
 msgstr ""
 
@@ -254,6 +263,12 @@ msgid "Ввести токен"
 msgstr ""
 
 msgid "Вернуть прокси в активный пул?"
+msgstr ""
+
+msgid "Включить глобальную модерацию"
+msgstr ""
+
+msgid "Включить модерацию"
 msgstr ""
 
 msgid ""
@@ -322,6 +337,12 @@ msgstr ""
 msgid "Выбрано: {count}"
 msgstr ""
 
+msgid "Выключить глобальную модерацию"
+msgstr ""
+
+msgid "Выключить модерацию"
+msgstr ""
+
 msgid "Выключить режим технических работ?"
 msgstr ""
 
@@ -332,6 +353,13 @@ msgid "Выплаты"
 msgstr ""
 
 msgid "Где действует право: во всех магазинах или в одном?"
+msgstr ""
+
+msgid "Глобальная модерация"
+msgstr ""
+
+#, python-brace-format
+msgid "Глобальная модерация: {state}"
 msgstr ""
 
 msgid "Глобальное право нельзя переопределить для магазина."
@@ -399,6 +427,24 @@ msgstr ""
 msgid "Доступно в следующих версиях."
 msgstr ""
 
+msgid "Единиц пока нет."
+msgstr ""
+
+msgid "Единица должна содержать медиа (фото или видео)."
+msgstr ""
+
+msgid "Единица не найдена."
+msgstr ""
+
+msgid "Единица товара"
+msgstr ""
+
+msgid "Единицы"
+msgstr ""
+
+msgid "Единицы товара"
+msgstr ""
+
 #, python-brace-format
 msgid "Ещё в магазинах вне вашей области: {count}"
 msgstr ""
@@ -417,6 +463,10 @@ msgid "Заблокировать прокси?"
 msgstr ""
 
 msgid "Заказы"
+msgstr ""
+
+#, python-brace-format
+msgid "Закреплена: {f}"
 msgstr ""
 
 msgid "Запретить"
@@ -594,6 +644,13 @@ msgstr "Модератор"
 msgid "Модераторы"
 msgstr ""
 
+msgid "Модерация принудительно включена глобально"
+msgstr ""
+
+#, python-brace-format
+msgid "Модерация: {state}"
+msgstr ""
+
 #, python-brace-format
 msgid "Модуль: {module}. Отметьте права и нажмите «Сохранить»."
 msgstr ""
@@ -662,6 +719,9 @@ msgstr ""
 msgid "Не удалось отправить предпросмотр. Повторите."
 msgstr ""
 
+msgid "Не удалось скачать файл из Telegram. Повторите ввод."
+msgstr ""
+
 msgid "Не удалось сохранить, повторите попытку."
 msgstr ""
 
@@ -696,6 +756,9 @@ msgid "Некорректное действие, повторите."
 msgstr ""
 
 msgid "Некорректное значение настройки."
+msgstr ""
+
+msgid "Некорректное значение флага модерации."
 msgstr ""
 
 msgid "Некорректное значение, попробуйте ещё раз."
@@ -749,6 +812,9 @@ msgstr ""
 msgid "Неоднозначное местное время ({timezone}). Укажите числовое смещение UTC."
 msgstr "Неоднозначное местное время ({timezone}). Укажите числовое смещение UTC."
 
+msgid "Неподдерживаемый тип медиа."
+msgstr ""
+
 msgid "Нет"
 msgstr ""
 
@@ -785,6 +851,9 @@ msgstr ""
 msgid "Нужна ссылка http(s), например https://example.com."
 msgstr ""
 
+msgid "Нужно фото или видео."
+msgstr ""
+
 msgid "Нужно фото, видео, GIF или файл."
 msgstr ""
 
@@ -804,6 +873,9 @@ msgstr ""
 msgid "Общие права"
 msgstr ""
 
+msgid "Одобрить"
+msgstr ""
+
 msgid "Операция недоступна."
 msgstr ""
 
@@ -817,7 +889,15 @@ msgid "Описание слишком длинное."
 msgstr ""
 
 #, python-brace-format
+msgid "Описание: {d}"
+msgstr ""
+
+#, python-brace-format
 msgid "Описание: {text}"
+msgstr ""
+
+#, python-brace-format
+msgid "Опубликована: {f}"
 msgstr ""
 
 msgid "Оставить текущего"
@@ -830,6 +910,9 @@ msgid "Оставить текущее медиа"
 msgstr ""
 
 msgid "Отзывы"
+msgstr ""
+
+msgid "Отклонить"
 msgstr ""
 
 msgid "Отмена"
@@ -875,6 +958,9 @@ msgstr ""
 msgid "Отправьте токен"
 msgstr ""
 
+msgid "Отправьте фото или видео единицы (альбом — одной группой)"
+msgstr ""
+
 msgid "Отправьте фото карточки товара"
 msgstr ""
 
@@ -882,6 +968,12 @@ msgid "Отправьте фото/видео/GIF/файл или нажмите
 msgstr ""
 
 msgid "Очередь недоступна, попробуйте позже."
+msgstr ""
+
+msgid "Очередь одобрения"
+msgstr ""
+
+msgid "Очередь пуста."
 msgstr ""
 
 msgid "Очистить"
@@ -1034,6 +1126,9 @@ msgstr ""
 msgid "Право: {name}"
 msgstr ""
 
+msgid "Превью недоступно."
+msgstr ""
+
 msgid "Предзаказы"
 msgstr ""
 
@@ -1052,6 +1147,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Причина: от 1 до {max} символов."
+msgstr ""
+
+msgid "Проданная единица неизменяема."
 msgstr ""
 
 msgid "Прокси"
@@ -1343,6 +1441,10 @@ msgstr "Тип действия"
 msgid "Тип: {type}"
 msgstr ""
 
+#, python-brace-format
+msgid "Тип: {t} / статус: {s}"
+msgstr ""
+
 msgid "Товар"
 msgstr ""
 
@@ -1410,6 +1512,9 @@ msgid "Уменьшать ёмкость ниже текущей занятос�
 msgstr ""
 
 msgid "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
+msgstr ""
+
+msgid "Файл слишком большой (до 10 МБ)."
 msgstr ""
 
 msgid "Файл слишком большой (фото до 10 МБ)."
@@ -1529,6 +1634,9 @@ msgstr ""
 msgid "вкл"
 msgstr ""
 
+msgid "включена"
+msgstr ""
+
 msgid "включены"
 msgstr ""
 
@@ -1540,6 +1648,9 @@ msgid "выдал: {who}"
 msgstr ""
 
 msgid "выкл"
+msgstr ""
+
+msgid "выключена"
 msgstr ""
 
 msgid "выключены"
@@ -1658,6 +1769,9 @@ msgstr ""
 msgid "➕ Добавить прокси"
 msgstr ""
 
+msgid "➕ Загрузить"
+msgstr ""
+
 msgid "➕ Новая рассылка"
 msgstr ""
 
@@ -1665,6 +1779,9 @@ msgid "➕ Разместить"
 msgstr ""
 
 msgid "📋 Копировать"
+msgstr ""
+
+msgid "📌 Закрепить: вкл/выкл"
 msgstr ""
 
 msgid "📨 Рассылки"
@@ -1874,5 +1991,8 @@ msgstr ""
 #~ msgstr ""
 
 #~ msgid "Элемент не найдено."
+#~ msgstr ""
+
+#~ msgid "Отправьте фото или видео единицы"
 #~ msgstr ""
 

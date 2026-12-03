@@ -158,6 +158,17 @@ class ProductItemRepository(_ScopedCatalogRepository[ProductItem]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, ProductItem)
 
+    async def get_locked(self, item_id: uuid.UUID) -> ProductItem | None:
+        """``SELECT ... FOR UPDATE`` with ``populate_existing`` so a concurrent purchase
+        (task-08) cannot flip the row to SOLD between the check and the mutation."""
+        stmt = (
+            select(ProductItem)
+            .where(ProductItem.id == item_id, ProductItem.is_deleted.is_(False))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return await self._session.scalar(stmt)
+
 
 class CategorySubcategoryRepository:
     """Category <-> subcategory links: inserted and physically deleted (association

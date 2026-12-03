@@ -63,7 +63,14 @@ STAFF_READER = PermissionSnapshot(
 
 
 def _tenant(name: str, slug: str, *, deleted: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid4(), name=name, slug=slug, is_active=True, is_deleted=deleted)
+    return SimpleNamespace(
+        id=uuid4(),
+        name=name,
+        slug=slug,
+        is_active=True,
+        is_deleted=deleted,
+        requires_moderation=False,
+    )
 
 
 def make_role(
@@ -263,6 +270,7 @@ class Env:
         proxy_pool_service: Any | None = None,
         mailing_service: Any | None = None,
         catalog_service: Any | None = None,
+        items_service: Any | None = None,
         storage: Any | None = None,
         bot: Any | None = None,
         click_log: Any | None = None,
@@ -280,6 +288,9 @@ class Env:
             create=self._create,
             update=self._rename,
             set_timezone=lambda actor, tenant_id, timezone: self._set(tenant_id, timezone=timezone),
+            set_requires_moderation=lambda actor, tenant_id, enabled: self._set(
+                tenant_id, requires_moderation=enabled
+            ),
             restore=lambda actor, tenant_id: self._set(tenant_id, is_deleted=False),
             deactivate=lambda actor, tenant_id: self._set(tenant_id, is_active=False),
             update_settings=self._update_settings,
@@ -309,12 +320,16 @@ class Env:
             user_activity_retention_months=3,
             audit_logs_retention_months=24,
             file_logs_retention_days=90,
+            global_requires_moderation=False,
         )
         settings_row = self.system_settings
         self.system = Recorder(
             get=lambda: settings_row,
             set_maintenance=lambda actor, on: setattr(settings_row, "is_maintenance_mode", on),
             set_iam_cache_ttl=lambda actor, v: setattr(settings_row, "iam_cache_ttl_seconds", v),
+            set_global_requires_moderation=lambda actor, on: setattr(
+                settings_row, "global_requires_moderation", on
+            ),
             set_retention=self._set_retention,
             set_file_logs_retention_days=lambda actor, v: setattr(
                 settings_row, "file_logs_retention_days", v
@@ -323,6 +338,7 @@ class Env:
         from app.modules.bot_manager.proxy_service import ProxyPoolService
         from app.modules.bot_manager.service import BotControlService
         from app.modules.catalog.service import CatalogService
+        from app.modules.catalog.service_items import CatalogItemsService
         from app.modules.logging.presentation.tg_master.logs import StaffTimezoneReader
         from app.modules.mailings.service import MailingService
         from app.shared_kernel.domain.storage import StorageService
@@ -349,6 +365,7 @@ class Env:
                 ),
                 MailingService: mailing_service,
                 CatalogService: catalog_service,
+                CatalogItemsService: items_service,
                 StorageService: storage,
                 TenantAdminService: self.tenants,
                 UserAdminService: self.user_service,

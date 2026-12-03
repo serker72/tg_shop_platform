@@ -22,6 +22,7 @@ from app.shared_kernel.domain.exceptions import StorageError
 
 __all__ = [
     "StorageConflictError",
+    "StorageError",
     "StorageObjectNotFoundError",
     "StorageService",
     "StorageUnavailableError",

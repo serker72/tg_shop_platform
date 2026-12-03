@@ -733,6 +733,34 @@ class TenantAdminService(_AdminService):
         await self._invalidate(everything=True)
         return tenant
 
+    async def set_requires_moderation(
+        self, actor_telegram_id: int, tenant_id: UUID, enabled: bool
+    ) -> Tenant:
+        """Shop-level moderation flag (``tenants.requires_moderation``); ``tenants.manage``.
+
+        The effective moderation is global OR this flag: a global True cannot be turned
+        off here (the UI shows a forced-on indicator). Audit ``settings_change``."""
+        async with self._transaction():
+            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            if not isinstance(enabled, bool):
+                raise ValidationError("enabled must be bool", code=INVALID_SETTINGS)
+            tenant = await self._live_tenant(tenant_id, for_update=True)
+            if tenant.requires_moderation == enabled:
+                raise _NoChange
+            before = tenant.requires_moderation
+            tenant.requires_moderation = enabled
+            await self._session.flush()
+            await self._audit(
+                actor_telegram_id,
+                "settings_change",
+                entity_type="tenant",
+                entity_id=tenant.id,
+                tenant_id=tenant_id,
+                before={"requires_moderation": before},
+                after={"requires_moderation": enabled},
+            )
+        return tenant
+
     async def update_settings(
         self, actor_telegram_id: int, tenant_id: UUID, changes: Mapping[str, Any]
     ) -> TenantSettings:

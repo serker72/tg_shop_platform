@@ -55,7 +55,7 @@ from app.modules.system.models import (
     SystemSettings,
 )
 from app.modules.system.repository import SystemSettingsRepository
-from app.shared_kernel.domain.exceptions import DomainError, ValidationError
+from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError, ValidationError
 
 __all__ = [
     "IAM_CACHE_TTL_SECONDS_MAX",
@@ -143,6 +143,7 @@ def _state(settings: SystemSettings) -> dict[str, Any]:
         "user_activity_retention_months": settings.user_activity_retention_months,
         "audit_logs_retention_months": settings.audit_logs_retention_months,
         "file_logs_retention_days": settings.file_logs_retention_days,
+        "global_requires_moderation": settings.global_requires_moderation,
     }
 
 
@@ -238,6 +239,26 @@ class SystemSettingsService:
             actor_telegram_id,
             "system.settings.file_logs_retention",
             {"file_logs_retention_days": value},
+        )
+        await self._publish()
+        return settings
+
+    async def set_global_requires_moderation(
+        self, actor_telegram_id: int, enabled: bool
+    ) -> SystemSettings:
+        """Global moderation toggle: super-admin ONLY, checked on the server (not just
+        button visibility). A settings.manage holder who is not a superuser is refused."""
+        if not isinstance(enabled, bool):
+            raise ValidationError("enabled must be bool", code="invalid_moderation_flag")
+        snapshot = await self._permissions.get_snapshot(actor_telegram_id)
+        if not snapshot.is_superuser:
+            raise PermissionDeniedError(
+                "system.settings.global_moderation", code="permission_denied"
+            )
+        settings = await self._change(
+            actor_telegram_id,
+            "system.settings.global_moderation",
+            {"global_requires_moderation": enabled},
         )
         await self._publish()
         return settings

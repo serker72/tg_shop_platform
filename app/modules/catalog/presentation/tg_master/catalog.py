@@ -28,7 +28,7 @@ from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, Swit
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
-from app.modules.catalog.presentation.tg_master.states import CatalogSG
+from app.modules.catalog.presentation.tg_master.states import CatalogSG, ItemsSG
 from app.modules.catalog.service import NAME_MAX_CHARS, CatalogService, parse_price
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -85,6 +85,12 @@ def _error_messages() -> dict[str, str]:
         "catalog_save_failed": _("Не удалось сохранить, повторите попытку."),
         "tenant_mismatch": _("Нет доступа."),
         "entity_not_found": _("Элемент не найден."),
+        "media_required": _("Единица должна содержать медиа (фото или видео)."),
+        "invalid_media": _("Неподдерживаемый тип медиа."),
+        "item_sold": _("Проданная единица неизменяема."),
+        "item_not_found": _("Единица не найдена."),
+        "media_too_large": _("Файл слишком большой (до 10 МБ)."),
+        "item_not_available": _("Архивировать можно только доступную единицу."),
     }
 
 
@@ -118,6 +124,8 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "btn_copy_apply": _("📋 Копировать"),
         "btn_bulk_activate": _("Активировать выбранные"),
         "btn_bulk_deactivate": _("Деактивировать выбранные"),
+        "btn_items": _("Единицы"),
+        "btn_pending": _("Очередь одобрения"),
         **nav_texts(),
         **extra,
     }
@@ -235,8 +243,32 @@ async def main_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "btn_categories": _("Категории"),
         "btn_subcategories": _("Подкатегории"),
         "btn_products": _("Товары"),
+        "btn_pending": _("Очередь одобрения"),
         **nav_texts(),
     }
+
+
+async def on_open_pending(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        tenant_id = _tenant(manager)
+        await _service(manager)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        return
+    await manager.start(ItemsSG.pending, data={"tenant_id": str(tenant_id)})
+
+
+async def on_open_items(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        tenant_id = _tenant(manager)
+        product_id = _need_id(manager, "product_id")
+        await _service(manager)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        return
+    await manager.start(
+        ItemsSG.list, data={"tenant_id": str(tenant_id), "product_id": str(product_id)}
+    )
 
 
 # --- sections ------------------------------------------------------------------------------
@@ -791,6 +823,7 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         "btn_media": _("Медиа карточки"),
         "btn_unlimited": _("♾ Бесконечный: вкл/выкл"),
         "btn_placements": _("Размещения"),
+        "btn_items": _("Единицы"),
         **nav_texts(),
     }
 
@@ -1475,6 +1508,12 @@ def catalog_dialog() -> Dialog:
                     state=CatalogSG.products,
                     when="can_sections",
                 ),
+                Button(
+                    Format("{btn_pending}"),
+                    id="cat_pending",
+                    on_click=on_open_pending,
+                    when="can_sections",
+                ),
                 Cancel(Format("{btn_back}"), id="cat_back"),
             ),
             state=CatalogSG.main,
@@ -1707,6 +1746,12 @@ def catalog_dialog() -> Dialog:
                     Format("{btn_placements}"),
                     id="pc_placements",
                     state=CatalogSG.placements,
+                    when="can_edit",
+                ),
+                Button(
+                    Format("{btn_items}"),
+                    id="pc_items",
+                    on_click=on_open_items,
                     when="can_edit",
                 ),
                 Button(
