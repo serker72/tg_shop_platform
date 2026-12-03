@@ -25,6 +25,7 @@ from app.entrypoints.master_bot.texts import Texts
 from app.modules.bot_manager.presentation.tg_master import bots_dialog
 from app.modules.bot_manager.presentation.tg_master.proxies import proxies_dialog
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG, ProxiesSG
+from app.modules.catalog.presentation.tg_master import catalog_dialog
 from app.modules.iam.permissions import (
     LOGS_VIEW,
     PROXIES_MANAGE,
@@ -193,5 +194,6 @@ def build_menu_router() -> Router:
     router.include_router(proxies_dialog())
     router.include_router(buttons_dialog())
     router.include_router(mailings_dialog())
+    router.include_router(catalog_dialog())
     router.callback_query.register(_preview_stub, F.data.startswith("preview_btn:"))
     return router

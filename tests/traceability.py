@@ -510,6 +510,25 @@ _ITEMS: tuple[Requirement, ...] = (
         "manual",
     ),
     Requirement(
+        "R-III.1",
+        "Торговый контур: каталог, витрина, покупка",
+        "Каталог управляется в Master Bot с правами и tenant-изоляцией; витрина продаёт "
+        "товары с оплатой из баланса; покупка атомарна, леджер идемпотентен.",
+        "Веха III: task-04 — схема (test_catalog_models.py); task-05 — админка каталога "
+        "(test_catalog_admin.py, test_dialog_catalog.py, test_catalog_service.py); "
+        "витрина/покупка/леджер — task-07/08, BTCPay — task-09.",
+    ),
+    Requirement(
+        "R-III.4",
+        "Мультиязычность каталога (задел под IV)",
+        "Локализуемые поля каталога — JSONB {lang: text}; запись идёт в ключ дефолтного "
+        "языка магазина, чтение — через get_localized; включение переводов в IV не "
+        "требует миграций таблиц каталога.",
+        "Веха III: test_localization.py (get_localized), test_catalog_models.py (JSONB "
+        "i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в дефолтный "
+        "ключ). UI переводов и автоперевод — IV.",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "

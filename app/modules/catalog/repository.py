@@ -31,7 +31,11 @@ from app.modules.catalog.models import (
 from app.shared_kernel.domain.base_entity import BusinessEntity
 from app.shared_kernel.domain.exceptions import EntityNotFoundError
 from app.shared_kernel.domain.tenant import TenantScope
-from app.shared_kernel.infrastructure.base_repository import BaseRepository, ScopedPage
+from app.shared_kernel.infrastructure.base_repository import (
+    MAX_SCOPED_LIMIT,
+    BaseRepository,
+    ScopedPage,
+)
 
 __all__ = [
     "CategoryRepository",
@@ -69,6 +73,38 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
         )
         return cast(ScopedPage[T], page)
 
+    async def list_filtered(
+        self, scope: TenantScope, *conditions: Any, limit: int = MAX_SCOPED_LIMIT
+    ) -> ScopedPage[T]:
+        """Tenant-scoped page with extra SQL filters applied BEFORE the window.
+
+        Filtering after pagination would hide matching rows beyond the cap and silently
+        drop them; here the tenant + conditions are in the WHERE, so ``truncated`` is
+        honest (one extra row is fetched to detect it).
+        """
+        cap = min(limit, MAX_SCOPED_LIMIT)
+        stmt = (
+            self._base_stmt()
+            .where(cast(Any, self._model).tenant_id == scope.tenant_id, *conditions)
+            .order_by(self._model.created_at, self._model.id)
+            .limit(cap + 1)
+        )
+        rows = list((await self._session.scalars(stmt)).all())
+        # Defense-in-depth: re-verify each row's tenant post-read (BaseRepository.list pattern).
+        for row in rows[:cap]:
+            scope.ensure_owns(cast(uuid.UUID, _TENANT_OF(row)))
+        return ScopedPage(rows=rows[:cap], truncated=len(rows) > cap, limit=cap)
+
+    async def list_by_ids(self, scope: TenantScope, ids: Sequence[uuid.UUID]) -> Sequence[T]:
+        """Batch fetch of the caller's tenant rows by id (IN query, no N+1)."""
+        if not ids:
+            return []
+        stmt = self._base_stmt().where(
+            cast(Any, self._model).tenant_id == scope.tenant_id,
+            self._model.id.in_(ids),
+        )
+        return (await self._session.scalars(stmt)).all()
+
 
 class SectionRepository(_ScopedCatalogRepository[Section]):
     def __init__(self, session: AsyncSession) -> None:
@@ -78,6 +114,11 @@ class SectionRepository(_ScopedCatalogRepository[Section]):
 class CategoryRepository(_ScopedCatalogRepository[Category]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Category)
+
+    async def list_for_section(
+        self, scope: TenantScope, section_id: uuid.UUID, *, limit: int = MAX_SCOPED_LIMIT
+    ) -> ScopedPage[Category]:
+        return await self.list_filtered(scope, Category.section_id == section_id, limit=limit)
 
 
 class SubcategoryRepository(_ScopedCatalogRepository[Subcategory]):
@@ -93,6 +134,24 @@ class ProductRepository(_ScopedCatalogRepository[Product]):
 class ProductPlacementRepository(_ScopedCatalogRepository[ProductPlacement]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, ProductPlacement)
+
+    async def list_for_product(
+        self, scope: TenantScope, product_id: uuid.UUID, *, limit: int = MAX_SCOPED_LIMIT
+    ) -> ScopedPage[ProductPlacement]:
+        return await self.list_filtered(
+            scope, ProductPlacement.product_id == product_id, limit=limit
+        )
+
+    async def get_pair_any(
+        self, product_id: uuid.UUID, subcategory_id: uuid.UUID
+    ) -> ProductPlacement | None:
+        """The pair's row INCLUDING tombstones: UNIQUE survives soft-delete, so the
+        restore-vs-insert decision needs the deleted row too (task-05 restore contract)."""
+        stmt = select(ProductPlacement).where(
+            ProductPlacement.product_id == product_id,
+            ProductPlacement.subcategory_id == subcategory_id,
+        )
+        return (await self._session.scalars(stmt)).one_or_none()
 
 
 class ProductItemRepository(_ScopedCatalogRepository[ProductItem]):

@@ -1,0 +1,1059 @@
+"""Catalog admin service (task-05, R-III.1 / R-III.4).
+
+Every method re-checks the permission on the server (``PermissionService.require``)
+and the tenant scope; ``when`` of the dialogs is cosmetics only. Localized texts are
+written into the shop default language key (``tenant_settings.default_language_code``,
+NULL -> global ``Language.is_default``), other keys are never touched; reads go through
+``get_localized``. Audit rows (``product_change`` / ``price_change``) are written by
+``SqlAuditLogger`` inside the operation transaction.
+
+Restore contract (task-04 review): UNIQUE ``(product_id, subcategory_id)`` survives
+soft-delete; re-placing a pair restores the tombstone and explicitly sets
+``is_active=True`` (``BaseRepository.restore`` does not re-activate). Cross-tenant
+``product_id`` / ``subcategory_id`` are validated here, not by ``BaseRepository.create``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, suppress
+from decimal import Decimal
+from typing import Any, Protocol
+from uuid import UUID, uuid4
+
+import structlog
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.catalog.models import (
+    Category,
+    CategorySubcategory,
+    Product,
+    ProductPlacement,
+    Section,
+    Subcategory,
+)
+from app.modules.catalog.repository import (
+    CategoryRepository,
+    CategorySubcategoryRepository,
+    ProductItemRepository,
+    ProductPlacementRepository,
+    ProductRepository,
+    SectionRepository,
+    SubcategoryRepository,
+)
+from app.modules.iam.models import DEFAULT_LANGUAGE_CODE, Language, Tenant, TenantSettings
+from app.modules.iam.permissions import (
+    PRODUCTS_CREATE,
+    PRODUCTS_DELETE,
+    PRODUCTS_EDIT,
+    PRODUCTS_VIEW,
+)
+from app.modules.logging.events import AuditEvent
+from app.modules.logging.ports import AuditLogger
+from app.shared_kernel.domain.base_entity import BusinessEntity
+from app.shared_kernel.domain.exceptions import (
+    DomainError,
+    EntityNotFoundError,
+    ValidationError,
+)
+from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.domain.tenant import TenantScope
+from app.shared_kernel.infrastructure.base_repository import BaseRepository, ScopedPage
+
+__all__ = ["PRICE_MAX", "parse_price", "write_i18n", "CatalogService"]
+
+_log = structlog.get_logger(__name__)
+
+#: Numeric(12,2): 10 integer digits max.
+PRICE_MAX = Decimal("9999999999.99")
+NAME_MAX_CHARS = 128
+DESCRIPTION_MAX_CHARS = 4096
+
+
+class _Permissions(Protocol):
+    async def require(self, actor: int, slug: str, tenant_id: UUID | None = None) -> object: ...
+
+
+def write_i18n(current: dict[str, str] | None, lang: str, text: str) -> dict[str, str]:
+    """Write ``text`` into the ``lang`` key only; other keys are preserved untouched."""
+    data = dict(current or {})
+    data[lang] = text
+    return data
+
+
+#: Strict UI price form: 1-10 integer digits, optional comma/dot and 1-2 decimals.
+#: Rejects underscores, signs, exponents and >2 decimal places (no silent rounding).
+_PRICE_RE = re.compile(r"\d{1,10}(?:[.,]\d{1,2})?\Z")
+
+
+def parse_price(value: str) -> Decimal:
+    """Parse a UI price: non-negative, <= PRICE_MAX, at most two decimal places.
+
+    Only plain digits with an optional comma/dot fraction are accepted; ``1_0``,
+    ``1e2``, ``-5`` and ``1.234`` are refused (no silent rounding).
+    """
+    text = value.strip()
+    if not _PRICE_RE.fullmatch(text):
+        raise ValidationError("Invalid price", code="invalid_price")
+    price = Decimal(text.replace(",", "."))
+    if price > PRICE_MAX:
+        raise ValidationError("Price out of range", code="invalid_price")
+    return price.quantize(Decimal("0.01"))
+
+
+def _validate_price(value: Decimal) -> Decimal:
+    """Service-side guard for API/bulk callers: finite, in range, scale <= 2."""
+    if not value.is_finite() or value < 0 or value > PRICE_MAX:
+        raise ValidationError("Price out of range", code="invalid_price")
+    scaled = value * 100
+    if scaled != scaled.to_integral_value():
+        raise ValidationError("Price has more than two decimal places", code="invalid_price")
+    return value
+
+
+def _validate_name(name: str) -> str:
+    value = name.strip()
+    if not value or len(value) > NAME_MAX_CHARS:
+        raise ValidationError("Invalid name", code="invalid_name")
+    return value
+
+
+def _validate_description(text: str) -> str:
+    if len(text) > DESCRIPTION_MAX_CHARS:
+        raise ValidationError("Description too long", code="invalid_description")
+    return text
+
+
+class CatalogService:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        permissions: _Permissions,
+        audit: AuditLogger,
+        storage: StorageService,
+    ) -> None:
+        self.session = session
+        self.permissions = permissions
+        self.audit = audit
+        self.storage = storage
+        self.sections = SectionRepository(session)
+        self.categories = CategoryRepository(session)
+        self.subcategories = SubcategoryRepository(session)
+        self.links = CategorySubcategoryRepository(session)
+        self.products = ProductRepository(session)
+        self.placements = ProductPlacementRepository(session)
+        self.items = ProductItemRepository(session)  # reserved for task-06 (product_items)
+        self._noop = False
+
+    # --- guards ---------------------------------------------------------------------------
+
+    async def _require(
+        self, actor: int, tenant_id: UUID, slug: str, *, write: bool = False
+    ) -> None:
+        """Permission + tenant existence guard.
+
+        An INACTIVE shop is still editable by admins: catalog management is allowed
+        regardless of ``is_active`` (the customer-facing showcase is gated separately
+        in task-07). Only a missing/soft-deleted tenant is refused here.
+        """
+        self._noop = False
+        await self.permissions.require(actor, slug, tenant_id)
+        tenant = (
+            await self.session.scalars(select(Tenant).where(Tenant.id == tenant_id))
+        ).one_or_none()
+        if tenant is None or tenant.is_deleted:
+            raise EntityNotFoundError("Tenant not found", code="tenant_not_found")
+
+    async def _entity[T: BusinessEntity](
+        self, repo: BaseRepository[T], tenant_id: UUID, entity_id: UUID, code: str
+    ) -> T:
+        entity = await repo.get_by_id(entity_id)
+        # Every catalog entity declares a physical ``tenant_id`` column (task-04).
+        if entity is None or getattr(entity, "tenant_id", None) != tenant_id:
+            raise EntityNotFoundError("Entity not found", code=code)
+        return entity
+
+    async def _default_lang(self, tenant_id: UUID) -> str:
+        code = (
+            await self.session.scalars(
+                select(TenantSettings.default_language_code).where(
+                    TenantSettings.tenant_id == tenant_id
+                )
+            )
+        ).one_or_none()
+        if code:
+            return code
+        global_default = (
+            await self.session.scalars(
+                select(Language.code).where(
+                    Language.is_default.is_(True),
+                    Language.is_active.is_(True),
+                    Language.is_deleted.is_(False),
+                )
+            )
+        ).one_or_none()
+        return global_default or DEFAULT_LANGUAGE_CODE
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[None]:
+        try:
+            yield
+            await self.session.commit()
+        except SQLAlchemyError as exc:
+            await self.session.rollback()
+            _log.warning("catalog_save_failed", error=str(exc))
+            raise DomainError("Catalog persistence failed", code="catalog_save_failed") from None
+        except BaseException:
+            await self.session.rollback()
+            raise
+
+    async def _audit(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        action: str,
+        entity_type: str,
+        entity_id: UUID,
+        payload: dict[str, Any],
+    ) -> None:
+        await self.audit.record(
+            self.session,
+            AuditEvent(
+                actor_type="user",
+                actor_id=actor,
+                action=action,
+                tenant_id=tenant_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                payload=payload,
+                result="success",
+            ),
+        )
+
+    def _scope(self, tenant_id: UUID) -> TenantScope:
+        return TenantScope(tenant_id=tenant_id)
+
+    async def shop_language(self, actor: int, tenant_id: UUID) -> str:
+        """Default language key of the shop (admin reads use it for ``get_localized``)."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._default_lang(tenant_id)
+
+    # --- sections -------------------------------------------------------------------------
+
+    async def list_sections(self, actor: int, tenant_id: UUID) -> ScopedPage[Section]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.sections.list_for_tenant(self._scope(tenant_id))
+
+    async def get_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> Section:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._entity(self.sections, tenant_id, section_id, "section_not_found")
+
+    async def create_section(self, actor: int, tenant_id: UUID, *, name: str) -> Section:
+        await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            section = await self.sections.create(
+                Section(tenant_id=tenant_id, name_i18n=write_i18n(None, lang, value))
+            )
+            await self._audit(
+                actor, tenant_id, "product_change", "section", section.id, {"name": value}
+            )
+            return section
+
+    async def rename_section(
+        self, actor: int, tenant_id: UUID, section_id: UUID, *, name: str
+    ) -> Section:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        section = await self._entity(self.sections, tenant_id, section_id, "section_not_found")
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            section.name_i18n = write_i18n(section.name_i18n, lang, value)
+            await self.session.flush()
+            await self._audit(
+                actor, tenant_id, "product_change", "section", section.id, {"name": value}
+            )
+            return section
+
+    async def delete_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        section = await self._entity(self.sections, tenant_id, section_id, "section_not_found")
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(Category)
+            .where(Category.section_id == section_id, Category.is_deleted.is_(False))
+        )
+        if count:
+            raise DomainError("Section has categories", code="section_not_empty")
+        async with self._transaction():
+            await self.sections.soft_delete(section)
+            await self._audit(
+                actor, tenant_id, "product_change", "section", section.id, {"deleted": True}
+            )
+
+    # --- categories -----------------------------------------------------------------------
+
+    async def list_categories(
+        self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None
+    ) -> ScopedPage[Category]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        if section_id is not None:
+            return await self.categories.list_for_section(self._scope(tenant_id), section_id)
+        return await self.categories.list_for_tenant(self._scope(tenant_id))
+
+    async def get_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> Category:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+
+    async def create_category(
+        self, actor: int, tenant_id: UUID, *, section_id: UUID, name: str
+    ) -> Category:
+        await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
+        await self._entity(self.sections, tenant_id, section_id, "section_not_found")
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            category = await self.categories.create(
+                Category(
+                    tenant_id=tenant_id,
+                    section_id=section_id,
+                    name_i18n=write_i18n(None, lang, value),
+                )
+            )
+            await self._audit(
+                actor, tenant_id, "product_change", "category", category.id, {"name": value}
+            )
+            return category
+
+    async def rename_category(
+        self, actor: int, tenant_id: UUID, category_id: UUID, *, name: str
+    ) -> Category:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        category = await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            category.name_i18n = write_i18n(category.name_i18n, lang, value)
+            await self.session.flush()
+            await self._audit(
+                actor, tenant_id, "product_change", "category", category.id, {"name": value}
+            )
+            return category
+
+    async def move_category(
+        self, actor: int, tenant_id: UUID, category_id: UUID, *, section_id: UUID
+    ) -> Category:
+        """Moving a category between sections is an UPDATE of ``section_id``."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        category = await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+        await self._entity(self.sections, tenant_id, section_id, "section_not_found")
+        if category.section_id == section_id:
+            self._noop = True
+            return category
+        async with self._transaction():
+            category.section_id = section_id
+            await self.session.flush()
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "category",
+                category.id,
+                {"section_id": str(section_id)},
+            )
+            return category
+
+    async def delete_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        category = await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+        async with self._transaction():
+            # Pure M2M links carry no history: remove them physically (RolePermission pattern).
+            for subcategory_id in await self.links.subcategory_ids(
+                category_id, scope=self._scope(tenant_id)
+            ):
+                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            await self.categories.soft_delete(category)
+            await self._audit(
+                actor, tenant_id, "product_change", "category", category.id, {"deleted": True}
+            )
+
+    async def category_subcategory_ids(
+        self, actor: int, tenant_id: UUID, category_id: UUID
+    ) -> Sequence[UUID]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+        return await self.links.subcategory_ids(category_id, scope=self._scope(tenant_id))
+
+    async def toggle_category_link(
+        self, actor: int, tenant_id: UUID, category_id: UUID, subcategory_id: UUID, *, linked: bool
+    ) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._entity(self.categories, tenant_id, category_id, "category_not_found")
+        async with self._transaction():
+            if linked:
+                await self.links.link(
+                    CategorySubcategory(
+                        category_id=category_id,
+                        subcategory_id=subcategory_id,
+                        tenant_id=tenant_id,
+                    ),
+                    scope=self._scope(tenant_id),
+                )
+            else:
+                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "category",
+                category_id,
+                {"subcategory_id": str(subcategory_id), "linked": linked},
+            )
+
+    # --- subcategories --------------------------------------------------------------------
+
+    async def list_subcategories(self, actor: int, tenant_id: UUID) -> ScopedPage[Subcategory]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.subcategories.list_for_tenant(self._scope(tenant_id))
+
+    async def get_subcategory(
+        self, actor: int, tenant_id: UUID, subcategory_id: UUID
+    ) -> Subcategory:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._entity(
+            self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+        )
+
+    async def create_subcategory(self, actor: int, tenant_id: UUID, *, name: str) -> Subcategory:
+        await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            subcategory = await self.subcategories.create(
+                Subcategory(tenant_id=tenant_id, name_i18n=write_i18n(None, lang, value))
+            )
+            await self._audit(
+                actor, tenant_id, "product_change", "subcategory", subcategory.id, {"name": value}
+            )
+            return subcategory
+
+    async def rename_subcategory(
+        self, actor: int, tenant_id: UUID, subcategory_id: UUID, *, name: str
+    ) -> Subcategory:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        subcategory = await self._entity(
+            self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+        )
+        value = _validate_name(name)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            subcategory.name_i18n = write_i18n(subcategory.name_i18n, lang, value)
+            await self.session.flush()
+            await self._audit(
+                actor, tenant_id, "product_change", "subcategory", subcategory.id, {"name": value}
+            )
+            return subcategory
+
+    async def delete_subcategory(self, actor: int, tenant_id: UUID, subcategory_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        subcategory = await self._entity(
+            self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+        )
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(ProductPlacement)
+            .where(
+                ProductPlacement.subcategory_id == subcategory_id,
+                ProductPlacement.is_deleted.is_(False),
+            )
+        )
+        if count:
+            raise DomainError("Subcategory has placements", code="subcategory_in_use")
+        async with self._transaction():
+            # Pure M2M links carry no history: remove them physically (RolePermission
+            # pattern), mirroring delete_category - no dead links to a tombstone.
+            for category_id in await self.links.category_ids(
+                subcategory_id, scope=self._scope(tenant_id)
+            ):
+                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            await self.subcategories.soft_delete(subcategory)
+            await self._audit(
+                actor, tenant_id, "product_change", "subcategory", subcategory.id, {"deleted": True}
+            )
+
+    # --- products -------------------------------------------------------------------------
+
+    async def list_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.products.list_for_tenant(self._scope(tenant_id))
+
+    async def get_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> Product:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._entity(self.products, tenant_id, product_id, "product_not_found")
+
+    async def create_product(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        name: str,
+        price_rub: Decimal,
+        price_usd: Decimal,
+        price_eur: Decimal,
+        description: str | None = None,
+    ) -> Product:
+        await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
+        value = _validate_name(name)
+        price_rub = _validate_price(price_rub)
+        price_usd = _validate_price(price_usd)
+        price_eur = _validate_price(price_eur)
+        lang = await self._default_lang(tenant_id)
+        async with self._transaction():
+            product = await self.products.create(
+                Product(
+                    tenant_id=tenant_id,
+                    name_i18n=write_i18n(None, lang, value),
+                    description_i18n=(
+                        write_i18n(None, lang, _validate_description(description))
+                        if description
+                        else None
+                    ),
+                    price_rub=price_rub,
+                    price_usd=price_usd,
+                    price_eur=price_eur,
+                )
+            )
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "product",
+                product.id,
+                {"name": value, "prices": self._product_prices_payload(product)},
+            )
+            return product
+
+    @staticmethod
+    def _product_prices_payload(product: Product) -> dict[str, str | None]:
+        return {
+            "rub": str(product.price_rub),
+            "usd": str(product.price_usd),
+            "eur": str(product.price_eur),
+        }
+
+    @staticmethod
+    def _placement_prices_payload(placement: ProductPlacement) -> dict[str, str | None]:
+        return {
+            "rub": (
+                None if placement.price_override_rub is None else str(placement.price_override_rub)
+            ),
+            "usd": (
+                None if placement.price_override_usd is None else str(placement.price_override_usd)
+            ),
+            "eur": (
+                None if placement.price_override_eur is None else str(placement.price_override_eur)
+            ),
+        }
+
+    async def update_product(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        product_id: UUID,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> Product:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        lang = await self._default_lang(tenant_id)
+        payload: dict[str, Any] = {}
+        async with self._transaction():
+            if name is not None:
+                product.name_i18n = write_i18n(product.name_i18n, lang, _validate_name(name))
+                payload["name"] = name.strip()
+            if description is not None:
+                product.description_i18n = write_i18n(
+                    product.description_i18n, lang, _validate_description(description)
+                )
+                payload["description"] = True
+            if not payload:
+                self._noop = True
+                return product
+            await self.session.flush()
+            await self._audit(actor, tenant_id, "product_change", "product", product.id, payload)
+            return product
+
+    async def set_product_prices(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        product_id: UUID,
+        *,
+        price_rub: Decimal,
+        price_usd: Decimal,
+        price_eur: Decimal,
+    ) -> Product:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        price_rub = _validate_price(price_rub)
+        price_usd = _validate_price(price_usd)
+        price_eur = _validate_price(price_eur)
+        async with self._transaction():
+            product.price_rub = price_rub
+            product.price_usd = price_usd
+            product.price_eur = price_eur
+            await self.session.flush()
+            await self._audit(
+                actor,
+                tenant_id,
+                "price_change",
+                "product",
+                product.id,
+                {"prices": self._product_prices_payload(product)},
+            )
+            return product
+
+    async def set_product_unlimited(
+        self, actor: int, tenant_id: UUID, product_id: UUID, *, flag: bool
+    ) -> Product:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        if product.is_unlimited == flag:
+            self._noop = True
+            return product
+        async with self._transaction():
+            product.is_unlimited = flag
+            await self.session.flush()
+            await self._audit(
+                actor, tenant_id, "product_change", "product", product.id, {"is_unlimited": flag}
+            )
+            return product
+
+    async def set_product_media(
+        self, actor: int, tenant_id: UUID, product_id: UUID, *, data: bytes, extension: str = "jpg"
+    ) -> Product:
+        """Store the card photo via StorageService; ``media`` keeps the reference only.
+
+        The object is saved before the DB transaction; a failed transaction deletes the
+        fresh object (no orphan), a successful one deletes the previous photo best-effort.
+        """
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        old_key = (product.media or {}).get("card_photo")
+        key = f"catalog/{tenant_id}/{uuid4().hex}.{extension}"
+        await self.storage.save(key, data)
+        try:
+            async with self._transaction():
+                product.media = {"card_photo": key}
+                await self.session.flush()
+                await self._audit(
+                    actor, tenant_id, "product_change", "product", product.id, {"media": key}
+                )
+        except BaseException:
+            with suppress(Exception):
+                await self.storage.delete(key)
+            raise
+        if old_key and old_key != key:
+            with suppress(Exception):
+                await self.storage.delete(old_key)
+        return product
+
+    async def delete_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        async with self._transaction():
+            await self.products.soft_delete(product)
+            await self._audit(
+                actor, tenant_id, "product_change", "product", product.id, {"deleted": True}
+            )
+
+    # --- placements -----------------------------------------------------------------------
+
+    async def list_placements(
+        self, actor: int, tenant_id: UUID, product_id: UUID
+    ) -> ScopedPage[ProductPlacement]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        return await self.placements.list_for_product(self._scope(tenant_id), product_id)
+
+    async def get_placement(
+        self, actor: int, tenant_id: UUID, placement_id: UUID
+    ) -> ProductPlacement:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._entity(self.placements, tenant_id, placement_id, "placement_not_found")
+
+    async def _place(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        product: Product,
+        subcategory_id: UUID,
+        *,
+        overrides: dict[str, Any],
+        description_i18n: dict[str, str] | None,
+    ) -> ProductPlacement | None:
+        """Create or restore one placement; ``None`` when a live pair already exists.
+
+        Restore contract: the tombstone of the pair is restored and explicitly
+        re-activated (``restore`` alone leaves ``is_active=False``); overrides and the
+        description are reset to a clean slate first, then the caller's ``overrides``
+        are applied (``create_placement`` passes none, ``copy_placement`` the source's).
+        """
+        await self._entity(self.subcategories, tenant_id, subcategory_id, "subcategory_not_found")
+        existing = await self.placements.get_pair_any(product.id, subcategory_id)
+        if existing is not None and not existing.is_deleted:
+            return None
+        if existing is not None:
+            await self.placements.restore(existing)
+            existing.is_active = True
+            existing.price_override_rub = None
+            existing.price_override_usd = None
+            existing.price_override_eur = None
+            for field, value in overrides.items():
+                setattr(existing, field, value)
+            existing.description_override_i18n = description_i18n
+            await self.session.flush()
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "product_placement",
+                existing.id,
+                {"restored": True, "subcategory_id": str(subcategory_id)},
+            )
+            return existing
+        placement = await self.placements.create(
+            ProductPlacement(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                subcategory_id=subcategory_id,
+                description_override_i18n=description_i18n,
+                **overrides,
+            )
+        )
+        await self._audit(
+            actor,
+            tenant_id,
+            "product_change",
+            "product_placement",
+            placement.id,
+            {"subcategory_id": str(subcategory_id)},
+        )
+        return placement
+
+    async def create_placement(
+        self, actor: int, tenant_id: UUID, product_id: UUID, subcategory_id: UUID
+    ) -> ProductPlacement:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        async with self._transaction():
+            placement = await self._place(
+                actor, tenant_id, product, subcategory_id, overrides={}, description_i18n=None
+            )
+            if placement is None:
+                raise DomainError("Placement already exists", code="placement_exists")
+            return placement
+
+    async def copy_placement(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        placement_id: UUID,
+        subcategory_ids: Sequence[UUID],
+    ) -> int:
+        """Copy a placement (overrides included) into selected subcategories; the product
+        is never duplicated. One transaction, audit per placement; live pairs skipped,
+        tombstones restored. Returns the number of created/restored placements."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        source = await self._entity(self.placements, tenant_id, placement_id, "placement_not_found")
+        product = await self._entity(
+            self.products, tenant_id, source.product_id, "product_not_found"
+        )
+        overrides = {
+            "price_override_rub": source.price_override_rub,
+            "price_override_usd": source.price_override_usd,
+            "price_override_eur": source.price_override_eur,
+            "sort_order": source.sort_order,
+        }
+        copied = 0
+        async with self._transaction():
+            for subcategory_id in dict.fromkeys(subcategory_ids):
+                if subcategory_id == source.subcategory_id:
+                    continue
+                result = await self._place(
+                    actor,
+                    tenant_id,
+                    product,
+                    subcategory_id,
+                    overrides=overrides,
+                    description_i18n=(
+                        dict(source.description_override_i18n)
+                        if source.description_override_i18n
+                        else None
+                    ),
+                )
+                if result is not None:
+                    copied += 1
+        if not copied:
+            self._noop = True
+        return copied
+
+    async def update_placement(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        placement_id: UUID,
+        *,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
+        clear_prices: bool = False,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
+        description: str | None = None,
+    ) -> ProductPlacement:
+        """Per-field override semantics: a value sets the override, ``clear_price_*``
+        (or ``clear_prices`` for all three) resets it to NULL (base price); a
+        ``description`` writes the default-language key, an empty string removes only
+        that key (other languages survive; the column becomes NULL only when empty)."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        placement = await self._entity(
+            self.placements, tenant_id, placement_id, "placement_not_found"
+        )
+        if price_rub is not None:
+            price_rub = _validate_price(price_rub)
+        if price_usd is not None:
+            price_usd = _validate_price(price_usd)
+        if price_eur is not None:
+            price_eur = _validate_price(price_eur)
+        prices_changed = (
+            clear_prices
+            or clear_price_rub
+            or clear_price_usd
+            or clear_price_eur
+            or any(p is not None for p in (price_rub, price_usd, price_eur))
+        )
+        async with self._transaction():
+            if clear_prices or clear_price_rub:
+                placement.price_override_rub = None
+            if clear_prices or clear_price_usd:
+                placement.price_override_usd = None
+            if clear_prices or clear_price_eur:
+                placement.price_override_eur = None
+            if price_rub is not None:
+                placement.price_override_rub = price_rub
+            if price_usd is not None:
+                placement.price_override_usd = price_usd
+            if price_eur is not None:
+                placement.price_override_eur = price_eur
+            if description is not None:
+                lang = await self._default_lang(tenant_id)
+                if description:
+                    placement.description_override_i18n = write_i18n(
+                        placement.description_override_i18n, lang, description
+                    )
+                else:
+                    data = dict(placement.description_override_i18n or {})
+                    data.pop(lang, None)
+                    placement.description_override_i18n = data or None
+            await self.session.flush()
+            payload: dict[str, Any] = {"prices": self._placement_prices_payload(placement)}
+            if description is not None:
+                payload["description"] = True
+            await self._audit(
+                actor,
+                tenant_id,
+                "price_change" if prices_changed else "product_change",
+                "product_placement",
+                placement.id,
+                payload,
+            )
+            return placement
+
+    async def set_placement_active(
+        self, actor: int, tenant_id: UUID, placement_id: UUID, *, flag: bool
+    ) -> ProductPlacement:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        placement = await self._entity(
+            self.placements, tenant_id, placement_id, "placement_not_found"
+        )
+        if placement.is_active == flag:
+            self._noop = True
+            return placement
+        async with self._transaction():
+            placement.is_active = flag
+            await self.session.flush()
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "product_placement",
+                placement.id,
+                {"is_active": flag},
+            )
+            return placement
+
+    async def delete_placement(self, actor: int, tenant_id: UUID, placement_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        placement = await self._entity(
+            self.placements, tenant_id, placement_id, "placement_not_found"
+        )
+        async with self._transaction():
+            await self.placements.soft_delete(placement)
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "product_placement",
+                placement.id,
+                {"deleted": True},
+            )
+
+    # --- bulk editing ---------------------------------------------------------------------
+
+    async def _bulk_products(
+        self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID]
+    ) -> list[Product]:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        if not product_ids:
+            raise ValidationError("Nothing selected", code="nothing_selected")
+        ids = list(dict.fromkeys(product_ids))
+        rows = await self.products.list_by_ids(self._scope(tenant_id), ids)
+        found = {p.id for p in rows}
+        if any(pid not in found for pid in ids):
+            raise EntityNotFoundError("Product not found", code="product_not_found")
+        return list(rows)
+
+    async def _bulk_placements(
+        self, actor: int, tenant_id: UUID, placement_ids: Sequence[UUID]
+    ) -> list[ProductPlacement]:
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        if not placement_ids:
+            raise ValidationError("Nothing selected", code="nothing_selected")
+        ids = list(dict.fromkeys(placement_ids))
+        rows = await self.placements.list_by_ids(self._scope(tenant_id), ids)
+        found = {p.id for p in rows}
+        if any(pid not in found for pid in ids):
+            raise EntityNotFoundError("Placement not found", code="placement_not_found")
+        return list(rows)
+
+    async def bulk_set_products_active(
+        self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID], *, flag: bool
+    ) -> int:
+        """One transaction for the batch, one audit row per entity."""
+        products = await self._bulk_products(actor, tenant_id, product_ids)
+        changed = 0
+        async with self._transaction():
+            for product in products:
+                if product.is_active == flag:
+                    continue
+                product.is_active = flag
+                changed += 1
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product",
+                    product.id,
+                    {"is_active": flag, "bulk": True},
+                )
+            await self.session.flush()
+        if not changed:
+            self._noop = True
+        return changed
+
+    async def bulk_set_product_prices(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        product_ids: Sequence[UUID],
+        *,
+        price_rub: Decimal,
+        price_usd: Decimal,
+        price_eur: Decimal,
+    ) -> int:
+        products = await self._bulk_products(actor, tenant_id, product_ids)
+        price_rub = _validate_price(price_rub)
+        price_usd = _validate_price(price_usd)
+        price_eur = _validate_price(price_eur)
+        async with self._transaction():
+            for product in products:
+                product.price_rub = price_rub
+                product.price_usd = price_usd
+                product.price_eur = price_eur
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "price_change",
+                    "product",
+                    product.id,
+                    {"prices": self._product_prices_payload(product), "bulk": True},
+                )
+            await self.session.flush()
+        return len(products)
+
+    async def bulk_set_placements_active(
+        self, actor: int, tenant_id: UUID, placement_ids: Sequence[UUID], *, flag: bool
+    ) -> int:
+        placements = await self._bulk_placements(actor, tenant_id, placement_ids)
+        changed = 0
+        async with self._transaction():
+            for placement in placements:
+                if placement.is_active == flag:
+                    continue
+                placement.is_active = flag
+                changed += 1
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product_placement",
+                    placement.id,
+                    {"is_active": flag, "bulk": True},
+                )
+            await self.session.flush()
+        if not changed:
+            self._noop = True
+        return changed
+
+    async def bulk_set_placement_prices(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        placement_ids: Sequence[UUID],
+        *,
+        price_rub: Decimal | None,
+        price_usd: Decimal | None,
+        price_eur: Decimal | None,
+    ) -> int:
+        """Bulk override prices with per-field semantics: a value sets the override,
+        ``None`` resets it to NULL (base price). One transaction, audit per placement."""
+        placements = await self._bulk_placements(actor, tenant_id, placement_ids)
+        if price_rub is not None:
+            price_rub = _validate_price(price_rub)
+        if price_usd is not None:
+            price_usd = _validate_price(price_usd)
+        if price_eur is not None:
+            price_eur = _validate_price(price_eur)
+        async with self._transaction():
+            for placement in placements:
+                placement.price_override_rub = price_rub
+                placement.price_override_usd = price_usd
+                placement.price_override_eur = price_eur
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "price_change",
+                    "product_placement",
+                    placement.id,
+                    {"prices": self._placement_prices_payload(placement), "bulk": True},
+                )
+            await self.session.flush()
+        return len(placements)

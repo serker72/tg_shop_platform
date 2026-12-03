@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 16:23+0300\n"
+"POT-Creation-Date: 2026-12-03 19:48+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -85,7 +85,21 @@ msgstr ""
 msgid "Активен"
 msgstr ""
 
+#, python-brace-format
+msgid "Активен: {flag}"
+msgstr ""
+
 msgid "Активировать"
+msgstr ""
+
+msgid "Активировать выбранные"
+msgstr ""
+
+#, python-brace-format
+msgid "Активно: {flag}"
+msgstr ""
+
+msgid "Активность: вкл/выкл"
 msgstr ""
 
 msgid "Без изменений."
@@ -95,6 +109,10 @@ msgid "Без медиа"
 msgstr ""
 
 msgid "Без смещения используется этот часовой пояс; можно указать смещение или Z."
+msgstr ""
+
+#, python-brace-format
+msgid "Бесконечный: {flag}"
 msgstr ""
 
 msgid "Бессрочно"
@@ -140,6 +158,9 @@ msgstr ""
 msgid "В начало"
 msgstr ""
 
+msgid "В разделе есть категории — сначала перенесите или удалите их."
+msgstr ""
+
 msgid ""
 "Введите ID чата числом, например -1001234567890, или «-», чтобы очистить."
 " Бот магазина должен быть участником этого чата."
@@ -162,6 +183,9 @@ msgstr ""
 msgid "Введите {field}"
 msgstr ""
 
+msgid "Введите все три цены (RUB, USD, EUR)."
+msgstr ""
+
 msgid "Введите город, IANA zone или смещение (например +2)"
 msgstr ""
 
@@ -171,15 +195,27 @@ msgid ""
 "глобальный лимит PROXY_MAX_BOTS_PER_IP={limit}."
 msgstr ""
 
+msgid "Введите название категории"
+msgstr ""
+
 msgid "Введите название магазина (до 128 символов)"
 msgstr ""
 
 msgid "Введите название новой роли (до 128 символов)."
 msgstr ""
 
+msgid "Введите название подкатегории"
+msgstr ""
+
 msgid ""
 "Введите название прокси (до 60 символов: буквы, цифры, пробел, дефис, "
 "подчёркивание)."
+msgstr ""
+
+msgid "Введите название раздела"
+msgstr ""
+
+msgid "Введите название товара"
 msgstr ""
 
 #, python-brace-format
@@ -192,10 +228,19 @@ msgstr ""
 msgid "Введите новое название роли."
 msgstr ""
 
+msgid "Введите описание"
+msgstr ""
+
 msgid "Введите положительное число: только цифры, без пробелов и знаков."
 msgstr ""
 
 msgid "Введите причину (до 500 символов) или нажмите «Пропустить»."
+msgstr ""
+
+msgid "Введите три цены через пробел (RUB USD EUR); «-» — сброс к базовой цене."
+msgstr ""
+
+msgid "Введите три цены через пробел: RUB USD EUR."
 msgstr ""
 
 msgid "Ввести токен"
@@ -242,10 +287,16 @@ msgstr ""
 msgid "Выберите новый тип или нажмите «Оставить текущее»:"
 msgstr ""
 
+msgid "Выберите подкатегорию"
+msgstr ""
+
 msgid "Выберите последний день действия (до 23:59:59 UTC) или «Бессрочно»."
 msgstr ""
 
 msgid "Выберите право."
+msgstr ""
+
+msgid "Выберите раздел"
 msgstr ""
 
 msgid "Выберите тип кнопки:"
@@ -258,6 +309,10 @@ msgid "Выберите язык"
 msgstr ""
 
 msgid "Выберите язык по умолчанию магазина"
+msgstr ""
+
+#, python-brace-format
+msgid "Выбрано: {count}"
 msgstr ""
 
 msgid "Выключить режим технических работ?"
@@ -294,6 +349,9 @@ msgid "Данные изменились параллельно, повтори�
 msgstr ""
 
 msgid "Деактивировать"
+msgstr ""
+
+msgid "Деактивировать выбранные"
 msgstr ""
 
 msgid "Деактивировать магазин?"
@@ -396,7 +454,26 @@ msgstr ""
 msgid "Карточка прокси устарела. Повторите действие."
 msgstr ""
 
+msgid "Каталог магазина"
+msgstr ""
+
+msgid "Категории"
+msgstr ""
+
+msgid "Категории раздела"
+msgstr ""
+
+msgid "Категорий пока нет."
+msgstr ""
+
 msgid "Категория"
+msgstr ""
+
+msgid "Категория не найдена."
+msgstr ""
+
+#, python-brace-format
+msgid "Категория: {name}"
 msgstr ""
 
 msgid "Кнопка не найдена."
@@ -418,6 +495,9 @@ msgid "Кнопки рассылок"
 msgstr ""
 
 msgid "Конец периода"
+msgstr ""
+
+msgid "Копировать в подкатегории"
 msgstr ""
 
 msgid "Логи"
@@ -476,6 +556,22 @@ msgstr ""
 
 #, python-brace-format
 msgid "Магазины: {count}"
+msgstr ""
+
+msgid "Массовое редактирование"
+msgstr ""
+
+msgid "Массовое редактирование размещений"
+msgstr ""
+
+msgid "Массовое редактирование: отметьте товары"
+msgstr ""
+
+msgid "Медиа карточки"
+msgstr ""
+
+#, python-brace-format
+msgid "Медиа карточки: {flag}"
 msgstr ""
 
 msgid "Медиа потеряно, загрузите снова."
@@ -555,6 +651,9 @@ msgstr ""
 msgid "Не удалось отправить предпросмотр. Повторите."
 msgstr ""
 
+msgid "Не удалось сохранить, повторите попытку."
+msgstr ""
+
 msgid "Не удалось удалить сообщение. Повторите ввод."
 msgstr ""
 
@@ -599,6 +698,9 @@ msgid "Некорректное название прокси. Не вводит
 msgstr ""
 
 msgid "Некорректные данные."
+msgstr ""
+
+msgid "Некорректные цены: нужно три числа (RUB USD EUR) через пробел."
 msgstr ""
 
 msgid "Некорректный Telegram ID."
@@ -654,6 +756,18 @@ msgstr ""
 msgid "Нет событий"
 msgstr ""
 
+msgid "Ничего не выбрано."
+msgstr ""
+
+msgid "Новое название категории"
+msgstr ""
+
+msgid "Новое название подкатегории"
+msgstr ""
+
+msgid "Новое название раздела"
+msgstr ""
+
 msgid "Нужен положительный числовой Telegram ID (до 19 цифр)."
 msgstr ""
 
@@ -661,6 +775,9 @@ msgid "Нужна ссылка http(s), например https://example.com."
 msgstr ""
 
 msgid "Нужно фото, видео, GIF или файл."
+msgstr ""
+
+msgid "Нужно фото."
 msgstr ""
 
 #, python-brace-format
@@ -679,6 +796,19 @@ msgstr ""
 msgid "Операция недоступна."
 msgstr ""
 
+msgid "Описание"
+msgstr ""
+
+msgid "Описание (override)"
+msgstr ""
+
+msgid "Описание слишком длинное."
+msgstr ""
+
+#, python-brace-format
+msgid "Описание: {text}"
+msgstr ""
+
 msgid "Оставить текущего"
 msgstr ""
 
@@ -692,6 +822,9 @@ msgid "Отзывы"
 msgstr ""
 
 msgid "Отмена"
+msgstr ""
+
+msgid "Отметьте подкатегории и нажмите «Копировать»"
 msgstr ""
 
 #, python-brace-format
@@ -729,6 +862,9 @@ msgid "Отправьте текст рассылки:"
 msgstr ""
 
 msgid "Отправьте токен"
+msgstr ""
+
+msgid "Отправьте фото карточки товара"
 msgstr ""
 
 msgid "Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."
@@ -769,6 +905,13 @@ msgstr ""
 msgid "Переименовать"
 msgstr ""
 
+msgid "Перенести в раздел"
+msgstr ""
+
+#, python-brace-format
+msgid "Переопределения: {rub} / {usd} / {eur}"
+msgstr ""
+
 msgid "Период"
 msgstr ""
 
@@ -782,13 +925,38 @@ msgstr ""
 msgid "Персональные права сотрудника {id}"
 msgstr ""
 
+msgid "Подкатегории"
+msgstr ""
+
+msgid "Подкатегории (M2M)"
+msgstr ""
+
+msgid "Подкатегории категории (нажмите для переключения)"
+msgstr ""
+
+msgid "Подкатегорий пока нет."
+msgstr ""
+
 msgid "Подкатегория"
+msgstr ""
+
+msgid "Подкатегория используется размещениями."
+msgstr ""
+
+msgid "Подкатегория не найдена."
+msgstr ""
+
+#, python-brace-format
+msgid "Подкатегория: {name}"
 msgstr ""
 
 msgid "Подключение аккаунта Telegram (1 сессия)"
 msgstr ""
 
 msgid "Поиск"
+msgstr ""
+
+msgid "Показаны первые 100 записей."
 msgstr ""
 
 msgid "Показать сначала новые"
@@ -897,6 +1065,35 @@ msgstr ""
 msgid "Раздел в разработке"
 msgstr ""
 
+msgid "Раздел не найден."
+msgstr ""
+
+#, python-brace-format
+msgid "Раздел: {name}"
+msgstr ""
+
+msgid "Разделов пока нет."
+msgstr ""
+
+msgid "Разделы"
+msgstr ""
+
+msgid "Размещение не найдено."
+msgstr ""
+
+#, python-brace-format
+msgid "Размещение: {name}"
+msgstr ""
+
+msgid "Размещений пока нет."
+msgstr ""
+
+msgid "Размещения"
+msgstr ""
+
+msgid "Размещения товара"
+msgstr ""
+
 msgid "Разрешить"
 msgstr ""
 
@@ -997,6 +1194,9 @@ msgid "Скопировать /newbot"
 msgstr ""
 
 msgid "Смена назначения занятого прокси запрещена."
+msgstr ""
+
+msgid "Сначала выберите раздел."
 msgstr ""
 
 #, python-brace-format
@@ -1135,6 +1335,19 @@ msgstr ""
 msgid "Товар"
 msgstr ""
 
+msgid "Товар не найден."
+msgstr ""
+
+msgid "Товар уже размещён в этой подкатегории."
+msgstr ""
+
+#, python-brace-format
+msgid "Товар: {name}"
+msgstr ""
+
+msgid "Товаров пока нет."
+msgstr ""
+
 msgid "Товары"
 msgstr ""
 
@@ -1188,6 +1401,9 @@ msgstr ""
 msgid "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
 msgstr ""
 
+msgid "Файл слишком большой (фото до 10 МБ)."
+msgstr ""
+
 msgid "Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."
 msgstr ""
 
@@ -1226,6 +1442,19 @@ msgstr ""
 msgid "Цель: {target}"
 msgstr ""
 
+msgid "Цены"
+msgstr ""
+
+msgid "Цены (override)"
+msgstr ""
+
+msgid "Цены выбранных"
+msgstr ""
+
+#, python-brace-format
+msgid "Цены: {rub} RUB / {usd} USD / {eur} EUR"
+msgstr ""
+
 msgid "Часовой пояс"
 msgstr ""
 
@@ -1243,6 +1472,9 @@ msgid "Экспорт TXT"
 msgstr ""
 
 msgid "Экспорт логов"
+msgstr ""
+
+msgid "Элемент не найден."
 msgstr ""
 
 msgid "Этот slug роли уже занят."
@@ -1318,6 +1550,9 @@ msgstr ""
 msgid "до {when}"
 msgstr ""
 
+msgid "есть"
+msgstr ""
+
 msgid "запрещено"
 msgstr ""
 
@@ -1388,6 +1623,9 @@ msgstr ""
 msgid "▶️ Запустить"
 msgstr ""
 
+msgid "♾ Бесконечный: вкл/выкл"
+msgstr ""
+
 msgid "⚠️ После блокировки прокси все назначенные боты будут отвязаны!"
 msgstr ""
 
@@ -1395,6 +1633,9 @@ msgid "✏️ Изменить"
 msgstr ""
 
 msgid "✏️ Редактировать"
+msgstr ""
+
+msgid "➕ Добавить"
 msgstr ""
 
 msgid "➕ Добавить бота"
@@ -1407,6 +1648,12 @@ msgid "➕ Добавить прокси"
 msgstr ""
 
 msgid "➕ Новая рассылка"
+msgstr ""
+
+msgid "➕ Разместить"
+msgstr ""
+
+msgid "📋 Копировать"
 msgstr ""
 
 msgid "📨 Рассылки"
@@ -1431,6 +1678,9 @@ msgid "🗑 Удалить"
 msgstr ""
 
 msgid "🚀 Запустить"
+msgstr ""
+
+msgid "🛍 Каталог"
 msgstr ""
 
 msgid "🤖 Боты"

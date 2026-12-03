@@ -26,6 +26,7 @@ from app.core.i18n import gettext as _
 from app.modules.bot_manager.metrics import tenant_bots_stop_failures_total
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG
 from app.modules.bot_manager.service import BotControlService
+from app.modules.catalog.presentation.tg_master.states import CatalogSG
 from app.modules.iam.admin_service import TENANT_SETTINGS_FIELDS, TenantAdminService
 from app.modules.iam.models import TENANT_SLUG_MAX_LENGTH, TENANT_SLUG_PATTERN
 from app.modules.iam.permissions import TENANTS_MANAGE
@@ -120,6 +121,15 @@ async def _current(manager: DialogManager) -> Any:
     return await load_tenant(manager, manager.dialog_data.get("tenant_id"))
 
 
+async def open_catalog(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Open the catalog admin dialog for the selected shop (products.view)."""
+    found = await _current(manager)
+    if found is None or not snapshot_of(manager).decide("products.view", found[0].id).allowed:
+        await callback.answer(_("Нет доступа."))
+        return
+    await manager.start(CatalogSG.main, data={"tenant_id": str(found[0].id)})
+
+
 def _not_found(manager: DialogManager, **extra: Any) -> dict[str, Any]:
     return {"text": compose(manager, error_text("tenant_not_found")), **extra, **nav_texts()}
 
@@ -171,6 +181,8 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "can_mailings": False,
         "btn_mailings": _("📨 Рассылки"),
         "btn_mailing_buttons": _("🔘 Кнопки рассылок"),
+        "can_catalog": False,
+        "btn_catalog": _("🛍 Каталог"),
         "btn_rename": _("Переименовать"),
         "btn_settings": _("Настройки магазина"),
         "btn_timezone": _("Часовой пояс"),
@@ -200,6 +212,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     manage = _can_manage(dialog_manager)
     can_bots = snapshot_of(dialog_manager).decide("bots.manage", tenant.id).allowed
     can_mailings = snapshot_of(dialog_manager).decide("mailings.manage", tenant.id).allowed
+    can_catalog = snapshot_of(dialog_manager).decide("products.view", tenant.id).allowed
     data.update(
         text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         can_manage=manage,
@@ -209,6 +222,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         is_deleted=manage and tenant.is_deleted,
         can_bots=can_bots,
         can_mailings=can_mailings,
+        can_catalog=can_catalog,
     )
     return {**data, **nav_texts()}
 
@@ -711,6 +725,12 @@ def tenants_dialog() -> Dialog:
                     id="t_mailing_buttons",
                     on_click=on_mailing_buttons,
                     when="can_mailings",
+                ),
+                Button(
+                    Format("{btn_catalog}"),
+                    id="open_catalog",
+                    on_click=open_catalog,
+                    when="can_catalog",
                 ),
                 SwitchTo(
                     Format("{btn_rename}"), id="t_rename", state=TenantsSG.rename, when="is_live"

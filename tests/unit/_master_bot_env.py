@@ -262,6 +262,7 @@ class Env:
         bot_control_service: Any | None = None,
         proxy_pool_service: Any | None = None,
         mailing_service: Any | None = None,
+        catalog_service: Any | None = None,
         storage: Any | None = None,
         bot: Any | None = None,
         click_log: Any | None = None,
@@ -321,6 +322,7 @@ class Env:
         )
         from app.modules.bot_manager.proxy_service import ProxyPoolService
         from app.modules.bot_manager.service import BotControlService
+        from app.modules.catalog.service import CatalogService
         from app.modules.logging.presentation.tg_master.logs import StaffTimezoneReader
         from app.modules.mailings.service import MailingService
         from app.shared_kernel.domain.storage import StorageService
@@ -346,6 +348,7 @@ class Env:
                     else {}
                 ),
                 MailingService: mailing_service,
+                CatalogService: catalog_service,
                 StorageService: storage,
                 TenantAdminService: self.tenants,
                 UserAdminService: self.user_service,

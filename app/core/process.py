@@ -208,6 +208,7 @@ async def run_service(
     from app.modules.bot_manager.pool_metrics import POOL_POLL_INTERVAL_SECONDS, ProxyPoolMonitor
     from app.modules.bot_manager.proxy_health import OutageMonitor
     from app.modules.bot_manager.worker import WORKER_HEARTBEAT
+    from app.modules.catalog.ioc import CatalogProvider
     from app.modules.iam.ioc import IamProvider
     from app.modules.logging.ioc import LoggingProvider
     from app.modules.mailings.ioc import MailingsProvider
@@ -234,6 +235,7 @@ async def run_service(
         IamProvider(),
         BotManagerProvider(),
         MailingsProvider(),
+        CatalogProvider(),
         SystemProvider(),
         context={Settings: settings},
     )
