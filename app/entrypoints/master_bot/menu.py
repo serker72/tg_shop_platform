@@ -26,7 +26,6 @@ from app.modules.bot_manager.presentation.tg_master import bots_dialog
 from app.modules.bot_manager.presentation.tg_master.proxies import proxies_dialog
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG, ProxiesSG
 from app.modules.catalog.presentation.tg_master import catalog_dialog, items_dialog
-from app.modules.catalog.presentation.tg_master.items import cleanup_chat_previews
 from app.modules.iam.permissions import (
     LOGS_VIEW,
     PROXIES_MANAGE,
@@ -173,10 +172,8 @@ register_menu_opener(open_main_menu)
 
 async def _start(message: Message, dialog_manager: DialogManager) -> None:
     """Offer staff onboarding on each /start until a timezone is saved."""
-    if message.bot is not None:
-        # RESET_STACK wipes dialog_data without Dialog.on_close: drop item previews here.
-        await cleanup_chat_previews(message.bot, message.chat.id)
-    # RESET_STACK skips Dialog.on_close: clean wizard previews/drafts first (idempotent).
+    # RESET_STACK skips Dialog.on_close: the unified reset registry drops wizard
+    # drafts and item previews (items registers cleanup_chat_previews) first.
     await run_reset_cleanups(dialog_manager)
     user = await self_timezone_user(dialog_manager)
     if user is not None and getattr(user, "timezone", None) is None:

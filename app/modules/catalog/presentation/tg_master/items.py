@@ -55,6 +55,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import register_reset_cleanup
 
 _log = structlog.get_logger(__name__)
 
@@ -333,6 +334,17 @@ async def cleanup_chat_previews(bot: Any, chat_id: int) -> None:
                 chat_id=chat_id,
                 error_type=type(error).__name__,
             )
+
+
+async def _reset_item_previews(manager: DialogManager) -> None:
+    """Registry adapter: drop the chat's item previews on /start (single reset hook)."""
+    bot = manager.middleware_data.get("bot")
+    chat = manager.middleware_data.get("event_chat")
+    if bot is not None and chat is not None:
+        await cleanup_chat_previews(bot, int(chat.id))
+
+
+register_reset_cleanup(_reset_item_previews)
 
 
 async def _send_preview(manager: DialogManager, item: Any) -> None:

@@ -46,6 +46,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 PAGE_HEIGHT = 8
 PHOTO_MAX_BYTES = 10 * 1024 * 1024
@@ -390,6 +397,7 @@ async def section_form_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
             _("Введите название раздела") if not editing else _("Новое название раздела"),
         ),
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -443,6 +451,7 @@ async def category_form_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
             _("Введите название категории") if not editing else _("Новое название категории"),
         ),
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -659,6 +668,7 @@ async def subcategory_form_getter(dialog_manager: DialogManager, **kwargs: Any) 
             _("Введите название подкатегории") if not editing else _("Новое название подкатегории"),
         ),
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -778,7 +788,11 @@ async def on_product_item(
 
 
 async def product_name_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
-    return {"text": compose(dialog_manager, _("Введите название товара")), **nav_texts()}
+    return {
+        "text": compose(dialog_manager, _("Введите название товара")),
+        **nav_texts(),
+        **nav_wizard_texts(),
+    }
 
 
 async def on_product_name(message: Message, widget: Any, manager: DialogManager, data: str) -> None:
@@ -967,7 +981,7 @@ async def prices_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     lines = [prompt]
     for field, label in (("rub", "RUB"), ("usd", "USD"), ("eur", "EUR")):
         lines.append(f"{label}: {entered.get(field) or '—'}")
-    return {"text": compose(manager, *lines), **nav_texts()}
+    return {"text": compose(manager, *lines), **nav_texts(), **nav_wizard_texts()}
 
 
 async def _price_error(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
@@ -1081,7 +1095,34 @@ async def _apply_prices_inner(manager: DialogManager) -> None:
         await manager.switch_to(CatalogSG.product_card)
 
 
-def _prices_window(state: Any, prefix: str, back_state: Any) -> Window:
+async def _cleanup_create(manager: DialogManager) -> None:
+    """Drop catalog create-wizard drafts (navigation ids are kept)."""
+    for key in (
+        "new_name",
+        "price_mode",
+        "prices",
+        "copy_ids",
+        "edit_section",
+        "edit_category",
+        "edit_subcategory",
+    ):
+        manager.dialog_data.pop(key, None)
+
+
+def _form_back(edit_key: str, card_state: Any, list_state: Any) -> Any:
+    """Shared create/edit form «Назад»: edit -> card, create -> list + cleanup."""
+
+    async def handler(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+        if manager.dialog_data.get(edit_key):
+            await manager.switch_to(card_state)
+        else:
+            await _cleanup_create(manager)
+            await manager.switch_to(list_state)
+
+    return handler
+
+
+def _prices_window(state: Any, prefix: str, back_widget: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(
@@ -1090,7 +1131,7 @@ def _prices_window(state: Any, prefix: str, back_state: Any) -> Window:
             on_success=_prices_entered,
             on_error=_price_error,
         ),
-        _back(back_state, f"{prefix}_back"),
+        back_widget,
         state=state,
         getter=prices_getter,
     )
@@ -1165,6 +1206,7 @@ async def placement_pick_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         "text": compose_heading(manager, _("Выберите подкатегорию"), *extra),
         "items": [(sid.hex, short(name)) for sid, name in names.items()],
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -1295,6 +1337,7 @@ async def placement_copy_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         "can_copy": True,
         "btn_copy_apply": _("📋 Копировать"),
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -1536,7 +1579,13 @@ def catalog_dialog() -> Dialog:
             TextInput(
                 id="sec_name", type_factory=str, on_success=on_section_name, on_error=_name_input
             ),
-            _back(CatalogSG.sections, "sec_form_back"),
+            wizard_nav_row(
+                wizard_back_button(
+                    _form_back("edit_section", CatalogSG.section_card, CatalogSG.sections)
+                ),
+                list_state=CatalogSG.sections,
+                cleanup=_cleanup_create,
+            ),
             state=CatalogSG.section_form,
             getter=section_form_getter,
         ),
@@ -1583,7 +1632,13 @@ def catalog_dialog() -> Dialog:
             TextInput(
                 id="cat_name", type_factory=str, on_success=on_category_name, on_error=_name_input
             ),
-            _back(CatalogSG.categories, "cat_form_back"),
+            wizard_nav_row(
+                wizard_back_button(
+                    _form_back("edit_category", CatalogSG.category_card, CatalogSG.categories)
+                ),
+                list_state=CatalogSG.categories,
+                cleanup=_cleanup_create,
+            ),
             state=CatalogSG.category_form,
             getter=category_form_getter,
         ),
@@ -1657,7 +1712,15 @@ def catalog_dialog() -> Dialog:
                 on_success=on_subcategory_name,
                 on_error=_name_input,
             ),
-            _back(CatalogSG.subcategories, "sub_form_back"),
+            wizard_nav_row(
+                wizard_back_button(
+                    _form_back(
+                        "edit_subcategory", CatalogSG.subcategory_card, CatalogSG.subcategories
+                    )
+                ),
+                list_state=CatalogSG.subcategories,
+                cleanup=_cleanup_create,
+            ),
             state=CatalogSG.subcategory_form,
             getter=subcategory_form_getter,
         ),
@@ -1704,11 +1767,24 @@ def catalog_dialog() -> Dialog:
             TextInput(
                 id="prod_name", type_factory=str, on_success=on_product_name, on_error=_name_input
             ),
-            _back(CatalogSG.products, "prod_name_back"),
+            wizard_nav_row(
+                wizard_back_button(list_handler(CatalogSG.products, _cleanup_create)),
+                list_state=CatalogSG.products,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             state=CatalogSG.product_name,
             getter=product_name_getter,
         ),
-        _prices_window(CatalogSG.product_create_prices, "cp", CatalogSG.product_name),
+        _prices_window(
+            CatalogSG.product_create_prices,
+            "cp",
+            wizard_nav_row(
+                wizard_back(CatalogSG.product_name),
+                list_state=CatalogSG.products,
+                cleanup=_cleanup_create,
+            ),
+        ),
         Window(
             Format("{text}"),
             Column(
@@ -1799,7 +1875,7 @@ def catalog_dialog() -> Dialog:
             state=CatalogSG.product_description,
             getter=description_getter,
         ),
-        _prices_window(CatalogSG.product_prices, "pp", CatalogSG.product_card),
+        _prices_window(CatalogSG.product_prices, "pp", _back(CatalogSG.product_card, "pp_back")),
         Window(
             Format("{text}"),
             MessageInput(on_product_media, content_types=ContentType.PHOTO),
@@ -1829,7 +1905,12 @@ def catalog_dialog() -> Dialog:
         Window(
             Format("{text}"),
             _list_widget("pick_item", on_placement_pick),
-            _back(CatalogSG.placements, "pick_back"),
+            wizard_nav_row(
+                wizard_back_button(list_handler(CatalogSG.placements, _cleanup_create)),
+                list_state=CatalogSG.placements,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             state=CatalogSG.placement_pick,
             parse_mode=ParseMode.HTML,
             getter=placement_pick_getter,
@@ -1907,7 +1988,11 @@ def catalog_dialog() -> Dialog:
                     on_click=on_copy_apply,
                     when="can_copy",
                 ),
-                _back(CatalogSG.placement_card, "copy_back"),
+            ),
+            wizard_nav_row(
+                wizard_back(CatalogSG.placement_card),
+                list_state=CatalogSG.placements,
+                cleanup=_cleanup_create,
             ),
             state=CatalogSG.placement_copy,
             parse_mode=ParseMode.HTML,
@@ -1941,7 +2026,7 @@ def catalog_dialog() -> Dialog:
             parse_mode=ParseMode.HTML,
             getter=bulk_getter,
         ),
-        _prices_window(CatalogSG.bulk_prices, "bp", CatalogSG.bulk),
+        _prices_window(CatalogSG.bulk_prices, "bp", _back(CatalogSG.bulk, "bp_back")),
         Window(
             Format("{text}"),
             _list_widget("plbulk_item", on_placement_bulk_toggle),
