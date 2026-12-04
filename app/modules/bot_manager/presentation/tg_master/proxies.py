@@ -56,6 +56,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -174,7 +181,8 @@ def _details(proxy: ProxySummary) -> str:
 
 async def _labels(**_kwargs: Any) -> dict[str, str]:
     return {
-        "back": _("« Назад"),
+        **nav_wizard_texts(),
+        "back": _("Назад"),
         "add": _("➕ Добавить прокси"),
         "edit": _("✏️ Изменить"),
         "yes": _("Да"),
@@ -412,6 +420,11 @@ async def _back_from_url(callback: CallbackQuery, widget: Button, manager: Dialo
         await manager.switch_to(ProxiesSG.types)
 
 
+async def _cleanup_create(manager: DialogManager) -> None:
+    for key in ("label", "capacity", "purpose"):
+        manager.dialog_data.pop(key, None)
+
+
 async def _global_capacity(manager: DialogManager) -> int:
     return (await resolve(manager, Settings)).proxy.proxy_max_bots_per_ip
 
@@ -440,7 +453,13 @@ async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, st
         if manager.dialog_data.get("purpose") == PROXY_PURPOSE_STORE_BOT:
             use_global_capacity = _("Использовать {limit}").format(limit=limit)
     else:
-        text = _("Отправьте URL прокси. Сообщение будет удалено перед сохранением.")
+        text = _(
+            "Отправьте URL прокси:\n"
+            "http://login:password@ip:port\n"
+            "socks5://login:password@ip:port\n"
+            "\n"
+            "Сообщение будет удалено перед сохранением."
+        )
     return {"text": compose(manager, text), "use_global_capacity": use_global_capacity}
 
 
@@ -785,7 +804,12 @@ def proxies_dialog() -> Dialog:
                 on_error=_bad_label,
                 filter=_CanEnterLabel(),
             ),
-            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.list),
+            wizard_nav_row(
+                wizard_back_button(list_handler(ProxiesSG.list, _cleanup_create), id="list"),
+                list_state=ProxiesSG.list,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             # Accept Back from old add_label messages without rendering a second button.
             SwitchTo(
                 Format("{back}"), id="purpose_back", state=ProxiesSG.list, when=lambda *_: False
@@ -808,14 +832,22 @@ def proxies_dialog() -> Dialog:
                 on_click=_use_global_capacity,
                 when="use_global_capacity",
             ),
-            SwitchTo(Format("{back}"), id="label_back", state=ProxiesSG.add_label),
+            wizard_nav_row(
+                wizard_back(ProxiesSG.add_label, id="label_back"),
+                list_state=ProxiesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=ProxiesSG.add_capacity,
             getter=_prompt,
         ),
         Window(
             Format("{text}"),
             MessageInput(_receive_url),
-            Button(Format("{back}"), id="url_back", on_click=_back_from_url),
+            wizard_nav_row(
+                wizard_back_button(_back_from_url, id="url_back"),
+                list_state=ProxiesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=ProxiesSG.add_url,
             getter=_prompt,
         ),

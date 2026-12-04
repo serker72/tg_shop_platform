@@ -102,7 +102,7 @@ async def test_staff_timezone_can_search_and_save_own_zone_without_users_view() 
     await env.send("berlin")
     assert "Europe/Berlin" in env.buttons()
     stale = env._data("u_tz_result:Europe/Berlin")
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.send("new york")
     assert "America/New_York" in env.buttons() and "Europe/Berlin" not in env.buttons()
     await env.client.click(env.messages.last_message(), Forged(stale))
@@ -148,7 +148,7 @@ async def test_staff_timezone_presets_single_page_has_no_pager() -> None:
     await env.press("Мой часовой пояс")
     buttons = env.buttons()
     assert "Europe/Berlin" in buttons
-    assert not {"В начало", "Назад", "Далее", "В конец", "1/1"} & set(buttons)
+    assert not {"1", "›", "1/1"} & set(buttons)
 
 
 async def test_forged_onboarding_result_is_rejected() -> None:
@@ -341,7 +341,7 @@ async def test_tenant_timezone_callback_rechecks_scope_and_manage_permission(rev
     await env.press(".*Europe/Berlin.*", regex=True)
     assert shop.timezone == "UTC"
     assert not any(call[0] == "set_timezone" for call in env.tenants.calls)
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Магазины" in env.buttons()
     assert "Настройки магазина" not in env.text()
 
@@ -386,6 +386,23 @@ async def test_create_tenant_calls_service_and_shows_card() -> None:
     assert ("create", ACTOR, "Shop One", "shop-one") in env.tenants.calls
     assert "Готово." in env.text()
     assert "Магазин: Shop One" in env.text() and "shop-one" in env.text()
+
+
+@SCENARIO
+async def test_create_tenant_slug_back_returns_name_step() -> None:
+    """Milestone II feedback: «Назад» from the slug step returns to the name step."""
+    env = Env(SUPER)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Создать магазин")
+    await env.send("Shop One")
+    await env.press("Назад")
+    await env.send("   ")  # name validation fires: we are on the name step
+    assert "от 1 до 128 символов" in env.text()
+    assert not any(call[0] == "create" for call in env.tenants.calls)
+    await env.send("Shop Two")
+    await env.send("shop-two")
+    assert ("create", ACTOR, "Shop Two", "shop-two") in env.tenants.calls
 
 
 @R4

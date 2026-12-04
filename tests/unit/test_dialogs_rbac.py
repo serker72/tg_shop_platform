@@ -25,6 +25,7 @@ from app.modules.iam.permissions import (
     ACCOUNTING_MANAGE,
     LOGS_VIEW,
     PRODUCTS_CREATE,
+    PRODUCTS_EDIT,
     PRODUCTS_VIEW,
     ROLES_MANAGE,
     SEED_PERMISSION_SLUGS,
@@ -75,10 +76,22 @@ async def _open_card(env: Env, label: str) -> None:
 
 
 def test_permission_modules_cover_catalogue() -> None:
-    assert len(PERMISSION_NAMES) == 33
+    assert len(PERMISSION_NAMES) == 37
     assert sum(len(slugs) for slugs in MODULES.values()) == len(SEED_PERMISSIONS)
     assert set(MODULES) <= set(module_titles())
     assert all(module_of(s) == m for m, slugs in MODULES.items() for s in slugs)
+
+
+def test_new_slugs_grouped_by_module() -> None:
+    """Milestone II feedback: products.restock / stock.* / referrals.manage (20261214_1200)."""
+    assert "products.restock" in MODULES["products"]
+    assert MODULES["stock"] == ("stock.view", "stock.manage")
+    assert "referrals.manage" in MODULES["referrals"]
+    assert module_titles()["stock"] == "Сток"
+    assert PERMISSION_NAMES["products.restock"] == "Загрузка / пополнение товара"
+    assert PERMISSION_NAMES["stock.view"] == "Просмотр стока"
+    assert PERMISSION_NAMES["stock.manage"] == "Управление стоком / остатками"
+    assert PERMISSION_NAMES["referrals.manage"] == "Управление рефералами"
 
 
 def test_role_slug_parser_matches_service() -> None:
@@ -160,6 +173,23 @@ async def test_create_role_slug_taken_is_localized() -> None:
 
 
 @SCENARIO
+async def test_create_role_slug_back_returns_name_step() -> None:
+    """Milestone II feedback: «Назад» from the slug step returns to the name step."""
+    env = Env(ROLES_ADMIN)
+    await env.start()
+    await env.press("Роли")
+    await env.press("Создать роль")
+    await env.send("Поддержка")
+    assert "Введите slug роли" in env.text()
+    await env.press("Назад")
+    assert "Введите название новой роли" in env.text()
+    assert env.roles.calls == []
+    await env.send("Поддержка")
+    await env.send("support")
+    assert ("create", ACTOR, "Поддержка", "support") in env.roles.calls
+
+
+@SCENARIO
 async def test_rename_role() -> None:
     role = make_role("Custom", "custom")
     env = Env(ROLES_ADMIN, roles=[role])
@@ -180,7 +210,7 @@ async def test_multiselect_saves_exact_slugs() -> None:
     env.role_perms[role.id] = frozenset({PRODUCTS_VIEW, LOGS_VIEW})
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    assert "отмечено 2 из 33" in env.text()
+    assert "отмечено 2 из 37" in env.text()
     await env.press("✅ Просмотр товаров")  # uncheck
     await env.press("▫️ Создание товаров")  # check
     await env.press(".*Роли 0/1", regex=True)  # switch module, selection is kept
@@ -231,8 +261,8 @@ async def test_forged_save_of_system_role_does_not_call_service() -> None:
     env = Env(ROLES_ADMIN, roles=[system, custom])
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    await env.press("« Назад")
-    await env.press("« Назад")
+    await env.press("Назад")
+    await env.press("Назад")
     await env.press("🔒 Admin \\(admin\\)", regex=True)
     await env.press("Права роли")
     await env.forge("r_perms_back", "r_perms_back", "r_save")
@@ -397,6 +427,176 @@ async def test_global_override_skips_shop_and_permanent() -> None:
         ("upsert_override", ACTOR, STAFF, ROLES_MANAGE, True, None, None, None)
     ]
     assert "Готово." in env.text() and "Действующие:" in env.text()
+
+
+@SCENARIO
+async def test_override_create_back_walks_each_step_and_keeps_draft() -> None:
+    """Milestone II feedback: stepwise back through the whole create wizard; DRAFT
+    is not popped on «Назад» - the final save carries every chosen value."""
+    shop = _tenant("Shop A", "shop-a")
+    env = Env(SUPER, [shop], users=[_user(STAFF)])
+    await _overrides(env)
+    await env.press("Добавить персональное право")
+    await env.press("Товары")
+    await env.press("Просмотр товаров")
+    assert "Разрешить" in env.buttons()  # effect
+    await env.press("Назад")
+    assert "Просмотр товаров" in env.buttons()  # permission
+    await env.press("Просмотр товаров")
+    await env.press("Разрешить")
+    assert "Все магазины" in env.buttons()  # scope
+    await env.press("Назад")
+    assert "Разрешить" in env.buttons()  # effect
+    await env.press("Разрешить")
+    await env.press("Все магазины")
+    assert "Бессрочно" in env.buttons()  # expires
+    await env.press("Назад")
+    assert "Все магазины" in env.buttons()  # scope
+    await env.press("Все магазины")
+    await env.press("Бессрочно")
+    assert "Пропустить" in env.buttons()  # reason
+    await env.press("Назад")
+    assert "Бессрочно" in env.buttons()  # expires
+    await env.press("Бессрочно")
+    await env.press("Пропустить")
+    assert "Сохранить" in env.buttons()  # confirm
+    await env.press("Назад")
+    assert "Пропустить" in env.buttons()  # reason
+    await env.press("Пропустить")
+    await env.press("Сохранить")
+    assert env.access.calls == [
+        ("upsert_override", ACTOR, STAFF, PRODUCTS_VIEW, True, None, None, None)
+    ]
+
+
+@SCENARIO
+async def test_override_edit_back_from_effect_returns_item_card() -> None:
+    """Edit enters the wizard at effect (on_edit): back goes to the item card."""
+    shop = _tenant("Shop A", "shop-a")
+    staff = _user(STAFF)
+    env = Env(SUPER, [shop], users=[staff])
+    env.overrides[staff.id] = [_row(ACCOUNTING_MANAGE, granted=True, tenant=shop.id)]
+    await _overrides(env)
+    await env.press("Управление бухгалтерией · Shop A")
+    assert "accounting.manage" in env.text()
+    await env.press("Изменить")
+    assert "Разрешить" in env.buttons()  # edit enters directly at effect
+    await env.press("Назад")
+    assert "accounting.manage" in env.text()  # item card, not the permission step
+    assert "Изменить" in env.buttons()
+
+
+@SCENARIO
+async def test_override_global_back_from_expires_skips_scope() -> None:
+    """Global permissions skip the scope step: back from expires goes to effect."""
+    env = Env(SUPER, users=[_user(STAFF)])
+    await _global_override(env)
+    assert "Бессрочно" in env.buttons()  # scope skipped for roles.manage
+    assert "Все магазины" not in env.buttons()
+    await env.press("Назад")
+    assert "Разрешить" in env.buttons()  # effect, not scope
+    assert "Все магазины" not in env.buttons()
+    await env.press("Разрешить")
+    assert "Бессрочно" in env.buttons()
+
+
+@SCENARIO
+async def test_override_create_repass_after_back_shows_scope_and_keeps_values() -> None:
+    """Review fix: a repeated forward pass after «Назад» shows the scope step again
+    (via_scope must not depend on the stale tenant key) and keeps the saved values."""
+    shop = _tenant("Shop A", "shop-a")
+    env = Env(SUPER, [shop], users=[_user(STAFF)])
+    await _overrides(env)
+    await env.press("Добавить персональное право")
+    await env.press("Товары")
+    await env.press("Просмотр товаров")
+    await env.press("Разрешить")
+    await env.press("Shop A (shop-a)")
+    today = datetime.now(UTC).date()
+    raw = str(raw_from_date(today))
+    await env.forge(raw, raw, raw)
+    await env.send("аудит")
+    assert "Сохранить" in env.buttons()  # confirm
+    await env.press("Назад")  # reason
+    await env.press("Назад")  # expires
+    await env.press("Назад")  # scope
+    assert "Все магазины" in env.buttons()
+    await env.press("Назад")  # effect
+    await env.press("Разрешить")
+    assert "Все магазины" in env.buttons()  # scope shown again, not skipped
+    await env.press("Shop A (shop-a)")
+    await env.forge(raw, raw, raw)
+    await env.send("аудит")
+    await env.press("Сохранить")
+    assert env.access.calls == [
+        (
+            "upsert_override",
+            ACTOR,
+            STAFF,
+            PRODUCTS_VIEW,
+            True,
+            shop.id,
+            end_of_day(today),
+            "аудит",
+        )
+    ]
+
+
+@SCENARIO
+async def test_override_switch_global_to_scoped_permission_shows_scope() -> None:
+    """Review fix: switching from a global slug to a scoped one after «Назад» must not
+    inherit the global tenant="" - the scope step reappears and the save is tenant-scoped."""
+    shop = _tenant("Shop A", "shop-a")
+    env = Env(SUPER, [shop], users=[_user(STAFF)])
+    await _overrides(env)
+    await env.press("Добавить персональное право")
+    await env.press("Роли")
+    await env.press("Управление ролями")
+    assert "Разрешить" in env.buttons()  # effect, global slug
+    await env.press("Назад")  # permission
+    await env.press("Назад")  # module
+    await env.press("Товары")
+    await env.press("Просмотр товаров")
+    await env.press("Разрешить")
+    assert "Все магазины" in env.buttons()  # scope must reappear for the scoped slug
+    await env.press("Shop A (shop-a)")
+    await env.press("Бессрочно")
+    await env.press("Пропустить")
+    await env.press("Сохранить")
+    assert env.access.calls == [
+        ("upsert_override", ACTOR, STAFF, PRODUCTS_VIEW, True, shop.id, None, None)
+    ]
+
+
+@SCENARIO
+async def test_override_switch_scoped_slug_same_module_reshows_scope() -> None:
+    """Review fix: switching to another scoped slug of the SAME module after a shop was
+    chosen must not inherit the stale tenant. on_module is NOT visited (DRAFT keeps the
+    tenant), so only the pop in on_permission clears it: the scope step reappears and the
+    save uses the newly chosen shop, not the silently inherited one."""
+    shop_a, shop_b = _tenant("Shop A", "shop-a"), _tenant("Shop B", "shop-b")
+    env = Env(SUPER, [shop_a, shop_b], users=[_user(STAFF)])
+    await _overrides(env)
+    await env.press("Добавить персональное право")
+    await env.press("Товары")
+    await env.press("Просмотр товаров")
+    await env.press("Разрешить")
+    await env.press("Shop A (shop-a)")
+    assert "Бессрочно" in env.buttons()  # expires, tenant=shop_a in DRAFT
+    await env.press("Назад")  # scope
+    await env.press("Назад")  # effect
+    await env.press("Назад")  # permission (same module, on_module not visited)
+    await env.press("Редактирование товаров")
+    await env.press("Разрешить")
+    assert "Все магазины" in env.buttons()  # scope shown again, not skipped
+    assert "Бессрочно" not in env.buttons()
+    await env.press("Shop B (shop-b)")
+    await env.press("Бессрочно")
+    await env.press("Пропустить")
+    await env.press("Сохранить")
+    assert env.access.calls == [
+        ("upsert_override", ACTOR, STAFF, PRODUCTS_EDIT, True, shop_b.id, None, None)
+    ]
 
 
 @SCENARIO
@@ -661,12 +861,12 @@ async def test_effective_long_report_is_paged_below_telegram_limit() -> None:
     await _effective(env)
     seen = [env.text()]
     assert "Страница 1 из" in seen[0]
-    while "Далее" in env.buttons():
-        await env.press("Далее")
+    while "›" in env.buttons():
+        await env.press("›")
         seen.append(env.text())
     assert len(seen) > 1 and all(len(page) < 4096 for page in seen)
     assert sum(page.count("✅") for page in seen) == len(SEED_PERMISSIONS)
-    await env.press("Назад")
+    await env.press("‹")
     assert f"Страница {len(seen) - 1} из {len(seen)}" in env.text()
 
 
@@ -716,6 +916,41 @@ async def test_save_keeps_inactive_and_unknown_permissions() -> None:
             frozenset({PRODUCTS_VIEW, PRODUCTS_CREATE, LOGS_VIEW, "legacy.export"}),
         )
     ]
+
+
+@SCENARIO
+async def test_permissions_ui_shows_stock_group_and_new_slugs() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Права роли")
+    buttons = env.buttons()
+    assert "» Товары 0/5" in buttons
+    assert "Сток 0/2" in buttons
+    assert "Рефералы 0/2" in buttons
+    assert "▫️ Загрузка / пополнение товара" in buttons  # products is the default module
+    await env.press(r".*Сток \d/2", regex=True)
+    buttons = env.buttons()
+    assert "▫️ Просмотр стока" in buttons
+    assert "▫️ Управление стоком / остатками" in buttons
+    await env.press(r".*Рефералы \d/2", regex=True)
+    buttons = env.buttons()
+    assert "▫️ Просмотр рефералов" in buttons
+    assert "▫️ Управление рефералами" in buttons
+
+
+@SCENARIO
+async def test_system_role_permissions_show_stock_group() -> None:
+    role = make_role("Admin", "admin", system=True)
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.role_perms[role.id] = SEED_PERMISSION_SLUGS
+    await _open_card(env, "🔒 Admin \\(admin\\)")
+    await env.press("Права роли")
+    text = env.text()
+    assert "Сток:" in text
+    assert "• Просмотр стока" in text and "• Управление стоком / остатками" in text
+    assert "• Загрузка / пополнение товара" in text
+    assert "• Управление рефералами" in text
 
 
 @R4

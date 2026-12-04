@@ -36,6 +36,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 ICONS = {"running": "🟢", "starting": "🟡", "stopped": "⚪", "invalid_token": "🔑", "error": "🔴"}
 
@@ -323,11 +330,16 @@ async def replacement_received(
     await _token_received(message, manager, replace=True)
 
 
+async def _cleanup_create(manager: DialogManager) -> None:
+    manager.dialog_data.pop("pending_bot", None)
+
+
 async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
+        **nav_wizard_texts(),
         "add": _("➕ Добавить бота"),
         "back": _("Назад"),
-        "back_root": _("« Назад"),
+        "back_root": _("Назад"),
         "copy": _("Скопировать /newbot"),
         "enter": _("Ввести токен"),
         "token": _("Отправьте токен"),
@@ -400,7 +412,12 @@ def bots_dialog() -> Dialog:
             Button(
                 Format("{enter}"), id="enter", on_click=_enter(BotsSG.add_token), when="can_mutate"
             ),
-            SwitchTo(back, id="back", state=BotsSG.list),
+            wizard_nav_row(
+                wizard_back_button(list_handler(BotsSG.list, _cleanup_create), id="back"),
+                list_state=BotsSG.list,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             state=BotsSG.add_instruction,
             getter=prompt_getter,
         ),
@@ -408,7 +425,11 @@ def bots_dialog() -> Dialog:
             Format("{notice}"),
             Format("{token}", when="can_mutate"),
             MessageInput(token_received, content_types=ContentType.TEXT),
-            SwitchTo(back, id="back", state=BotsSG.list),
+            wizard_nav_row(
+                wizard_back(BotsSG.add_instruction, id="back"),
+                list_state=BotsSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=BotsSG.add_token,
             getter=prompt_getter,
         ),

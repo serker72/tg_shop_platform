@@ -13,7 +13,7 @@ from app.modules.logging.filter_options import FilterOption
 from app.modules.logging.models import UserActivity
 from app.modules.logging.presentation.tg_master.logs import _line, _parse_value
 from app.modules.logging.query import ActivityQueryRepository, ActivityRow, ActivityScope, Page
-from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, _user
+from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, Forged, _user
 
 
 def test_input_and_bounded_html() -> None:
@@ -32,11 +32,54 @@ def test_input_and_bounded_html() -> None:
         button="/start",
     )
     row = ActivityRow(a)
-    assert _line(row, 1, "UTC") == "21.11 11:54 | Master | @name | cmd: /start"
+    assert _line(row, 1, "UTC") == "21.11 11:54:00 | Master | @name | cmd: /start"
     a.button = "<&" * 400
     line = _line(row, None, "UTC")
     assert "<" not in line and "&lt;" in line and str(a.id) not in line
     assert len(line) * 12 < 3000
+
+
+def test_line_callback_rendering_clamp_and_fallback() -> None:
+    """task-07 fix: label clamped to 36 BEFORE the «…» wrapper (closing quote visible),
+    fallback to callback_data<=32, bare callback when both empty, HTML escaping."""
+
+    def _row(**kw: Any) -> ActivityRow:
+        return ActivityRow(
+            UserActivity(
+                id=uuid4(),
+                created_at=datetime(2026, 11, 21, 11, 54, tzinfo=UTC),
+                telegram_bot_id=1,
+                username="name",
+                action_type="callback",
+                **kw,
+            )
+        )
+
+    assert _line(_row(button="Магазины"), 1, "UTC").endswith("callback: «Магазины»")
+    # 48-char button (middleware cap) -> clamp to 36, closing «» still visible
+    assert _line(_row(button="A" * 48), 1, "UTC").endswith("callback: «" + "A" * 35 + "…»")
+    # old row: button=None + callback_data -> fallback <=32
+    assert _line(_row(button=None, callback_data="x" * 50), 1, "UTC").endswith(
+        "callback: «" + "x" * 32 + "»"
+    )
+    # both None -> bare action_type
+    assert _line(_row(button=None, callback_data=None), 1, "UTC").endswith(" | callback")
+    # HTML special chars escaped
+    line = _line(_row(button='<b>&"x"'), 1, "UTC")
+    assert "&lt;b&gt;&amp;" in line and "<b>" not in line
+
+
+def test_line_timestamp_has_seconds() -> None:
+    """task-08: screen timestamp carries seconds (DD.MM HH:MM:SS)."""
+    a = UserActivity(
+        id=uuid4(),
+        created_at=datetime(2026, 11, 21, 11, 54, 33, tzinfo=UTC),
+        telegram_bot_id=1,
+        username="name",
+        action_type="command",
+        button="/start",
+    )
+    assert _line(ActivityRow(a), 1, "UTC") == "21.11 11:54:33 | Master | @name | cmd: /start"
 
 
 @pytest.mark.req("R-II.6")
@@ -93,19 +136,19 @@ async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     assert "Порядок по времени события: сначала новые" in env.text()
     assert "Показать сначала старые" in env.buttons()
     assert env.text().splitlines()[-12:] == [
-        f"21.11 11:54 | Master | @viewer_{i:02d} | cmd: /start" for i in range(12)
+        f"21.11 11:54:00 | Master | @viewer_{i:02d} | cmd: /start" for i in range(12)
     ]
     assert env.text().count("cmd: /start") == 12
     assert all(str(row.id) not in env.text() for row in rows)
     before = calls[-1][0]
     assert before.end_at - before.start_at == timedelta(hours=24)
-    await env.press("Далее")
+    await env.press("›")
     assert "2/2" in env.text() and "@name" in env.text() and "@viewer_00" not in env.text()
     before_back = len(calls)
-    await env.press("Назад")
+    await env.press("‹")
     assert "1/2" in env.text() and calls[-1][-1]
     assert len(calls) == before_back + 1
-    await env.press("Далее")
+    await env.press("›")
     queries_before_draft = len(calls)
     await env.press("Фильтры")
     assert "ID товара" not in env.buttons()
@@ -134,20 +177,20 @@ async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     assert calls[-1][2] is None and "1/2" in env.text()
     applied, order, _, scope, _ = calls[-1]
     assert order == "newest"
-    await env.press("Далее")
+    await env.press("›")
     assert "2/2" in env.text() and calls[-1][2] is not None
     await env.press("Показать сначала старые")
     assert calls[-1] == (applied, "oldest", None, scope, False)
     assert "Порядок по времени события: сначала старые" in env.text()
     assert "1/2" in env.text() and env.text().splitlines()[-12].endswith("@name | cmd: /start")
-    assert "Назад" not in env.buttons() and "Показать сначала новые" in env.buttons()
-    await env.press("Далее")
+    assert "1" not in env.buttons() and "Показать сначала новые" in env.buttons()
+    await env.press("›")
     assert "2/2" in env.text() and calls[-1][2] is not None
     await env.press("Показать сначала новые")
     assert calls[-1] == (applied, "newest", None, scope, False)
     assert "Порядок по времени события: сначала новые" in env.text()
     assert "1/2" in env.text() and "@viewer_00" in env.text()
-    assert "Назад" not in env.buttons() and "Показать сначала старые" in env.buttons()
+    assert "1" not in env.buttons() and "Показать сначала старые" in env.buttons()
     with patch.object(env.client.bot, "send_document", new=AsyncMock()) as send:
         await env.press("Экспорт TXT")
     send.assert_awaited_once()
@@ -198,11 +241,11 @@ async def test_return_to_first_page_recovers_shifted_window(change: str) -> None
     env = Env(VIEWER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Далее")
+    await env.press("›")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert "1/2" in env.text() and f"@{recovered_user}" in env.text()
-    assert f"@{excluded_user}" not in env.text() and "Назад" not in env.buttons()
+    assert f"@{excluded_user}" not in env.text() and "1" not in env.buttons()
     assert env.text().count(" | command") == 12
     initial, _, back, reload = repo.search.await_args_list
     assert back.args == (*initial.args[:2], decoded)
@@ -228,21 +271,21 @@ async def test_back_empty_page_keeps_back_and_resets_cursor_on_retry() -> None:
     env = Env(VIEWER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Далее")
+    await env.press("›")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 3
     initial, _, back = repo.search.await_args_list
     assert back.args == (*initial.args[:2], ActivityQueryRepository.decode_cursor(cursor))
     assert back.kwargs == {"scope": initial.kwargs["scope"], "backward": True}
-    assert "Нет событий" in env.text() and "Назад" in env.buttons()
-    await env.press("Назад")
+    assert "Нет событий" in env.text() and "1" in env.buttons()
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 4
     reset = repo.search.await_args_list[-1]
     assert reset.args == (*initial.args[:2], None)
     assert reset.kwargs == {"scope": initial.kwargs["scope"], "backward": False}
     assert "1/1" in env.text() and "@viewer" in env.text()
-    assert "Назад" not in env.buttons()
+    assert "1" not in env.buttons()
 
 
 @pytest.mark.req("R-II.6")
@@ -264,14 +307,14 @@ async def test_back_to_small_complete_first_page_does_not_reload() -> None:
     env = Env(VIEWER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Далее")
+    await env.press("›")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 3
     initial, _, back = repo.search.await_args_list
     assert back.args == (*initial.args[:2], ActivityQueryRepository.decode_cursor(cursor))
     assert back.kwargs == {"scope": initial.kwargs["scope"], "backward": True}
-    assert "1/1" in env.text() and "Назад" not in env.buttons()
+    assert "1/1" in env.text() and "1" not in env.buttons()
     assert all(f"@viewer_{i}" in env.text() for i in range(3))
 
 
@@ -449,8 +492,8 @@ async def test_period_presets_custom_and_visible_input() -> None:
 @pytest.mark.parametrize(
     ("staff_zone", "effective_zone", "displayed_time", "start_hour"),
     [
-        ("Europe/Berlin", "Europe/Berlin", "01.02 00:30", 23),
-        (None, "Asia/Tokyo", "01.02 08:30", 15),
+        ("Europe/Berlin", "Europe/Berlin", "01.02 00:30:00", 23),
+        (None, "Asia/Tokyo", "01.02 08:30:00", 15),
     ],
     ids=["staff-overrides-default", "non-utc-default"],
 )
@@ -516,7 +559,7 @@ async def test_local_range_display_and_applied_export(
         expected_start + timedelta(hours=10),
     )
     assert applied.start_at.tzinfo is UTC and applied.end_at.tzinfo is UTC
-    assert f"Период: 2026-02-01 00:00:00{offset} – 2026-02-01 10:00:00{offset}" in env.text()
+    assert "Период: 01.02.2026 00:00 – 01.02.2026 10:00" in env.text()
     scope = repo.search.await_args.kwargs["scope"]
 
     # A valid but cancelled draft must not leak into the list or TXT export.
@@ -572,7 +615,7 @@ async def test_invalid_dst_input_preserves_draft_and_accepts_explicit_instants(
     await env.send("2026-10-25 02:30+02:00")
     await env.press("Конец периода")
     await env.send("2026-10-25 01:30Z")
-    draft_summary = "2026-10-25 02:30:00+02:00 – 2026-10-25 02:30:00+01:00"
+    draft_summary = "25.10.2026 02:30 – 25.10.2026 02:30"
     assert draft_summary in env.text()
 
     await env.press("Начало периода")
@@ -629,7 +672,7 @@ async def test_extreme_utc_start_bound_is_applied_and_displayed(zone: str, start
     assert (applied.start_at, applied.end_at) == (start, end)
     assert applied.start_at.tzinfo is UTC and applied.end_at.tzinfo is UTC
     assert f"Часовой пояс: {zone}" in env.text()
-    assert f"Период: {utc_label} – " in env.text()
+    assert f"Период: {start.strftime('%d.%m.%Y %H:%M')} UTC – " in env.text()
     assert f"{utc_label} | Master | @visitor | click" in env.text()
 
 
@@ -644,15 +687,15 @@ async def test_logs_back_exits_to_main_menu_without_reading_logs(revoked: bool) 
     assert "В меню" not in env.buttons()
     if revoked:
         env.snapshot = replace(VIEWER, role_permissions={})
-    assert env.buttons().count("« Назад") == 1
-    await env.press("« Назад")
+    assert env.buttons().count("Назад") == 1
+    await env.press("Назад")
     env.assert_html_heading("<b>Панель управления платформой</b>")
     assert ("Логи" in env.buttons()) is not revoked
     repo.search.assert_awaited_once()
 
 
 def _assert_log_editor_navigation(env: Env, expected: str) -> None:
-    navigation = {"Назад", "« Назад", "Отмена", "В меню", "К фильтрам"}
+    navigation = {"Назад", "Отмена", "В меню", "К фильтрам"}
     assert [button for button in env.buttons() if button in navigation] == [expected]
 
 
@@ -693,7 +736,7 @@ async def test_log_filter_editor_headings_and_back_actions() -> None:
     repo.search.assert_awaited_once()
     await env.press("Отмена")
     env.assert_html_heading("<b>Логи активности</b>")
-    _assert_log_editor_navigation(env, "« Назад")
+    _assert_log_editor_navigation(env, "Назад")
 
 
 # --- round 3: first/last page jumps (reverse-keyset last) --------------------------------
@@ -765,10 +808,10 @@ async def test_last_reverse_keyset_and_first_reset(order: str, total: int) -> No
         await env.press("Показать сначала старые")
     pages = (total + 11) // 12
     assert f"1/{pages}" in env.text()
-    assert "В начало" not in env.buttons() and "В конец" in env.buttons()  # first page: no first
-    await env.press("Далее")
+    assert "1" not in env.buttons() and "›" in env.buttons()  # first page: no first
+    await env.press("›")
     assert f"2/{pages}" in env.text()
-    await env.press("В конец")
+    await env.press("3")
     assert f"{pages}/{pages}" in env.text()
     jumped = calls[-1]
     opposite = "oldest" if order == "newest" else "newest"
@@ -783,15 +826,15 @@ async def test_last_reverse_keyset_and_first_reset(order: str, total: int) -> No
         absent = f"@v_{tail:02d}"
     assert all(name in env.text() for name in expected)
     assert absent not in env.text()
-    assert "В конец" not in env.buttons() and "В начало" in env.buttons()  # last page: no last
-    await env.press("Назад")  # keyset-backward from the last page over its first row
+    assert "›" not in env.buttons() and "1" in env.buttons()  # last page: no last
+    await env.press("‹")  # keyset-backward from the last page over its first row
     assert f"{pages - 1}/{pages}" in env.text()
     back = calls[-1]
     assert back[1] == order and back[4] is True and back[2] is not None
-    await env.press("В начало")
+    await env.press("1")
     assert f"1/{pages}" in env.text()
     assert calls[-1][2] is None and calls[-1][1] == order and calls[-1][5] == 12
-    assert "В начало" not in env.buttons() and "В конец" in env.buttons()
+    assert "1" not in env.buttons() and "›" in env.buttons()
 
 
 @pytest.mark.req("R-II.6")
@@ -800,12 +843,12 @@ async def test_last_full_page_when_total_is_multiple_of_page_size() -> None:
     env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("В конец")
+    await env.press("2")
     assert "2/2" in env.text()
     assert calls[-1][1] == "oldest" and calls[-1][5] == 12  # remainder 0 -> full page
     assert env.text().count(" | command") == 12
     assert "@v_23" in env.text() and "@v_11" not in env.text()
-    assert "В конец" not in env.buttons() and "В начало" in env.buttons()
+    assert "›" not in env.buttons() and "1" in env.buttons()
 
 
 @pytest.mark.req("R-II.6")
@@ -822,16 +865,16 @@ async def test_first_last_keep_applied_filters_and_order() -> None:
     await env.press("Применить")
     applied = calls[-1][0]
     assert applied.telegram_user_id == 456
-    await env.press("Далее")
-    await env.press("В конец")
+    await env.press("›")
+    await env.press("3")
     assert "3/3" in env.text()
     assert calls[-1][0] == applied and calls[-1][1] == "oldest" and calls[-1][5] == 6
     await env.press("Показать сначала старые")
     assert calls[-1][0] == applied and calls[-1][2] is None
-    await env.press("В конец")
+    await env.press("3")
     assert "3/3" in env.text()
     assert calls[-1][0] == applied and calls[-1][1] == "newest" and calls[-1][5] == 6
-    await env.press("В начало")
+    await env.press("1")
     assert "1/3" in env.text()
     assert calls[-1][0] == applied and calls[-1][1] == "oldest" and calls[-1][5] == 12
 
@@ -843,9 +886,9 @@ async def test_first_last_hidden_on_empty_and_single_page(total: int) -> None:
     env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    assert "В начало" not in env.buttons() and "В конец" not in env.buttons()
+    assert "1" not in env.buttons() and "›" not in env.buttons()
     assert ("0/0" if total == 0 else "1/1") in env.text()
-    assert not {"В начало", "Назад", "Далее", "В конец"} & set(env.buttons())
+    assert not {"1", "›"} & set(env.buttons())
 
 
 @pytest.mark.req("R-II.6")
@@ -883,14 +926,14 @@ async def test_last_jump_stale_window_recovers_via_back(change: str) -> None:
     env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Далее")
+    await env.press("›")
     assert "2/3" in env.text()
-    await env.press("В конец")
+    await env.press("3")
     jump = repo.search.await_args_list[-1]
     assert jump.args[1] == "oldest" and jump.args[2] is None and jump.args[3] == 6
     assert "Список изменился" in env.text()
-    assert "В начало" in env.buttons() and "В конец" not in env.buttons()
-    await env.press("Назад")  # stale recovery resets to the first page
+    assert "1" in env.buttons() and "›" not in env.buttons()
+    await env.press("‹")  # stale recovery resets to the first page
     reset = repo.search.await_args_list[-1]
     assert reset.args[2] is None and "offset" not in reset.kwargs
     assert final in env.text()
@@ -920,14 +963,14 @@ async def test_last_jump_growth_by_full_page_is_stale() -> None:
     env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Далее")
+    await env.press("›")
     assert "2/3" in env.text()
-    await env.press("В конец")
+    await env.press("3")
     jump = repo.search.await_args_list[-1]
     assert jump.args[3] == 1  # cached remainder of total=25
     assert "Список изменился" in env.text() and "3/4" in env.text()
-    assert "В начало" in env.buttons() and "В конец" not in env.buttons()
-    await env.press("Назад")  # stale recovery resets to the first page
+    assert "1" in env.buttons() and "›" not in env.buttons()
+    await env.press("‹")  # stale recovery resets to the first page
     reset = repo.search.await_args_list[-1]
     assert reset.args[2] is None
     assert "1/4" in env.text()
@@ -949,7 +992,7 @@ async def test_last_page_survives_choices_pagination_offset() -> None:
     env = Env(SUPER, activity_repository=repo, filter_options=options, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("В конец")
+    await env.press("3")
     assert "3/3" in env.text()
     await env.press("Фильтры")
     await env.press("Боты")
@@ -962,5 +1005,5 @@ async def test_last_page_survives_choices_pagination_offset() -> None:
     assert "3/3" in env.text()  # still the last page, no offset collision
     assert "@v_29" in env.text() and "@v_23" not in env.text()
     assert calls[-1][1] == "oldest" and calls[-1][5] == 6
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert "2/3" in env.text()

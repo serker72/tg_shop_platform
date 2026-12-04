@@ -115,10 +115,18 @@ def _line(row: ActivityRow, master: int | None, timezone: str) -> str:
     a = row.activity
     bot = _("Master") if a.telegram_bot_id == master else row.bot_name or a.telegram_bot_id
     user = ("@" + a.username.lstrip("@")) if a.username else a.telegram_user_id or "—"
-    action = f"cmd: {a.button}" if a.action_type == "command" and a.button else a.action_type
+    if a.action_type == "command" and a.button:
+        action = f"cmd: {a.button}"
+    elif a.action_type == "callback":
+        label = a.button or (a.callback_data or "")[:32]
+        action = f"callback: «{_bounded(label, 36)}»" if label else "callback"
+    else:
+        action = a.action_type
     shown_at, utc_fallback = project_for_display(a.created_at, timezone)
     timestamp = (
-        f"{shown_at.isoformat(sep=' ')} UTC" if utc_fallback else shown_at.strftime("%d.%m %H:%M")
+        f"{shown_at.isoformat(sep=' ')} UTC"
+        if utc_fallback
+        else shown_at.strftime("%d.%m %H:%M:%S")
     )
     return " | ".join(
         (
@@ -281,6 +289,13 @@ def _local_bound(value: str, timezone: str) -> str:
     return shown_at.isoformat(sep=" ") + (" UTC" if utc_fallback else "")
 
 
+def _header_bound(value: str, timezone: str) -> str:
+    """Period header bound: DD.MM.YYYY HH:MM (no seconds/offset; the TZ line is above).
+    The editor «Текущее:» keeps the precise :func:`_local_bound` format."""
+    shown_at, utc_fallback = project_for_display(_utc_bound(value), timezone)
+    return shown_at.strftime("%d.%m.%Y %H:%M") + (" UTC" if utc_fallback else "")
+
+
 def _timezone_label(timezone: str) -> str:
     return _("Часовой пояс: {timezone}").format(timezone=timezone)
 
@@ -288,7 +303,7 @@ def _timezone_label(timezone: str) -> str:
 def _summary(values: dict[str, Any], labels: dict[str, str], timezone: str) -> str:
     titles = _titles()
     period = values.get("period", "24h")
-    bounds = " – ".join(_local_bound(values[key], timezone) for key in DATE_FIELDS)
+    bounds = " – ".join(_header_bound(values[key], timezone) for key in DATE_FIELDS)
     if period != "custom":
         preset = {"24h": _("24 ч"), "7d": _("7 д"), "30d": _("30 д")}[period]
         bounds = f"{preset} · {bounds}"
@@ -309,7 +324,7 @@ def _buttons() -> dict[str, str]:
         **_titles(),
         "filters": _("Фильтры"),
         "export": _("Экспорт TXT"),
-        "close": _("« Назад"),
+        "close": _("Назад"),
         "cancel": _("Отмена"),
         "apply": _("Применить"),
         "clear": _("Очистить"),

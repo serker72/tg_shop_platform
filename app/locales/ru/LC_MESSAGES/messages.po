@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 16:23+0300\n"
+"POT-Creation-Date: 2026-12-04 18:55+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -81,9 +81,6 @@ msgid ""
 "{kind}: {load}/{limit}"
 msgstr ""
 
-msgid "« Назад"
-msgstr ""
-
 msgid ""
 "Ёмкость должна быть положительным числом; для аккаунта Telegram — 1 "
 "сессия."
@@ -141,10 +138,10 @@ msgstr "Боты магазина будут запущены автоматич
 msgid "Бухгалтерия"
 msgstr ""
 
-msgid "В конец"
+msgid "В меню"
 msgstr ""
 
-msgid "В начало"
+msgid "В список"
 msgstr ""
 
 msgid ""
@@ -712,7 +709,12 @@ msgstr ""
 msgid "Отправьте ID цели (заглушка, доступно в следующих версиях):"
 msgstr ""
 
-msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
+msgid ""
+"Отправьте URL прокси:\n"
+"http://login:password@ip:port\n"
+"socks5://login:password@ip:port\n"
+"\n"
+"Сообщение будет удалено перед сохранением."
 msgstr ""
 
 msgid "Отправьте название кнопки:"
@@ -1082,6 +1084,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Статус: {status}"
+msgstr ""
+
+msgid "Сток"
 msgstr ""
 
 #, python-brace-format
@@ -1581,9 +1586,6 @@ msgstr ""
 #~ "деактивирована."
 #~ msgstr ""
 
-#~ msgid "В меню"
-#~ msgstr ""
-
 #~ msgid "К фильтрам"
 #~ msgstr ""
 
@@ -1619,4 +1621,7 @@ msgstr ""
 #~ "Удалить магазин? Его можно будет "
 #~ "восстановить. Боты магазина ({count}) будут"
 #~ " остановлены, прокси освобождены."
+
+#~ msgid "« Назад"
+#~ msgstr ""
 
