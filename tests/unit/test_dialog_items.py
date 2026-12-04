@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -109,7 +110,14 @@ def _env(tenant: SimpleNamespace, catalog: FakeCatalog, items: FakeItems) -> Env
     bot.send_photo.return_value = SimpleNamespace(message_id=11)
     bot.send_video.return_value = SimpleNamespace(message_id=12)
     env = Env(
-        _snapshot(tenant),
+        replace(
+            _snapshot(tenant),
+            role_permissions={
+                **_snapshot(tenant).role_permissions,
+                "stock.view": frozenset({"admin"}),
+                "stock.manage": frozenset({"admin"}),
+            },
+        ),
         tenants=[tenant],
         catalog_service=catalog,
         items_service=items,
@@ -205,7 +213,10 @@ async def test_view_only_cannot_mutate() -> None:
     items.units[unit.id] = unit
     snapshot = PermissionSnapshot(
         user_id=uuid4(),
-        role_permissions={"products.view": frozenset({"admin"})},
+        role_permissions={
+            "products.view": frozenset({"admin"}),
+            "stock.view": frozenset({"admin"}),
+        },
         tenants=frozenset({tenant.id}),
     )
     storage = SimpleNamespace(get=AsyncMock(return_value=b"img"))
@@ -262,7 +273,10 @@ async def test_approve_from_pending_returns_to_queue() -> None:
 def _manage_snapshot(tenant: SimpleNamespace) -> Any:
     from app.modules.iam.snapshot import PermissionSnapshot
 
-    perms = {slug: frozenset({"admin"}) for slug in ("products.view", "tenants.manage")}
+    perms = {
+        slug: frozenset({"admin"})
+        for slug in ("products.view", "stock.view", "stock.manage", "tenants.manage")
+    }
     return PermissionSnapshot(
         user_id=uuid4(), role_permissions=perms, tenants=frozenset({tenant.id})
     )

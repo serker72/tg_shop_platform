@@ -435,7 +435,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     ]
     if item.description:
         lines.append(_("Описание: {d}").format(d=short(item.description, 200)))
-    may_edit = snapshot_of(manager).decide("products.edit", tenant_id).allowed
+    may_edit = snapshot_of(manager).decide("stock.manage", tenant_id).allowed
     return {
         "text": compose_heading(manager, _("Единица товара"), *lines),
         "can_edit": item.status != "SOLD" and may_edit,

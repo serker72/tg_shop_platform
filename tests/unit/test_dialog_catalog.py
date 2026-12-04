@@ -225,6 +225,21 @@ async def test_section_create_flow() -> None:
     assert len(fake.sections) == 1
 
 
+async def test_cp_back_returns_to_name_step() -> None:
+    """task-03: «Назад» from the create-prices step returns to the name step, not the list."""
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press("➕ Добавить")
+    assert "Введите название товара" in env.text()
+    await env.send("Новый товар")
+    assert "Введите название товара" not in env.text()  # advanced to the prices step
+    await env.press("Назад")
+    assert "Введите название товара" in env.text()
+
+
 async def test_forged_section_item_rejected() -> None:
     tenant = _tenant("Shop", "shop-1")
     fake = FakeCatalog(tenant.id)

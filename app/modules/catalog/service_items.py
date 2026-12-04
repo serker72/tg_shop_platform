@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.modules.catalog.models import ProductItem
 from app.modules.catalog.service import CatalogService, _validate_description
 from app.modules.iam.models import Tenant
-from app.modules.iam.permissions import PRODUCTS_CREATE, PRODUCTS_EDIT, PRODUCTS_VIEW
+from app.modules.iam.permissions import PRODUCTS_RESTOCK, STOCK_MANAGE, STOCK_VIEW
 from app.modules.system.models import SystemSettings
 from app.shared_kernel.domain.exceptions import (
     DomainError,
@@ -62,7 +62,7 @@ class CatalogItemsService(CatalogService):
         return bool(global_flag) or bool(tenant_flag)
 
     async def effective_moderation(self, actor: int, tenant_id: UUID) -> bool:
-        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        await self._require(actor, tenant_id, STOCK_VIEW)
         return await self._effective_moderation(tenant_id)
 
     async def upload_item(
@@ -74,7 +74,7 @@ class CatalogItemsService(CatalogService):
         files: Sequence[MediaFile],
         description: str | None = None,
     ) -> ProductItem:
-        await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
+        await self._require(actor, tenant_id, PRODUCTS_RESTOCK, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
         if not files:
             raise ValidationError("Media is required", code="media_required")
@@ -140,7 +140,7 @@ class CatalogItemsService(CatalogService):
         return item
 
     async def get_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
-        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        await self._require(actor, tenant_id, STOCK_VIEW)
         return await self._entity(self.items, tenant_id, item_id, "item_not_found")
 
     async def _mutable_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
@@ -156,7 +156,7 @@ class CatalogItemsService(CatalogService):
     async def list_items(
         self, actor: int, tenant_id: UUID, product_id: UUID
     ) -> ScopedPage[ProductItem]:
-        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        await self._require(actor, tenant_id, STOCK_VIEW)
         await self._entity(self.products, tenant_id, product_id, "product_not_found")
         return await self.items.list_filtered(
             self._scope(tenant_id), ProductItem.product_id == product_id
@@ -164,7 +164,7 @@ class CatalogItemsService(CatalogService):
 
     async def list_pending(self, actor: int, tenant_id: UUID) -> ScopedPage[ProductItem]:
         """Approval queue: unpublished AVAILABLE units of the caller's tenant."""
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         return await self.items.list_filtered(
             self._scope(tenant_id),
             ProductItem.is_published.is_(False),
@@ -172,7 +172,7 @@ class CatalogItemsService(CatalogService):
         )
 
     async def approve_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)
         if item.status != "AVAILABLE":
             raise DomainError("Only AVAILABLE items can be approved", code="item_not_available")
@@ -188,7 +188,7 @@ class CatalogItemsService(CatalogService):
             return item
 
     async def reject_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> None:
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)
         if item.status != "AVAILABLE":
             raise DomainError("Only AVAILABLE items can be rejected", code="item_not_available")
@@ -201,7 +201,7 @@ class CatalogItemsService(CatalogService):
     async def set_item_fixed(
         self, actor: int, tenant_id: UUID, item_id: UUID, *, flag: bool
     ) -> ProductItem:
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)
         if item.is_fixed == flag:
             self._noop = True
@@ -218,7 +218,7 @@ class CatalogItemsService(CatalogService):
         self, actor: int, tenant_id: UUID, item_id: UUID, *, description: str | None
     ) -> ProductItem:
         """Optional plain-text description (not i18n); ``None`` clears it. SOLD immutable."""
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)
         value = _validate_description(description) if description is not None else None
         if item.description == value:
@@ -233,7 +233,7 @@ class CatalogItemsService(CatalogService):
             return item
 
     async def archive_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
-        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)
         if item.status != "AVAILABLE":
             raise DomainError("Only AVAILABLE items can be archived", code="item_not_available")

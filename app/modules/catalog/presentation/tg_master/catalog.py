@@ -1708,7 +1708,7 @@ def catalog_dialog() -> Dialog:
             state=CatalogSG.product_name,
             getter=product_name_getter,
         ),
-        _prices_window(CatalogSG.product_create_prices, "cp", CatalogSG.products),
+        _prices_window(CatalogSG.product_create_prices, "cp", CatalogSG.product_name),
         Window(
             Format("{text}"),
             Column(

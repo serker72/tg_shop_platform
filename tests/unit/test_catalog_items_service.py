@@ -215,19 +215,20 @@ async def test_reject_soft_deletes() -> None:
 # --- permissions ---------------------------------------------------------------------------
 
 
-async def test_upload_requires_products_create() -> None:
+async def test_upload_requires_products_restock() -> None:
     service = make_service(allowed=False)
     with pytest.raises(PermissionDeniedError):
         await service.upload_item(ACTOR, TENANT, uuid4(), files=[(b"x", "photo")])
     cast(Any, service.items).create.assert_not_awaited()
+    assert cast(FakePermissions, service.permissions).calls[-1][0] == "products.restock"
 
 
-async def test_queue_requires_products_edit() -> None:
+async def test_queue_requires_stock_manage() -> None:
     service = make_service()
     cast(Any, service.items).list_filtered.return_value = SimpleNamespace(rows=[], truncated=False)
     await service.list_pending(ACTOR, TENANT)
     perms = cast(FakePermissions, service.permissions)
-    assert perms.calls[-1][0] == "products.edit"
+    assert perms.calls[-1][0] == "stock.manage"
 
 
 # --- review fixes (X4/Y6/Y8/Y9) -------------------------------------------------------------
@@ -317,15 +318,17 @@ async def test_tombstone_not_mutatable_via_locked_fake() -> None:
     "method",
     ["approve_item", "reject_item", "archive_item"],
 )
-async def test_mutators_require_products_edit(method: str) -> None:
+async def test_mutators_require_stock_manage(method: str) -> None:
     service = make_service(allowed=False)
     with pytest.raises(PermissionDeniedError):
         await getattr(service, method)(ACTOR, TENANT, uuid4())
+    assert cast(FakePermissions, service.permissions).calls[-1][0] == "stock.manage"
 
 
-async def test_fixed_and_description_require_products_edit() -> None:
+async def test_fixed_and_description_require_stock_manage() -> None:
     service = make_service(allowed=False)
     with pytest.raises(PermissionDeniedError):
         await service.set_item_fixed(ACTOR, TENANT, uuid4(), flag=True)
     with pytest.raises(PermissionDeniedError):
         await service.update_item_description(ACTOR, TENANT, uuid4(), description="x")
+    assert cast(FakePermissions, service.permissions).calls[-1][0] == "stock.manage"
