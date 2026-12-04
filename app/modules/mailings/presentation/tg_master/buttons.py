@@ -350,7 +350,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         **nav_wizard_texts(),
         "add": _("➕ Добавить кнопку"),
         "back": _("Назад"),
-        "back_root": _("« Назад"),
+        "back_root": _("Назад"),
         "yes": _("Да, удалить"),
         "no": _("Нет"),
         "edit": _("✏️ Редактировать"),

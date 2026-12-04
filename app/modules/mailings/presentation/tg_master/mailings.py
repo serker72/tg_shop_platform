@@ -916,7 +916,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         **nav_wizard_texts(),
         "add": _("➕ Новая рассылка"),
         "back": _("Назад"),
-        "back_root": _("« Назад"),
+        "back_root": _("Назад"),
         "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
         "skip_media": _("Без медиа"),
         "keep_media": _("Оставить текущее медиа"),

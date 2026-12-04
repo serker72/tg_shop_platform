@@ -803,7 +803,7 @@ async def test_stale_last_page_clamps_offset_before_render() -> None:
     await env.press("2/2")  # the no-op caption click re-renders with the stale page
     assert any("✅" in b for b in env.buttons())  # real last page with data, not empty
     assert "Рассылок пока нет." not in env.text()
-    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
 
 
 async def test_single_page_list_has_no_pager() -> None:
@@ -813,7 +813,7 @@ async def test_single_page_list_has_no_pager() -> None:
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📨 Рассылки")
     assert any("✅" in b for b in env.buttons())
-    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
 
 
 async def test_media_received_logs_delete_and_download_failures(

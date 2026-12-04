@@ -124,7 +124,9 @@ def _line(row: ActivityRow, master: int | None, timezone: str) -> str:
         action = a.action_type
     shown_at, utc_fallback = project_for_display(a.created_at, timezone)
     timestamp = (
-        f"{shown_at.isoformat(sep=' ')} UTC" if utc_fallback else shown_at.strftime("%d.%m %H:%M")
+        f"{shown_at.isoformat(sep=' ')} UTC"
+        if utc_fallback
+        else shown_at.strftime("%d.%m %H:%M:%S")
     )
     return " | ".join(
         (
@@ -322,7 +324,7 @@ def _buttons() -> dict[str, str]:
         **_titles(),
         "filters": _("Фильтры"),
         "export": _("Экспорт TXT"),
-        "close": _("« Назад"),
+        "close": _("Назад"),
         "cancel": _("Отмена"),
         "apply": _("Применить"),
         "clear": _("Очистить"),

@@ -107,7 +107,10 @@ def format_line(event: ActivityEvent) -> str:
         add("entity", f"{event.entity_type or ''}:{event.entity_id or ''}")
     for key, attr in _REFERENCE_FIELDS:
         add(key, getattr(event, attr))
-    add("button", event.button)
+    if event.action_type == "command":
+        add("command", event.button)
+    else:
+        add("button", event.button)
     add("callback", event.callback_data)
     add("screen_from", event.screen_from)
     add("screen", event.screen_current)

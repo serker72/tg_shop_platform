@@ -44,6 +44,21 @@ def test_format_line_matches_tz_example() -> None:
     )
 
 
+def test_format_line_command_uses_command_field() -> None:
+    line = format_line(make_event(action_type="command", button="/start"))
+    assert "action=command" in line
+    assert "command=/start" in line
+    assert "button=" not in line
+
+
+def test_format_line_callback_keeps_button_field() -> None:
+    line = format_line(make_event(action_type="callback", button="Магазины", callback_data="shops"))
+    assert "action=callback" in line
+    assert "button=Магазины" in line
+    assert "callback=shops" in line
+    assert "command=" not in line
+
+
 def test_format_line_utc_sanitize_and_metadata() -> None:
     from datetime import timezone
 

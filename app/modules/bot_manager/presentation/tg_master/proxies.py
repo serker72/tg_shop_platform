@@ -182,7 +182,7 @@ def _details(proxy: ProxySummary) -> str:
 async def _labels(**_kwargs: Any) -> dict[str, str]:
     return {
         **nav_wizard_texts(),
-        "back": _("« Назад"),
+        "back": _("Назад"),
         "add": _("➕ Добавить прокси"),
         "edit": _("✏️ Изменить"),
         "yes": _("Да"),

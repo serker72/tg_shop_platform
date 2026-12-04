@@ -147,7 +147,7 @@ def compose_heading(manager: DialogManager, title: str, *lines: str) -> str:
 
 def nav_texts() -> dict[str, Any]:
     return {
-        "btn_back": _("« Назад"),
+        "btn_back": _("Назад"),
         "btn_yes": _("Да"),
         "btn_no": _("Нет"),
         "btn_activate": _("Активировать"),

@@ -414,7 +414,7 @@ async def test_moderator_scope_rejects_foreign_start_data_and_bot_callback(
     assert "Операция недоступна" in env.text()
     service.page_for_tenant.assert_not_awaited()
     service.tenant_is_read_only.assert_not_awaited()
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_with(ACTOR, own.id, page=0)
     await env.forge("bt", own_bot.id.hex, foreign_bot_id.hex)
@@ -486,7 +486,7 @@ async def test_multi_bot_rows_keep_action_callback_with_same_bot() -> None:
     # A stale page is clamped even after a callback for the now-hidden Next button.
     await env.forge("prev", "prev", "next")
     assert "Bot 0" in env.buttons()[0]
-    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
     service.list_for_tenant.assert_not_awaited()
 
 
@@ -522,7 +522,7 @@ async def test_empty_bot_list_has_no_pager() -> None:
     await env.press("My shop (my-shop)")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_once_with(ACTOR, tenant.id, page=0)
-    assert set(env.buttons()) == {"➕ Добавить бота", "« Назад"}
+    assert set(env.buttons()) == {"➕ Добавить бота", "Назад"}
 
 
 async def test_shop_card_hides_bot_button_without_bots_manage() -> None:
@@ -533,7 +533,7 @@ async def test_shop_card_hides_bot_button_without_bots_manage() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("My shop (my-shop)")
-    assert "« Назад" in env.buttons()
+    assert "Назад" in env.buttons()
     assert "🤖 Боты" not in env.buttons()
     service.page_for_tenant.assert_not_awaited()
 

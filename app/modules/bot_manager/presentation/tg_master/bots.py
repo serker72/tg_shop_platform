@@ -339,7 +339,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         **nav_wizard_texts(),
         "add": _("➕ Добавить бота"),
         "back": _("Назад"),
-        "back_root": _("« Назад"),
+        "back_root": _("Назад"),
         "copy": _("Скопировать /newbot"),
         "enter": _("Ввести токен"),
         "token": _("Отправьте токен"),
