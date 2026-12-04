@@ -62,7 +62,7 @@ __all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles
 
 PAGE_SIZE: Final = 10
 PERMS_WIDGET: Final = "r_perms"
-#: Permission slug -> Russian description of the catalogue (33 rows).
+#: Permission slug -> Russian description of the catalogue (37 rows).
 PERMISSION_NAMES: Final[dict[str, str]] = dict(SEED_PERMISSIONS)
 
 
@@ -81,9 +81,12 @@ def _group_modules() -> dict[str, tuple[str, ...]]:
 MODULES: Final[dict[str, tuple[str, ...]]] = _group_modules()
 
 
+# UI group order follows the slug order of SEED_PERMISSIONS (MODULES), not this dict:
+# stock.* were appended to LATER_PERMISSIONS last, so «Сток» is the last group - by design.
 def module_titles() -> dict[str, str]:
     return {
         "products": _("Товары"),
+        "stock": _("Сток"),
         "orders": _("Заказы"),
         "cases": _("Обращения"),
         "users": _("Пользователи"),

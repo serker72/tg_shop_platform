@@ -52,7 +52,9 @@ __all__ = [
     "PRODUCTS_CREATE",
     "PRODUCTS_DELETE",
     "PRODUCTS_EDIT",
+    "PRODUCTS_RESTOCK",
     "PRODUCTS_VIEW",
+    "REFERRALS_MANAGE",
     "REFERRALS_VIEW",
     "REVIEWS_MANAGE",
     "REVIEWS_VIEW",
@@ -66,6 +68,8 @@ __all__ = [
     "SEED_ROLE_PERMISSIONS",
     "SETTINGS_MANAGE",
     "STATISTICS_VIEW",
+    "STOCK_MANAGE",
+    "STOCK_VIEW",
     "TENANTS_MANAGE",
     "TENANTS_VIEW_ALL",
     "USERS_MANAGE",
@@ -111,6 +115,14 @@ TENANTS_MANAGE = "tenants.manage"
 BOTS_MANAGE = "bots.manage"
 #: Customer mailings of a shop: buttons / launch / history / reports (per shop, task 13b).
 MAILINGS_MANAGE = "mailings.manage"
+#: Uploading / restocking the goods of a shop (per shop, milestone II feedback).
+PRODUCTS_RESTOCK = "products.restock"
+#: Stock of a shop: view items and their balances (per shop).
+STOCK_VIEW = "stock.view"
+#: Stock of a shop: manage items and their balances (per shop).
+STOCK_MANAGE = "stock.manage"
+#: Referrals of a shop: manage (per shop, admin only).
+REFERRALS_MANAGE = "referrals.manage"
 
 #: ``(slug, name)`` rows seeded by the ``iam_rbac`` revision.
 IAM_RBAC_PERMISSIONS: tuple[tuple[str, str], ...] = (
@@ -150,6 +162,11 @@ LATER_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (TENANTS_MANAGE, "Управление магазинами"),  # revision staff_permissions
     (BOTS_MANAGE, "Управление ботами"),  # revision staff_permissions
     (MAILINGS_MANAGE, "Управление рассылками"),  # revision 20261212_1210 (mailings_manage)
+    # revision 20261214_1200 (rbac_stock_permissions): milestone II feedback.
+    (PRODUCTS_RESTOCK, "Загрузка / пополнение товара"),
+    (STOCK_VIEW, "Просмотр стока"),
+    (STOCK_MANAGE, "Управление стоком / остатками"),
+    (REFERRALS_MANAGE, "Управление рефералами"),
 )
 #: The whole permission catalogue at ``head``.
 SEED_PERMISSIONS: tuple[tuple[str, str], ...] = IAM_RBAC_PERMISSIONS + LATER_PERMISSIONS
@@ -206,6 +223,9 @@ _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
         PREORDERS_MANAGE,
         BOTS_MANAGE,
         MAILINGS_MANAGE,
+        PRODUCTS_RESTOCK,
+        STOCK_VIEW,
+        STOCK_MANAGE,
     }
 )
 

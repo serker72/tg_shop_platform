@@ -75,10 +75,22 @@ async def _open_card(env: Env, label: str) -> None:
 
 
 def test_permission_modules_cover_catalogue() -> None:
-    assert len(PERMISSION_NAMES) == 33
+    assert len(PERMISSION_NAMES) == 37
     assert sum(len(slugs) for slugs in MODULES.values()) == len(SEED_PERMISSIONS)
     assert set(MODULES) <= set(module_titles())
     assert all(module_of(s) == m for m, slugs in MODULES.items() for s in slugs)
+
+
+def test_new_slugs_grouped_by_module() -> None:
+    """Milestone II feedback: products.restock / stock.* / referrals.manage (20261214_1200)."""
+    assert "products.restock" in MODULES["products"]
+    assert MODULES["stock"] == ("stock.view", "stock.manage")
+    assert "referrals.manage" in MODULES["referrals"]
+    assert module_titles()["stock"] == "Сток"
+    assert PERMISSION_NAMES["products.restock"] == "Загрузка / пополнение товара"
+    assert PERMISSION_NAMES["stock.view"] == "Просмотр стока"
+    assert PERMISSION_NAMES["stock.manage"] == "Управление стоком / остатками"
+    assert PERMISSION_NAMES["referrals.manage"] == "Управление рефералами"
 
 
 def test_role_slug_parser_matches_service() -> None:
@@ -180,7 +192,7 @@ async def test_multiselect_saves_exact_slugs() -> None:
     env.role_perms[role.id] = frozenset({PRODUCTS_VIEW, LOGS_VIEW})
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    assert "отмечено 2 из 33" in env.text()
+    assert "отмечено 2 из 37" in env.text()
     await env.press("✅ Просмотр товаров")  # uncheck
     await env.press("▫️ Создание товаров")  # check
     await env.press(".*Роли 0/1", regex=True)  # switch module, selection is kept
@@ -716,6 +728,41 @@ async def test_save_keeps_inactive_and_unknown_permissions() -> None:
             frozenset({PRODUCTS_VIEW, PRODUCTS_CREATE, LOGS_VIEW, "legacy.export"}),
         )
     ]
+
+
+@SCENARIO
+async def test_permissions_ui_shows_stock_group_and_new_slugs() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Права роли")
+    buttons = env.buttons()
+    assert "» Товары 0/5" in buttons
+    assert "Сток 0/2" in buttons
+    assert "Рефералы 0/2" in buttons
+    assert "▫️ Загрузка / пополнение товара" in buttons  # products is the default module
+    await env.press(r".*Сток \d/2", regex=True)
+    buttons = env.buttons()
+    assert "▫️ Просмотр стока" in buttons
+    assert "▫️ Управление стоком / остатками" in buttons
+    await env.press(r".*Рефералы \d/2", regex=True)
+    buttons = env.buttons()
+    assert "▫️ Просмотр рефералов" in buttons
+    assert "▫️ Управление рефералами" in buttons
+
+
+@SCENARIO
+async def test_system_role_permissions_show_stock_group() -> None:
+    role = make_role("Admin", "admin", system=True)
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.role_perms[role.id] = SEED_PERMISSION_SLUGS
+    await _open_card(env, "🔒 Admin \\(admin\\)")
+    await env.press("Права роли")
+    text = env.text()
+    assert "Сток:" in text
+    assert "• Просмотр стока" in text and "• Управление стоком / остатками" in text
+    assert "• Загрузка / пополнение товара" in text
+    assert "• Управление рефералами" in text
 
 
 @R4
