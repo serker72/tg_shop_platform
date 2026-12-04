@@ -1,6 +1,6 @@
 """Unified text pager of the Master Bot (task 18, round 4).
 
-Row: ``[В начало] [Назад] [N/M] [Далее] [В конец]`` — first/prev are hidden on the first
+Row: ``[1] [‹] [N/M] [›] [{total}]`` — first/prev are hidden on the first
 page, next/last on the last page, the whole row on a single page. ``N/M`` is a no-op
 button: Telegram requires ``callback_data`` on every inline button, an inert one is
 impossible.
@@ -23,8 +23,6 @@ from aiogram_dialog.api.internal import RawKeyboard
 from aiogram_dialog.widgets.kbd import Button, Row, ScrollingGroup
 from aiogram_dialog.widgets.text import Format
 
-from app.core.i18n import gettext as _
-
 __all__ = [
     "PagerScrollingGroup",
     "pager_bounds",
@@ -38,12 +36,11 @@ PagerClick = Callable[[CallbackQuery, Button, DialogManager], Awaitable[None]]
 
 
 def pager_labels() -> dict[str, str]:
-    """Localized captions of the pager row (gettext of the current update)."""
+    """Static captions of the pager row (language-neutral numerics/arrows)."""
     return {
-        "pager_first": _("В начало"),
-        "pager_prev": _("Назад"),
-        "pager_next": _("Далее"),
-        "pager_last": _("В конец"),
+        "pager_first": "1",
+        "pager_prev": "‹",
+        "pager_next": "›",
     }
 
 
@@ -69,6 +66,7 @@ def pager_state(page: int, pages: int) -> dict[str, Any]:
     return {
         **pager_labels(),
         "pager_page": f"{shown}/{pages}",
+        "pager_total": str(pages),
         "pager_visible": visible,
         "has_first": backward,
         "has_prev": backward,
@@ -95,7 +93,7 @@ def pager_row(
         Button(Format("{pager_prev}"), id=f"{prefix}prev", on_click=on_prev, when="has_prev"),
         Button(Format("{pager_page}"), id=f"{prefix}page", on_click=pager_noop),
         Button(Format("{pager_next}"), id=f"{prefix}next", on_click=on_next, when="has_next"),
-        Button(Format("{pager_last}"), id=f"{prefix}last", on_click=on_last, when="has_last"),
+        Button(Format("{pager_total}"), id=f"{prefix}last", on_click=on_last, when="has_last"),
         when="pager_visible",
     )
 
@@ -121,5 +119,5 @@ class PagerScrollingGroup(ScrollingGroup):
         row.append(button(f"{current + 1}/{pages}", current))
         if forward:
             row.append(button(labels["pager_next"], current + 1))
-            row.append(button(labels["pager_last"], pages - 1))
+            row.append(button(str(pages), pages - 1))
         return [row]

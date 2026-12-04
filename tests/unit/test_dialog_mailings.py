@@ -316,6 +316,143 @@ async def test_preview_edit_and_exit_delete_message() -> None:
     assert bot.delete_message.await_count == 2
 
 
+async def test_create_back_walks_constructor_steps() -> None:
+    """Milestone II feedback: stepwise back bot -> buttons -> media -> text -> list."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Далее")
+    assert "Выберите бота-отправителя:" in env.text()
+    await env.press("Назад")
+    assert "Выберите кнопки рассылки:" in env.text()
+    await env.press("Назад")
+    assert "Без медиа" in env.buttons()  # media step
+    await env.press("Назад")
+    assert "Отправьте текст рассылки:" in env.text()
+    await env.press("Назад")
+    assert "➕ Новая рассылка" in env.buttons()  # list
+    service.create_mailing.assert_not_awaited()
+
+
+async def test_exit_preview_returns_to_bot_step_and_cleans_preview() -> None:
+    """Milestone II feedback: ml_exit switches to the sender step (the preview entrance)
+    instead of closing the dialog; the preview message is deleted explicitly."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(
+        tenant.id, buttons=[_button(), _button("Каталог", "category", "42")], bots=[_bot_row()]
+    )
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=9003)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await _reach_preview(env)
+    await env.press("Назад")  # ml_exit
+    bot.delete_message.assert_awaited_with(ACTOR, 9003)  # explicit cleanup before switch
+    assert "Выберите бота-отправителя:" in env.text()  # dialog NOT closed
+    assert "➕ Новая рассылка" not in env.buttons()
+
+
+async def test_exit_preview_restores_media_and_edit_marker() -> None:
+    """Review fix: «Назад» from preview re-seeds the stored media and the edit marker;
+    a repeated sender choice saves the media again (no silent media_type="text")."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    orig = service.create_mailing.side_effect
+
+    async def create_media(actor: int, tid: UUID, **kw: Any) -> Any:
+        mailing = await orig(actor, tid, **kw)
+        mailing.media_type = "photo"
+        mailing.media_ref = "mailings/t/m/a.jpg"
+        return mailing
+
+    service.create_mailing.side_effect = create_media
+    storage = AsyncMock()
+    storage.get.return_value = b"img"
+    bot = AsyncMock()
+    bot.send_photo.return_value = SimpleNamespace(message_id=9300)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, storage=storage, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Shop · link")
+    await env.press("Далее")
+    await env.press("Sender @sender_bot")
+    assert "Предпросмотр отправлен выше" in env.text()
+    await env.press("Назад")  # ml_exit: restore the draft, not drop it
+    assert "Выберите бота-отправителя:" in env.text()
+    assert "Оставить текущего" in env.buttons()  # edit marker restored
+    storage.get.assert_awaited_with("mailings/t/m/a.jpg")
+    await env.press("✅ Sender @sender_bot")
+    service.update_draft.assert_awaited_once()
+    assert service.update_draft.await_args is not None
+    kwargs = service.update_draft.await_args.kwargs
+    assert kwargs["media"] == b"img"
+    assert kwargs["media_type"] == "photo"
+    storage.delete.assert_not_called()  # the stored object is not wiped
+
+
+async def test_exit_preview_storage_error_stays_in_preview() -> None:
+    """Review fix: StorageError while re-seeding media - notice, stay in preview."""
+    from app.shared_kernel.domain.exceptions import StorageError
+
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    orig = service.create_mailing.side_effect
+
+    async def create_media(actor: int, tid: UUID, **kw: Any) -> Any:
+        mailing = await orig(actor, tid, **kw)
+        mailing.media_type = "photo"
+        mailing.media_ref = "mailings/t/m/a.jpg"
+        return mailing
+
+    service.create_mailing.side_effect = create_media
+    storage = AsyncMock()
+    storage.get.side_effect = StorageError("minio down")
+    bot = AsyncMock()
+    bot.send_photo.return_value = SimpleNamespace(message_id=9301)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, storage=storage, bot=bot)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    await env.press("Без медиа")
+    await env.press("Shop · link")
+    await env.press("Далее")
+    await env.press("Sender @sender_bot")
+    await env.press("Назад")
+    assert "Хранилище недоступно" in env.text()
+    assert "Выберите бота-отправителя:" not in env.text()  # stayed in preview
+    assert "🔄 Повторить предпросмотр" in env.buttons()
+    service.update_draft.assert_not_awaited()
+
+
+async def test_button_create_back_walks_steps() -> None:
+    """Milestone II feedback: create mode back target -> type -> label -> list."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "🔘 Кнопки рассылок")
+    await env.press("➕ Добавить кнопку")
+    await env.send("Магазин")
+    assert "Выберите тип кнопки:" in env.text()
+    await env.press("Назад")
+    assert "Отправьте название кнопки:" in env.text()
+    await env.send("Магазин")
+    await env.press("Ссылка")
+    assert "Отправьте ссылку" in env.text()
+    await env.press("Назад")
+    assert "Выберите тип кнопки:" in env.text()
+    await env.press("Назад")
+    assert "Отправьте название кнопки:" in env.text()
+    await env.press("Назад")
+    assert "➕ Добавить кнопку" in env.buttons()  # list
+    service.create_button.assert_not_awaited()
+
+
 async def test_history_and_report_counters() -> None:
     tenant = _tenant("Shop", "shop")
     mailing = _mailing(tenant.id)
@@ -638,14 +775,14 @@ async def test_delete_last_item_on_page_resets_to_first_page() -> None:
     service = _service(tenant.id, mailings=[*rows, draft])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📨 Рассылки")
-    await env.press("Далее")  # page 1 holds only the draft
+    await env.press("›")  # page 1 holds only the draft
     assert "📝 12.12 00:00 · 0/0" in env.buttons()
     await env.press("📝 12.12 00:00 · 0/0")
     await env.press("🗑 Удалить")
     await env.press("Да, удалить")
     assert "Рассылка удалена." in env.text()
     assert any("✅" in b for b in env.buttons())  # first page rendered, not empty
-    assert "Назад" not in env.buttons()
+    assert "1" not in env.buttons()
 
 
 async def test_stale_last_page_clamps_offset_before_render() -> None:
@@ -655,7 +792,7 @@ async def test_stale_last_page_clamps_offset_before_render() -> None:
     service = _service(tenant.id, mailings=rows)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📨 Рассылки")
-    await env.press("В конец")
+    await env.press("2")
     assert "2/2" in env.buttons()
     live = rows[:1]  # all but one row deleted between the render and the click
 
@@ -666,7 +803,7 @@ async def test_stale_last_page_clamps_offset_before_render() -> None:
     await env.press("2/2")  # the no-op caption click re-renders with the stale page
     assert any("✅" in b for b in env.buttons())  # real last page with data, not empty
     assert "Рассылок пока нет." not in env.text()
-    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"›", "1", "1/1"} & set(env.buttons()))
 
 
 async def test_single_page_list_has_no_pager() -> None:
@@ -676,7 +813,7 @@ async def test_single_page_list_has_no_pager() -> None:
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📨 Рассылки")
     assert any("✅" in b for b in env.buttons())
-    assert not ({"Назад", "Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"›", "1", "1/1"} & set(env.buttons()))
 
 
 async def test_media_received_logs_delete_and_download_failures(
@@ -1403,7 +1540,8 @@ async def test_album_of_two_photos_both_deleted_first_wins(monkeypatch: pytest.M
 
 
 async def test_photo_after_next_or_back_is_not_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review polish: «Далее» (buttons_next) and «Назад» (create_back) clear the flag."""
+    """Review polish: «Далее» clears the flag; stepwise «Назад» keeps the draft and
+    clears the markers only when leaving the constructor from its first step."""
     tenant = _tenant("Shop", "shop")
     service = _service(tenant.id, buttons=[_button()], bots=[_bot_row()])
     bot = _MediaBot()
@@ -1417,13 +1555,13 @@ async def test_photo_after_next_or_back_is_not_deleted(monkeypatch: pytest.Monke
     await env.press("Далее")  # buttons_next clears the hygiene flag
     await _send_photo(env, 902)
     assert bot.deleted == [901]
-    await env.press("Назад")  # back from the bot step -> list
-    await env.press("➕ Новая рассылка")
-    await env.send("Ещё")
-    await _send_photo(env, 903)
-    await env.press("Назад")  # create_back from the buttons step clears the flag
+    await env.press("Назад")  # bot -> buttons (stepwise back)
+    assert "Выберите кнопки рассылки:" in env.text()
+    await env.press("Назад")  # buttons -> media
+    await env.press("Назад")  # media -> text
+    await env.press("Назад")  # text -> list: create_back clears the markers
     await _send_photo(env, 904)
-    assert bot.deleted == [901, 903]
+    assert bot.deleted == [901]
 
 
 async def test_second_photo_delete_failure_logs_and_survives(

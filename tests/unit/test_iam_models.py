@@ -416,8 +416,9 @@ def test_seed_permissions() -> None:
     slugs = [slug for slug, _ in SEED_PERMISSIONS]
     # The only place the catalogue size is pinned: 27 TZ 46.7 permissions + tenants.view_all
     # (iam_rbac) + proxies.manage (proxy_pool) + logs.view (staff_permissions)
-    # + mailings.manage (20261212_1210).
-    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 33
+    # + mailings.manage (20261212_1210)
+    # + products.restock / stock.view / stock.manage / referrals.manage (20261214_1200).
+    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 37
     assert GLOBAL_PERMISSIONS <= SEED_PERMISSION_SLUGS
     assert GLOBAL_PERMISSIONS == {
         "roles.manage",
@@ -437,6 +438,10 @@ def test_seed_permissions() -> None:
         "tenants.manage",
         "bots.manage",
         "mailings.manage",
+        "products.restock",
+        "stock.view",
+        "stock.manage",
+        "referrals.manage",
     ]
     assert all(re.fullmatch(PERMISSION_SLUG_PATTERN, s) for s in slugs)
     assert all(name.strip() for _, name in SEED_PERMISSIONS)
@@ -465,20 +470,23 @@ def test_seed_roles() -> None:
             "logs.view",
             "tenants.manage",
             "moderators.manage",
+            "referrals.manage",
         }
     )
     assert "bots.manage" in senior
     assert "mailings.manage" in senior
+    assert "products.restock" in senior
+    assert "stock.manage" in senior
     views = {s for s in SEED_PERMISSION_SLUGS if s.endswith(".view")} - {
         "accounting.view",
         "logs.view",
         "users.view",
     }
     assert views <= senior
-    assert len(senior) == 21
+    assert len(senior) == 24
     moderator = SEED_ROLE_PERMISSIONS[ROLE_MODERATOR]
     assert TENANTS_VIEW_ALL not in moderator
     assert moderator == senior - {TENANTS_VIEW_ALL}
-    assert len(moderator) == 20
-    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 33
+    assert len(moderator) == 23
+    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 37
     assert "proxies.manage" not in senior

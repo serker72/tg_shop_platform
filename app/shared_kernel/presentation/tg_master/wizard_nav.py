@@ -1,0 +1,137 @@
+"""Unified bottom navigation row of the Master Bot creation wizards.
+
+Every wizard window ends with ``[Назад][В список (when)][В меню]`` (no icons):
+
+* «Назад» is supplied by the caller - a :func:`wizard_back` ``SwitchTo`` to the previous
+  step or a :func:`wizard_back_button` ``Button`` with a dynamic handler (overrides
+  via_scope/edit, proxies capacity-skip, mailings/buttons step maps). On the FIRST step
+  it equals «В список»: back to the list with the draft cleaned.
+* «В список» switches to the wizard's list state after a per-wizard ``cleanup``.
+* «В меню» runs the same ``cleanup`` and opens MainMenu with ``RESET_STACK``.
+
+``shared_kernel`` never imports ``app.modules``/``app.entrypoints``: ``menu.py`` registers
+the MainMenu opener (:func:`register_menu_opener`, pattern of ``register_error_texts``)
+and the per-chat reset cleanups (:func:`register_reset_cleanup`) run before ``/start``
+resets the stack (``RESET_STACK`` skips ``Dialog.on_close``).
+
+The getter of every wizard window must supply :func:`nav_wizard_texts` (merge it into the
+dialog-level getter). ``when`` is render-only: the handlers re-validate server-side.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import structlog
+from aiogram.types import CallbackQuery
+from aiogram_dialog import DialogManager
+from aiogram_dialog.widgets.kbd import Button, Row, SwitchTo
+from aiogram_dialog.widgets.text import Format
+
+from app.core.i18n import gettext as _
+
+__all__ = [
+    "list_handler",
+    "nav_wizard_texts",
+    "register_menu_opener",
+    "register_reset_cleanup",
+    "run_reset_cleanups",
+    "wizard_back",
+    "wizard_back_button",
+    "wizard_nav_row",
+]
+
+#: Per-wizard draft/preview cleanup (idempotent), run by «В список»/«В меню»/reset.
+Cleanup = Callable[[DialogManager], Awaitable[None]]
+MenuOpener = Callable[[DialogManager], Awaitable[None]]
+
+_menu_opener: MenuOpener | None = None
+_reset_cleanups: list[Cleanup] = []
+_log = structlog.get_logger(__name__)
+
+
+def register_menu_opener(opener: MenuOpener) -> None:
+    """menu.py registers the MainMenu target (avoids a shared_kernel -> entrypoints cycle)."""
+    global _menu_opener
+    _menu_opener = opener
+
+
+def register_reset_cleanup(cleanup: Cleanup) -> None:
+    """Add a per-chat cleanup run before /start resets the stack (idempotent)."""
+    if cleanup not in _reset_cleanups:
+        _reset_cleanups.append(cleanup)
+
+
+async def run_reset_cleanups(manager: DialogManager) -> None:
+    for cleanup in _reset_cleanups:
+        try:
+            await cleanup(manager)
+        except Exception:  # noqa: BLE001 - a failing cleanup must not block RESET_STACK
+            _log.warning("wizard_reset_cleanup_failed", exc_info=True)
+
+
+def nav_wizard_texts() -> dict[str, str]:
+    """Merge into the getter of every wizard window (dialog-level getter is enough)."""
+    return {"wiz_back": _("Назад"), "wiz_list": _("В список"), "wiz_menu": _("В меню")}
+
+
+def wizard_back(state: Any, *, id: str = "wiz_back") -> SwitchTo:
+    """«Назад» to a fixed previous step."""
+    return SwitchTo(Format("{wiz_back}"), id=id, state=state)
+
+
+def wizard_back_button(on_click: Any, *, id: str = "wiz_back") -> Button:
+    """«Назад» with a dynamic handler (first-step list+cleanup, edit/skip semantics)."""
+    return Button(Format("{wiz_back}"), id=id, on_click=on_click)
+
+
+def list_handler(list_state: Any, cleanup: Cleanup | None = None) -> Any:
+    """«В список» (and the first-step «Назад»): cleanup, then switch to the list."""
+
+    async def handler(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
+        if cleanup is not None:
+            try:
+                await cleanup(manager)
+            except Exception:  # noqa: BLE001 - navigation must proceed even if cleanup fails
+                _log.warning("wizard_list_cleanup_failed", exc_info=True)
+        await manager.switch_to(list_state)
+
+    return handler
+
+
+def _menu_handler(cleanup: Cleanup | None) -> Any:
+    async def handler(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
+        if cleanup is not None:
+            try:
+                await cleanup(manager)
+            except Exception:  # noqa: BLE001 - navigation must proceed even if cleanup fails
+                _log.warning("wizard_menu_cleanup_failed", exc_info=True)
+        opener = _menu_opener
+        if opener is None:  # not registered (e.g. a unit test without menu.py)
+            _log.error("wizard_menu_opener_not_registered")
+            await callback.answer()
+            return
+        await opener(manager)
+
+    return handler
+
+
+def wizard_nav_row(
+    back: Any,
+    *,
+    list_state: Any,
+    cleanup: Cleanup | None = None,
+    show_list: bool = True,
+) -> Row:
+    """The unified row; ``back`` is a ready «Назад» widget. Last widget of the Window.
+
+    ``show_list=False`` on the first step (its «Назад» already goes to the list).
+    """
+    buttons: list[Any] = [back]
+    if show_list:
+        buttons.append(
+            Button(Format("{wiz_list}"), id="wiz_list", on_click=list_handler(list_state, cleanup))
+        )
+    buttons.append(Button(Format("{wiz_menu}"), id="wiz_menu", on_click=_menu_handler(cleanup)))
+    return Row(*buttons)

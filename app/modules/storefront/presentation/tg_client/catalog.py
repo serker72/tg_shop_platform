@@ -121,7 +121,7 @@ def _pager_buttons(prefix: str, page: int, pages: int) -> list[InlineKeyboardBut
         )
     if state["has_last"]:
         buttons.append(
-            InlineKeyboardButton(text=state["pager_last"], callback_data=f"{prefix}{pages}")
+            InlineKeyboardButton(text=state["pager_total"], callback_data=f"{prefix}{pages}")
         )
     return buttons
 

@@ -148,7 +148,7 @@ async def test_open_proxy_dialog_hides_data_when_read_is_denied(
     if window == "list":
         await _open_card(env, proxy)
         service.list_proxies.side_effect = PermissionDeniedError("internal detail")
-        await env.press("« Назад")
+        await env.press("Назад")
         service.list_proxies.assert_awaited_with(ACTOR)
         assert "➕ Добавить прокси" not in env.buttons()
     else:
@@ -213,6 +213,19 @@ async def test_proxy_input_does_not_write_when_delete_fails(
     assert "Не удалось удалить сообщение" in env.text()
     assert "Отправьте URL прокси" in env.text()
     _assert_secret_is_hidden(env)
+
+
+async def test_add_url_prompt_shows_examples_and_deletion_notice() -> None:
+    """Customer feedback: the URL prompt shows both scheme examples and the deletion note."""
+    env, service = await _open()
+    await env.press("➕ Добавить прокси")
+    await env.send("Тестовый прокси")
+    await env.send("20")
+    text = env.text()
+    assert "Отправьте URL прокси:" in text
+    assert "http://login:password@ip:port" in text
+    assert "socks5://login:password@ip:port" in text
+    assert "Сообщение будет удалено перед сохранением." in text
 
 
 @pytest.mark.parametrize("case", ["deleted", "telegram_refused", "ordinary_window"])
@@ -634,7 +647,7 @@ async def test_ban_confirmation_hides_unsafe_legacy_label(proxy: ProxySummary) -
 
 async def _open_add(env: Env, purpose: str = "Боты магазина") -> None:
     if purpose != "Боты магазина":
-        await env.press("« Назад")
+        await env.press("Назад")
         await env.press(purpose)
     await env.press("➕ Добавить прокси")
 
@@ -658,7 +671,7 @@ async def test_add_userbot_skips_capacity_and_is_strictly_one(
     )
     assert "сессии: 0/1" in env.text()
     _assert_secret_is_hidden(env)
-    await env.press("« Назад")
+    await env.press("Назад")
     assert f"🟢 — {userbot.label} ⚡2 0/1" in env.buttons()
     assert not any("3/20" in button for button in env.buttons())
 
@@ -687,10 +700,10 @@ async def test_store_add_keeps_individual_capacity_and_returns_to_store_list(
     )
     assert "боты: 3/11" in env.text()
     service.list_proxies.return_value = [stored]
-    await env.press("« Назад")
+    await env.press("Назад")
     env.assert_html_heading("<b>Боты магазина</b>")
     assert f"🟢 — {stored.label} ⚡2 3/11" in env.buttons()
-    await env.press("« Назад")
+    await env.press("Назад")
     env.assert_html_heading("<b>Прокси</b>")
 
 
@@ -860,7 +873,7 @@ async def test_edit_global_capacity_rejects_wrong_target_and_stale_callback(
     # The target check rejects before any mutation; only the getter re-reads the card.
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:edit_capacity"
     service.update_proxy.assert_not_awaited()
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.client.click(env.messages.last_message(), old_data)
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:card"
     service.update_proxy.assert_not_awaited()
@@ -977,11 +990,11 @@ async def test_back_from_url_to_userbot_resets_stale_capacity(
     await env.send("Тестовый прокси")
     await env.send("5")
     assert "Отправьте URL прокси" in env.text()
-    await env.press("« Назад")  # add_url -> add_capacity
+    await env.press("Назад")  # add_url -> add_capacity
     assert "Введите максимум ботов" in env.text()
-    await env.press("« Назад")  # add_capacity -> add_label
-    await env.press("« Назад")  # add_label -> list
-    await env.press("« Назад")  # list -> types
+    await env.press("Назад")  # add_capacity -> add_label
+    await env.press("Назад")  # add_label -> list
+    await env.press("Назад")  # list -> types
     await env.press("Подключение аккаунта Telegram (1 сессия)")
     await env.press("➕ Добавить прокси")
     await env.send("Тестовый прокси")
@@ -1020,7 +1033,7 @@ async def test_proxy_types_filter_rows_and_reject_cross_type_selection(proxy: Pr
     assert not any("Резерв" in button for button in env.buttons())
     await env.forge(f"px:{proxy.id.hex}", proxy.id.hex, userbot.id.hex)
     assert "<b>Боты магазина</b>" in env.text()
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.press("Подключение аккаунта Telegram (1 сессия)")
     assert f"⚪ ⛔ {'А' * 17}…Резерв ⚡2 0/1" in env.buttons()
     assert not any("3/20" in button for button in env.buttons())
@@ -1087,7 +1100,7 @@ async def test_legacy_add_label_back_uses_current_list_transition(
     env, service = await _open(proxy)
     await _open_add(env)
     _stored_proxy_context(env)["dialog_data"].pop("pool_purpose")
-    assert env.buttons() == ["« Назад"]
+    assert env.buttons() == ["Назад", "В меню"]
     legacy_data = env._data("list").removesuffix("list") + "purpose_back"
     assert len(legacy_data.encode()) <= 64
     service.list_proxies.reset_mock()
@@ -1114,7 +1127,7 @@ async def test_old_proxy_windows_without_pool_purpose_return_to_type_picker(
     data.pop("pool_purpose")
     data["purpose"] = "store_bot"
     service.list_proxies.reset_mock()
-    await env.press("« Назад" if window == "card" else "➕ Добавить прокси")
+    await env.press("Назад" if window == "card" else "➕ Добавить прокси")
     assert "Боты магазина" in env.buttons()
     assert "➕ Добавить прокси" not in env.buttons()
     service.list_proxies.assert_not_awaited()
@@ -1154,13 +1167,13 @@ async def test_proxy_pool_page_survives_card_back_but_resets_on_each_type_pick(
     await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
     assert any("Магазин 6" in button for button in env.buttons())
     await _open_card(env, store[-1])
-    await env.press("« Назад")
+    await env.press("Назад")
     assert any("Магазин 6" in button for button in env.buttons())
-    await env.press("« Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("types")))
     await env.press("Боты магазина")
     assert any("Магазин 0" in button for button in env.buttons())
     await env.client.click(env.messages.last_message(), Forged(env._data("pool:1")))
-    await env.press("« Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("types")))
     await env.press("Подключение аккаунта Telegram (1 сессия)")
     assert any("Аккаунт 0" in button for button in env.buttons())
     assert not any("Аккаунт 6" in button for button in env.buttons())
@@ -1174,7 +1187,7 @@ async def test_back_from_proxy_url_preserves_draft(proxy: ProxySummary, userbot:
     if not userbot:
         await env.send("5")
     assert "Отправьте URL прокси" in env.text()
-    await env.press("« Назад")
+    await env.press("Назад")
     assert ("Введите название прокси" if userbot else "Введите максимум ботов") in env.text()
     draft = _stored_proxy_context(env)["dialog_data"]
     assert draft["label"] == "Черновик"
@@ -1230,7 +1243,7 @@ async def test_use_global_capacity_rejects_wrong_purpose_and_stale_callback(
     await env.client.click(env.messages.last_message(), old_data)
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_capacity"
     assert "Использовать 37" not in env.buttons()
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.client.click(env.messages.last_message(), old_data)
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_label"
     assert "capacity" not in _stored_proxy_context(env)["dialog_data"]
@@ -1241,7 +1254,7 @@ async def test_old_pool_cancel_callback_closes_instead_of_showing_types(
     proxy: ProxySummary,
 ) -> None:
     env, service = await _open(proxy)
-    assert env.buttons().count("« Назад") == 1
+    assert env.buttons().count("Назад") == 1
     service.list_proxies.reset_mock()
     await env.forge("types", "types", "__cancel__")
     env.assert_html_heading("<b>Панель управления платформой</b>")
@@ -1272,7 +1285,7 @@ async def test_edit_proxy_preserves_page_unless_type_changes(
             service.list_proxies.return_value = [*stores[:-1], *users, moved]
         await env.press("Подключение аккаунта Telegram (1 сессия)")
     service.update_proxy.assert_awaited_once()
-    await env.press("« Назад")
+    await env.press("Назад")
     if outcome == "type_changed":
         assert "Аккаунт 0" in " ".join(env.buttons())
         assert "Аккаунт 6" not in " ".join(env.buttons())
@@ -1336,7 +1349,7 @@ async def test_legacy_edit_capacity_preserves_version_and_changes_pool_only_on_s
     if outcome == "changed":
         assert data["pool_purpose"] == "store_bot"
         reset_page.assert_awaited_once()
-        await env.press("« Назад")
+        await env.press("Назад")
         assert "Магазин 0" in " ".join(env.buttons())
         assert "Магазин 6" not in " ".join(env.buttons())
     else:
@@ -1349,5 +1362,5 @@ async def test_legacy_edit_capacity_preserves_version_and_changes_pool_only_on_s
             "write_denied": "Нет доступа.",
         }[outcome]
         assert notice in env.text()
-        await env.press("« Назад")
+        await env.press("Назад")
         assert _stored_proxy_context(env)["state"] == "ProxiesSG:types"

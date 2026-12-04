@@ -21,11 +21,11 @@ from app.shared_kernel.presentation.pager import (
 @pytest.mark.parametrize(
     ("pages", "current", "expected"),
     [
-        (3, 0, ["1/3", "Далее", "В конец"]),
-        (3, 1, ["В начало", "Назад", "2/3", "Далее", "В конец"]),
-        (3, 2, ["В начало", "Назад", "3/3"]),
-        (3, 99, ["В начало", "Назад", "3/3"]),  # forged page clamps to the last one
-        (3, -1, ["1/3", "Далее", "В конец"]),  # forged negative page clamps to the first one
+        (3, 0, ["1/3", "›", "3"]),
+        (3, 1, ["1", "‹", "2/3", "›", "3"]),
+        (3, 2, ["1", "‹", "3/3"]),
+        (3, 99, ["1", "‹", "3/3"]),  # forged page clamps to the last one
+        (3, -1, ["1/3", "›", "3"]),  # forged negative page clamps to the first one
         (1, 0, []),  # single page: the pager is hidden entirely
         (0, 0, []),
     ],

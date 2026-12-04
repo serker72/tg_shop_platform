@@ -244,14 +244,14 @@ async def test_foreign_or_missing_placement_is_not_found() -> None:
 
 def test_pager_buttons_first_page_hides_backward() -> None:
     buttons = _pager_buttons("sf:sec:", 1, 3)
-    assert [b.text for b in buttons] == ["1/3", "Далее", "В конец"]
+    assert [b.text for b in buttons] == ["1/3", "›", "3"]
     assert [b.callback_data for b in buttons] == ["sf:sec:1", "sf:sec:2", "sf:sec:3"]
     assert all(b.text for b in buttons)  # Telegram rejects an empty button text
 
 
 def test_pager_buttons_last_page_hides_forward() -> None:
     buttons = _pager_buttons("sf:sec:", 3, 3)
-    assert [b.text for b in buttons] == ["В начало", "Назад", "3/3"]
+    assert [b.text for b in buttons] == ["1", "‹", "3/3"]
     assert [b.callback_data for b in buttons] == ["sf:sec:1", "sf:sec:2", "sf:sec:3"]
 
 

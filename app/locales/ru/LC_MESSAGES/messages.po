@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-04 11:03+0300\n"
+"POT-Creation-Date: 2026-12-04 19:21+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -79,9 +79,6 @@ msgid ""
 "{address}\n"
 "штрафы: {strikes}\n"
 "{kind}: {load}/{limit}"
-msgstr ""
-
-msgid "« Назад"
 msgstr ""
 
 msgid ""
@@ -165,16 +162,16 @@ msgstr ""
 msgid "В архив"
 msgstr ""
 
-msgid "В конец"
+msgid "В меню"
 msgstr ""
 
 msgid "В наличии"
 msgstr ""
 
-msgid "В начало"
+msgid "В разделе есть категории — сначала перенесите или удалите их."
 msgstr ""
 
-msgid "В разделе есть категории — сначала перенесите или удалите их."
+msgid "В список"
 msgstr ""
 
 msgid ""
@@ -950,7 +947,12 @@ msgstr ""
 msgid "Отправьте ID цели (заглушка, доступно в следующих версиях):"
 msgstr ""
 
-msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
+msgid ""
+"Отправьте URL прокси:\n"
+"http://login:password@ip:port\n"
+"socks5://login:password@ip:port\n"
+"\n"
+"Сообщение будет удалено перед сохранением."
 msgstr ""
 
 msgid "Отправьте название кнопки:"
@@ -1414,6 +1416,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Статус: {status}"
+msgstr ""
+
+msgid "Сток"
 msgstr ""
 
 #, python-brace-format
@@ -2032,5 +2037,17 @@ msgstr ""
 #~ msgstr ""
 
 #~ msgid "Отправьте фото или видео единицы"
+#~ msgstr ""
+
+#~ msgid "« Назад"
+#~ msgstr ""
+
+#~ msgid "В конец"
+#~ msgstr ""
+
+#~ msgid "В начало"
+#~ msgstr ""
+
+#~ msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
 #~ msgstr ""
 
