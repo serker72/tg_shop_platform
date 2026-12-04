@@ -215,6 +215,19 @@ async def test_proxy_input_does_not_write_when_delete_fails(
     _assert_secret_is_hidden(env)
 
 
+async def test_add_url_prompt_shows_examples_and_deletion_notice() -> None:
+    """Customer feedback: the URL prompt shows both scheme examples and the deletion note."""
+    env, service = await _open()
+    await env.press("➕ Добавить прокси")
+    await env.send("Тестовый прокси")
+    await env.send("20")
+    text = env.text()
+    assert "Отправьте URL прокси:" in text
+    assert "http://login:password@ip:port" in text
+    assert "socks5://login:password@ip:port" in text
+    assert "Сообщение будет удалено перед сохранением." in text
+
+
 @pytest.mark.parametrize("case", ["deleted", "telegram_refused", "ordinary_window"])
 async def test_maintenance_deletes_only_pending_proxy_url(
     monkeypatch: pytest.MonkeyPatch, case: str

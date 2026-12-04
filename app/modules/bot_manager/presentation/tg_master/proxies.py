@@ -440,7 +440,13 @@ async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, st
         if manager.dialog_data.get("purpose") == PROXY_PURPOSE_STORE_BOT:
             use_global_capacity = _("Использовать {limit}").format(limit=limit)
     else:
-        text = _("Отправьте URL прокси. Сообщение будет удалено перед сохранением.")
+        text = _(
+            "Отправьте URL прокси:\n"
+            "http://login:password@ip:port\n"
+            "socks5://login:password@ip:port\n"
+            "\n"
+            "Сообщение будет удалено перед сохранением."
+        )
     return {"text": compose(manager, text), "use_global_capacity": use_global_capacity}
 
 
