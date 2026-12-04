@@ -52,6 +52,10 @@ from app.modules.mailings.presentation.tg_master import (
     mailings_dialog,
 )
 from app.modules.system.presentation.tg_master import SettingsSG, settings_dialog
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    register_menu_opener,
+    run_reset_cleanups,
+)
 
 __all__ = ["MENU_PERMISSIONS", "MainMenu", "build_menu_router", "main_menu_getter"]
 
@@ -157,8 +161,18 @@ def build_main_menu_dialog() -> Dialog:
     )
 
 
+async def open_main_menu(manager: DialogManager) -> None:
+    """«В меню» target of the wizard nav row (registered into shared_kernel)."""
+    await manager.start(MainMenu.main, mode=StartMode.RESET_STACK)
+
+
+register_menu_opener(open_main_menu)
+
+
 async def _start(message: Message, dialog_manager: DialogManager) -> None:
     """Offer staff onboarding on each /start until a timezone is saved."""
+    # RESET_STACK skips Dialog.on_close: clean wizard previews/drafts first (idempotent).
+    await run_reset_cleanups(dialog_manager)
     user = await self_timezone_user(dialog_manager)
     if user is not None and getattr(user, "timezone", None) is None:
         await dialog_manager.start(StaffSG.onboarding, mode=StartMode.RESET_STACK)

@@ -181,7 +181,7 @@ async def test_create_role_slug_back_returns_name_step() -> None:
     await env.press("Создать роль")
     await env.send("Поддержка")
     assert "Введите slug роли" in env.text()
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Введите название новой роли" in env.text()
     assert env.roles.calls == []
     await env.send("Поддержка")
@@ -440,27 +440,27 @@ async def test_override_create_back_walks_each_step_and_keeps_draft() -> None:
     await env.press("Товары")
     await env.press("Просмотр товаров")
     assert "Разрешить" in env.buttons()  # effect
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Просмотр товаров" in env.buttons()  # permission
     await env.press("Просмотр товаров")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Разрешить" in env.buttons()  # effect
     await env.press("Разрешить")
     await env.press("Все магазины")
     assert "Бессрочно" in env.buttons()  # expires
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Все магазины" in env.buttons()  # scope
     await env.press("Все магазины")
     await env.press("Бессрочно")
     assert "Пропустить" in env.buttons()  # reason
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Бессрочно" in env.buttons()  # expires
     await env.press("Бессрочно")
     await env.press("Пропустить")
     assert "Сохранить" in env.buttons()  # confirm
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Пропустить" in env.buttons()  # reason
     await env.press("Пропустить")
     await env.press("Сохранить")
@@ -481,7 +481,7 @@ async def test_override_edit_back_from_effect_returns_item_card() -> None:
     assert "accounting.manage" in env.text()
     await env.press("Изменить")
     assert "Разрешить" in env.buttons()  # edit enters directly at effect
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "accounting.manage" in env.text()  # item card, not the permission step
     assert "Изменить" in env.buttons()
 
@@ -493,7 +493,7 @@ async def test_override_global_back_from_expires_skips_scope() -> None:
     await _global_override(env)
     assert "Бессрочно" in env.buttons()  # scope skipped for roles.manage
     assert "Все магазины" not in env.buttons()
-    await env.press("« Назад")
+    await env.press("Назад")
     assert "Разрешить" in env.buttons()  # effect, not scope
     assert "Все магазины" not in env.buttons()
     await env.press("Разрешить")
@@ -517,11 +517,11 @@ async def test_override_create_repass_after_back_shows_scope_and_keeps_values() 
     await env.forge(raw, raw, raw)
     await env.send("аудит")
     assert "Сохранить" in env.buttons()  # confirm
-    await env.press("« Назад")  # reason
-    await env.press("« Назад")  # expires
-    await env.press("« Назад")  # scope
+    await env.press("Назад")  # reason
+    await env.press("Назад")  # expires
+    await env.press("Назад")  # scope
     assert "Все магазины" in env.buttons()
-    await env.press("« Назад")  # effect
+    await env.press("Назад")  # effect
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope shown again, not skipped
     await env.press("Shop A (shop-a)")
@@ -553,8 +553,8 @@ async def test_override_switch_global_to_scoped_permission_shows_scope() -> None
     await env.press("Роли")
     await env.press("Управление ролями")
     assert "Разрешить" in env.buttons()  # effect, global slug
-    await env.press("« Назад")  # permission
-    await env.press("« Назад")  # module
+    await env.press("Назад")  # permission
+    await env.press("Назад")  # module
     await env.press("Товары")
     await env.press("Просмотр товаров")
     await env.press("Разрешить")
@@ -583,9 +583,9 @@ async def test_override_switch_scoped_slug_same_module_reshows_scope() -> None:
     await env.press("Разрешить")
     await env.press("Shop A (shop-a)")
     assert "Бессрочно" in env.buttons()  # expires, tenant=shop_a in DRAFT
-    await env.press("« Назад")  # scope
-    await env.press("« Назад")  # effect
-    await env.press("« Назад")  # permission (same module, on_module not visited)
+    await env.press("Назад")  # scope
+    await env.press("Назад")  # effect
+    await env.press("Назад")  # permission (same module, on_module not visited)
     await env.press("Редактирование товаров")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope shown again, not skipped

@@ -396,7 +396,7 @@ async def test_create_tenant_slug_back_returns_name_step() -> None:
     await env.press("Магазины")
     await env.press("Создать магазин")
     await env.send("Shop One")
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.send("   ")  # name validation fires: we are on the name step
     assert "от 1 до 128 символов" in env.text()
     assert not any(call[0] == "create" for call in env.tenants.calls)

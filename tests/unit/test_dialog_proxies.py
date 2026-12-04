@@ -990,10 +990,10 @@ async def test_back_from_url_to_userbot_resets_stale_capacity(
     await env.send("Тестовый прокси")
     await env.send("5")
     assert "Отправьте URL прокси" in env.text()
-    await env.press("« Назад")  # add_url -> add_capacity
+    await env.press("Назад")  # add_url -> add_capacity
     assert "Введите максимум ботов" in env.text()
-    await env.press("« Назад")  # add_capacity -> add_label
-    await env.press("« Назад")  # add_label -> list
+    await env.press("Назад")  # add_capacity -> add_label
+    await env.press("Назад")  # add_label -> list
     await env.press("« Назад")  # list -> types
     await env.press("Подключение аккаунта Telegram (1 сессия)")
     await env.press("➕ Добавить прокси")
@@ -1100,7 +1100,7 @@ async def test_legacy_add_label_back_uses_current_list_transition(
     env, service = await _open(proxy)
     await _open_add(env)
     _stored_proxy_context(env)["dialog_data"].pop("pool_purpose")
-    assert env.buttons() == ["« Назад"]
+    assert env.buttons() == ["Назад", "В меню"]
     legacy_data = env._data("list").removesuffix("list") + "purpose_back"
     assert len(legacy_data.encode()) <= 64
     service.list_proxies.reset_mock()
@@ -1187,7 +1187,7 @@ async def test_back_from_proxy_url_preserves_draft(proxy: ProxySummary, userbot:
     if not userbot:
         await env.send("5")
     assert "Отправьте URL прокси" in env.text()
-    await env.press("« Назад")
+    await env.press("Назад")
     assert ("Введите название прокси" if userbot else "Введите максимум ботов") in env.text()
     draft = _stored_proxy_context(env)["dialog_data"]
     assert draft["label"] == "Черновик"
@@ -1243,7 +1243,7 @@ async def test_use_global_capacity_rejects_wrong_purpose_and_stale_callback(
     await env.client.click(env.messages.last_message(), old_data)
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_capacity"
     assert "Использовать 37" not in env.buttons()
-    await env.press("« Назад")
+    await env.press("Назад")
     await env.client.click(env.messages.last_message(), old_data)
     assert _stored_proxy_context(env)["state"] == "ProxiesSG:add_label"
     assert "capacity" not in _stored_proxy_context(env)["dialog_data"]

@@ -60,6 +60,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 __all__ = ["REASON_MAX_LENGTH", "end_of_day", "overrides_dialog", "parse_reason"]
 
@@ -599,6 +606,14 @@ async def on_delete(callback: CallbackQuery, button: Button, manager: DialogMana
 # --- dialog ----------------------------------------------------------------------------
 
 
+async def _cleanup_create(manager: DialogManager) -> None:
+    manager.dialog_data.pop(DRAFT, None)
+
+
+async def _wizard_texts(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, str]:
+    return nav_wizard_texts()
+
+
 def _back(state: Any, widget_id: str) -> SwitchTo:
     return SwitchTo(Format("{btn_back}"), id=widget_id, state=state)
 
@@ -646,14 +661,25 @@ def overrides_dialog() -> Dialog:
         Window(
             text,
             Group(_select("ov_mod", "modules", on_module), width=2),
-            _back(OverridesSG.list, "ov_mod_back"),
+            wizard_nav_row(
+                wizard_back_button(
+                    list_handler(OverridesSG.list, _cleanup_create), id="ov_mod_back"
+                ),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             state=OverridesSG.module,
             getter=module_getter,
         ),
         Window(
             text,
             Column(_select("ov_perm", "perms", on_permission)),
-            _back(OverridesSG.module, "ov_perm_back"),
+            wizard_nav_row(
+                wizard_back(OverridesSG.module, id="ov_perm_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.permission,
             getter=permission_getter,
         ),
@@ -665,7 +691,11 @@ def overrides_dialog() -> Dialog:
                 width=2,
                 when="ok",
             ),
-            Button(Format("{btn_back}"), id="ov_eff_back", on_click=on_effect_back),
+            wizard_nav_row(
+                wizard_back_button(on_effect_back, id="ov_eff_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.effect,
             getter=step_getter,
         ),
@@ -679,7 +709,11 @@ def overrides_dialog() -> Dialog:
                 height=PAGE_SIZE,
                 hide_on_single_page=True,
             ),
-            _back(OverridesSG.effect, "ov_scope_back"),
+            wizard_nav_row(
+                wizard_back(OverridesSG.effect, id="ov_scope_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.scope,
             getter=scope_getter,
         ),
@@ -692,7 +726,11 @@ def overrides_dialog() -> Dialog:
                 when="ok",
             ),
             Button(Format("{btn_forever}"), id="ov_forever", on_click=on_forever, when="ok"),
-            Button(Format("{btn_back}"), id="ov_exp_back", on_click=on_expires_back),
+            wizard_nav_row(
+                wizard_back_button(on_expires_back, id="ov_exp_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.expires,
             getter=step_getter,
         ),
@@ -705,14 +743,22 @@ def overrides_dialog() -> Dialog:
                 on_error=on_invalid_reason,
             ),
             Button(Format("{btn_skip}"), id="ov_skip", on_click=on_skip_reason, when="ok"),
-            _back(OverridesSG.expires, "ov_reason_back"),
+            wizard_nav_row(
+                wizard_back(OverridesSG.expires, id="ov_reason_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.reason,
             getter=step_getter,
         ),
         Window(
             text,
             Button(Format("{btn_save}"), id="ov_save", on_click=on_save, when="ok"),
-            _back(OverridesSG.reason, "ov_confirm_back"),
+            wizard_nav_row(
+                wizard_back(OverridesSG.reason, id="ov_confirm_back"),
+                list_state=OverridesSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=OverridesSG.confirm,
             getter=step_getter,
         ),
@@ -723,4 +769,5 @@ def overrides_dialog() -> Dialog:
             state=OverridesSG.delete,
             getter=step_getter,
         ),
+        getter=_wizard_texts,
     )

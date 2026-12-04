@@ -23,3 +23,12 @@ def unique_dialog_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(stack, "new_int_id", stack.new_int_id)
     assert install_unique_intent_ids()
+
+
+@pytest.fixture(autouse=True)
+def _clear_mailing_preview_ids() -> None:
+    """The mailings per-chat preview registry is process-global: isolate it per test so a
+    preview left by one test is not deleted by the next test's /start reset hook."""
+    from app.modules.mailings.presentation.tg_master import mailings
+
+    mailings._PREVIEW_IDS.clear()

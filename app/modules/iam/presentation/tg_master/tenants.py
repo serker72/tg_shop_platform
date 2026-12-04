@@ -54,6 +54,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back,
+    wizard_back_button,
+    wizard_nav_row,
+)
 from app.shared_kernel.timezones import TIMEZONE_PRESETS, timezone_page, validate_timezone
 
 __all__ = ["NAME_MAX_LENGTH", "parse_chat_id", "parse_name", "parse_slug", "tenants_dialog"]
@@ -660,6 +667,14 @@ def _select(widget_id: str, items: str, on_click: Any) -> Select[str]:
     )
 
 
+async def _cleanup_create(manager: DialogManager) -> None:
+    manager.dialog_data.pop("new_name", None)
+
+
+async def _wizard_texts(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, str]:
+    return nav_wizard_texts()
+
+
 def tenants_dialog() -> Dialog:
     """New :class:`Dialog` instance (a dialog router can be included only once)."""
     text = Format("{text}")
@@ -745,7 +760,12 @@ def tenants_dialog() -> Dialog:
             TextInput(
                 id="t_name", type_factory=parse_name, on_success=on_name, on_error=on_invalid_name
             ),
-            _back(TenantsSG.list, "t_name_back"),
+            wizard_nav_row(
+                wizard_back_button(list_handler(TenantsSG.list, _cleanup_create), id="t_name_back"),
+                list_state=TenantsSG.list,
+                cleanup=_cleanup_create,
+                show_list=False,
+            ),
             state=TenantsSG.create_name,
             getter=prompt_getter,
         ),
@@ -754,7 +774,11 @@ def tenants_dialog() -> Dialog:
             TextInput(
                 id="t_slug", type_factory=parse_slug, on_success=on_slug, on_error=on_invalid
             ),
-            _back(TenantsSG.create_name, "t_slug_back"),
+            wizard_nav_row(
+                wizard_back(TenantsSG.create_name, id="t_slug_back"),
+                list_state=TenantsSG.list,
+                cleanup=_cleanup_create,
+            ),
             state=TenantsSG.create_slug,
             getter=prompt_getter,
         ),
@@ -835,4 +859,5 @@ def tenants_dialog() -> Dialog:
             getter=confirm_getter,
             parse_mode=ParseMode.HTML,
         ),
+        getter=_wizard_texts,
     )

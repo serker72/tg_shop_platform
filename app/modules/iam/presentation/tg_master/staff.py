@@ -62,6 +62,12 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    wizard_back_button,
+    wizard_nav_row,
+)
 from app.shared_kernel.timezones import (
     TIMEZONE_PRESETS,
     effective_staff_timezone,
@@ -665,6 +671,10 @@ def _select(widget_id: str, items: str, on_click: Any) -> Select[str]:
     )
 
 
+async def _wizard_texts(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, str]:
+    return nav_wizard_texts()
+
+
 def staff_dialog() -> Dialog:
     """New :class:`Dialog` instance (a dialog router can be included only once)."""
     text = Format("{text}")
@@ -724,7 +734,11 @@ def staff_dialog() -> Dialog:
             TextInput(
                 id="u_tg_id", type_factory=parse_telegram_id, on_success=on_add, on_error=on_invalid
             ),
-            _back(StaffSG.list, "u_add_back"),
+            wizard_nav_row(
+                wizard_back_button(list_handler(StaffSG.list, None), id="u_add_back"),
+                list_state=StaffSG.list,
+                show_list=False,
+            ),
             state=StaffSG.add,
             getter=prompt_getter,
         ),
@@ -826,4 +840,5 @@ def staff_dialog() -> Dialog:
             state=StaffSG.timezone_results,
             getter=timezone_results_getter,
         ),
+        getter=_wizard_texts,
     )

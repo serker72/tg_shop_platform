@@ -31,6 +31,11 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_wizard_texts,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 
 def _uuid(value: object) -> UUID:
@@ -143,6 +148,10 @@ def _clear_edit_draft(manager: DialogManager) -> None:
         manager.dialog_data.pop(key, None)
 
 
+async def _cleanup_wizard(manager: DialogManager) -> None:
+    _clear_edit_draft(manager)
+
+
 async def _apply_target(manager: DialogManager, value: str) -> None:
     """Final step of create/edit; the service re-validates everything server-side."""
     edit_id = manager.dialog_data.get("edit_button")
@@ -209,10 +218,13 @@ async def create_back(callback: CallbackQuery, button: Button, manager: DialogMa
         _clear_edit_draft(manager)
         await manager.switch_to(MailingButtonsSG.card)
         return
+    state = manager.current_context().state
     prev = {
         MailingButtonsSG.create_type: MailingButtonsSG.create_label,
         MailingButtonsSG.create_target: MailingButtonsSG.create_type,
-    }.get(manager.current_context().state, MailingButtonsSG.list)
+    }.get(state, MailingButtonsSG.list)
+    if prev is MailingButtonsSG.list:  # first step «Назад»: clean the create draft
+        _clear_edit_draft(manager)
     await manager.switch_to(prev)
 
 
@@ -335,6 +347,7 @@ async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
 
 async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
+        **nav_wizard_texts(),
         "add": _("➕ Добавить кнопку"),
         "back": _("Назад"),
         "back_root": _("« Назад"),
@@ -368,7 +381,12 @@ def buttons_dialog() -> Dialog:
             Format("{notice}{prompt}"),
             TextInput(id="mb_label", on_success=label_received),
             Button(Format("{keep}"), id="mb_keep_label", on_click=keep_label, when="is_edit"),
-            Button(back, id="back", on_click=create_back),
+            wizard_nav_row(
+                wizard_back_button(create_back, id="back"),
+                list_state=MailingButtonsSG.list,
+                cleanup=_cleanup_wizard,
+                show_list=False,
+            ),
             state=MailingButtonsSG.create_label,
             getter=prompt_getter,
         ),
@@ -382,7 +400,11 @@ def buttons_dialog() -> Dialog:
                 page_size=0,
             ),
             Button(Format("{keep}"), id="mb_keep_type", on_click=keep_type, when="is_edit"),
-            Button(back, id="back", on_click=create_back),
+            wizard_nav_row(
+                wizard_back_button(create_back, id="back"),
+                list_state=MailingButtonsSG.list,
+                cleanup=_cleanup_wizard,
+            ),
             state=MailingButtonsSG.create_type,
             getter=type_getter,
         ),
@@ -390,7 +412,11 @@ def buttons_dialog() -> Dialog:
             Format("{notice}{prompt}"),
             TextInput(id="mb_target", on_success=target_received),
             Button(Format("{keep}"), id="mb_keep_target", on_click=keep_target, when="is_edit"),
-            Button(back, id="back", on_click=create_back),
+            wizard_nav_row(
+                wizard_back_button(create_back, id="back"),
+                list_state=MailingButtonsSG.list,
+                cleanup=_cleanup_wizard,
+            ),
             state=MailingButtonsSG.create_target,
             getter=target_getter,
         ),
