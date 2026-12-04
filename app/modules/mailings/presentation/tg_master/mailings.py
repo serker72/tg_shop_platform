@@ -76,6 +76,24 @@ _log = structlog.get_logger(__name__)
 #: Per-chat preview message ids OUTSIDE dialog_data: /start (RESET_STACK) skips on_close,
 #: so the menu reset hook deletes them by chat id (popped on delete/reset; idempotent).
 _PREVIEW_IDS: dict[int, list[int]] = {}
+_PREVIEW_IDS_CAP = 64
+
+
+def _track_preview(chat_id: int, message_id: int) -> None:
+    """Register a preview id; FIFO-cap the number of chats (pattern of _MEDIA_CACHE)."""
+    _PREVIEW_IDS.setdefault(chat_id, []).append(message_id)
+    while len(_PREVIEW_IDS) > _PREVIEW_IDS_CAP:
+        _PREVIEW_IDS.pop(next(iter(_PREVIEW_IDS)))
+
+
+def _untrack_preview(chat_id: int, message_id: int) -> None:
+    ids = _PREVIEW_IDS.get(chat_id)
+    if not ids:
+        return
+    if message_id in ids:
+        ids.remove(message_id)
+    if not ids:
+        _PREVIEW_IDS.pop(chat_id, None)
 
 
 def _media_cache_get(token: str | None) -> tuple[str, str, bytes, float] | None:
@@ -148,13 +166,13 @@ async def _delete_preview(manager: DialogManager) -> None:
     message_id = manager.dialog_data.pop("preview_message_id", None)
     if message_id is None:
         return
-    ids = _PREVIEW_IDS.get(_chat_id(manager))
-    if ids and message_id in ids:
-        ids.remove(message_id)
+    chat_id = _chat_id(manager)
     try:
-        await _bot(manager).delete_message(_chat_id(manager), message_id)
+        await _bot(manager).delete_message(chat_id, message_id)
     except TelegramAPIError:
         _log.warning("mailing_preview_delete_failed", message_id=message_id)
+        return  # keep the id in the registry: the /start reset hook retries it
+    _untrack_preview(chat_id, message_id)
 
 
 def _drop_media(manager: DialogManager) -> None:
@@ -180,13 +198,20 @@ async def _cleanup_wizard(manager: DialogManager) -> None:
 
 
 async def cleanup_chat_previews(manager: DialogManager) -> None:
-    """/start reset hook: delete this chat's previews regardless of dialog_data."""
+    """/start reset hook: delete this chat's previews regardless of dialog_data.
+    Ids whose deletion failed stay registered for the next /start."""
     chat_id = _chat_id(manager)
-    for message_id in _PREVIEW_IDS.pop(chat_id, []):
+    remaining: list[int] = []
+    for message_id in _PREVIEW_IDS.get(chat_id, []):
         try:
             await _bot(manager).delete_message(chat_id, message_id)
         except TelegramAPIError:
             _log.warning("mailing_preview_delete_failed", message_id=message_id)
+            remaining.append(message_id)
+    if remaining:
+        _PREVIEW_IDS[chat_id] = remaining
+    else:
+        _PREVIEW_IDS.pop(chat_id, None)
 
 
 register_reset_cleanup(cleanup_chat_previews)
@@ -720,7 +745,7 @@ async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
                 "can_retry": True,
             }
         manager.dialog_data["preview_message_id"] = message_id
-        _PREVIEW_IDS.setdefault(_chat_id(manager), []).append(message_id)
+        _track_preview(_chat_id(manager), message_id)
     return {
         "text": compose(manager, _("Предпросмотр отправлен выше. Запустить рассылку?")),
         "can_launch": True,

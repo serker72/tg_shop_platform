@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import structlog
 from aiogram.types import CallbackQuery
 from aiogram_dialog import DialogManager
 from aiogram_dialog.widgets.kbd import Button, Row, SwitchTo
@@ -47,6 +48,7 @@ MenuOpener = Callable[[DialogManager], Awaitable[None]]
 
 _menu_opener: MenuOpener | None = None
 _reset_cleanups: list[Cleanup] = []
+_log = structlog.get_logger(__name__)
 
 
 def register_menu_opener(opener: MenuOpener) -> None:
@@ -63,7 +65,10 @@ def register_reset_cleanup(cleanup: Cleanup) -> None:
 
 async def run_reset_cleanups(manager: DialogManager) -> None:
     for cleanup in _reset_cleanups:
-        await cleanup(manager)
+        try:
+            await cleanup(manager)
+        except Exception:  # noqa: BLE001 - a failing cleanup must not block RESET_STACK
+            _log.warning("wizard_reset_cleanup_failed", exc_info=True)
 
 
 def nav_wizard_texts() -> dict[str, str]:
@@ -86,7 +91,10 @@ def list_handler(list_state: Any, cleanup: Cleanup | None = None) -> Any:
 
     async def handler(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
         if cleanup is not None:
-            await cleanup(manager)
+            try:
+                await cleanup(manager)
+            except Exception:  # noqa: BLE001 - navigation must proceed even if cleanup fails
+                _log.warning("wizard_list_cleanup_failed", exc_info=True)
         await manager.switch_to(list_state)
 
     return handler
@@ -95,11 +103,16 @@ def list_handler(list_state: Any, cleanup: Cleanup | None = None) -> Any:
 def _menu_handler(cleanup: Cleanup | None) -> Any:
     async def handler(callback: CallbackQuery, widget: Button, manager: DialogManager) -> None:
         if cleanup is not None:
-            await cleanup(manager)
-        if _menu_opener is None:  # not registered (e.g. a unit test without menu.py)
+            try:
+                await cleanup(manager)
+            except Exception:  # noqa: BLE001 - navigation must proceed even if cleanup fails
+                _log.warning("wizard_menu_cleanup_failed", exc_info=True)
+        opener = _menu_opener
+        if opener is None:  # not registered (e.g. a unit test without menu.py)
+            _log.error("wizard_menu_opener_not_registered")
             await callback.answer()
             return
-        await _menu_opener(manager)
+        await opener(manager)
 
     return handler
 

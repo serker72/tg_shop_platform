@@ -11,14 +11,17 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 from uuid import uuid4
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.methods import DeleteMessage
 
 from app.modules.bot_manager.models import PROXY_STATUS_ACTIVE
 from app.modules.bot_manager.proxy_service import ProxySummary, ProxyVersion
+from app.modules.iam.permissions import ACCOUNTING_MANAGE
 from app.modules.mailings.presentation.tg_master import mailings as ui
 from tests.unit._master_bot_env import ACTOR, SUPER, Env, _tenant, _user
 from tests.unit.test_dialog_bots import _service as _bots_service
@@ -39,7 +42,7 @@ from tests.unit.test_dialog_mailings import (
 )
 from tests.unit.test_dialog_proxies import _MOMENT
 from tests.unit.test_dialog_proxies import _open as _open_proxies
-from tests.unit.test_dialogs_rbac import ROLES_ADMIN, STAFF, _global_override, _overrides
+from tests.unit.test_dialogs_rbac import ROLES_ADMIN, STAFF, _global_override, _overrides, _row
 
 pytestmark = pytest.mark.req("R-II.4")
 
@@ -414,3 +417,75 @@ async def test_wizard_nav_proxies_list_cleans_label_and_capacity() -> None:
         assert key not in data
     assert "Черновик" not in repr(data)
     service.add.assert_not_awaited()
+
+
+# --- hardening (review fix-wave) -----------------------------------------------------------
+
+
+async def test_wizard_nav_mailings_cleanup_error_keeps_id_and_navigates() -> None:
+    """A failing preview deletion must not block «В список»: navigation proceeds and the
+    id stays registered until a later /start deletes it successfully."""
+    tenant = _tenant("Shop", "shop")
+    service = _mail_service(
+        tenant.id, buttons=[_button(), _button("Каталог", "category", "42")], bots=[_bot_row()]
+    )
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=9001)
+    bot.delete_message.side_effect = TelegramBadRequest(
+        DeleteMessage(chat_id=ACTOR, message_id=9001), "retry later"
+    )
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open_shop(env, "📨 Рассылки")
+    await _reach_preview(env)
+    assert ui._PREVIEW_IDS.get(ACTOR) == [9001]
+    await env.press("В список")  # cleanup delete fails -> swallowed, navigation continues
+    assert "➕ Новая рассылка" in env.buttons()
+    assert ui._PREVIEW_IDS.get(ACTOR) == [9001]  # id kept for retry, not lost
+    bot.delete_message.side_effect = None
+    bot.delete_message.return_value = True
+    await env.send("/start")
+    bot.delete_message.assert_awaited_with(ACTOR, 9001)
+    assert ui._PREVIEW_IDS == {}
+
+
+async def test_wizard_nav_mailings_start_deletes_multiple_previews() -> None:
+    """Multi-preview: every registered id of the chat is deleted by the /start hook."""
+    tenant = _tenant("Shop", "shop")
+    service = _mail_service(tenant.id, buttons=[_button()], bots=[_bot_row()])
+    bot = AsyncMock()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    await _open_shop(env, "📨 Рассылки")
+    ui._track_preview(ACTOR, 9001)
+    ui._track_preview(ACTOR, 9002)
+    await env.send("/start")
+    assert bot.delete_message.await_args_list == [call(ACTOR, 9001), call(ACTOR, 9002)]
+    assert ui._PREVIEW_IDS == {}
+
+
+async def test_wizard_nav_overrides_edit_list_pops_draft() -> None:
+    """Edit mode shares the row: «В список» from effect pops the whole DRAFT (edit flag)."""
+    shop = _tenant("Shop A", "shop-a")
+    staff = _user(STAFF)
+    env = Env(SUPER, [shop], users=[staff])
+    env.overrides[staff.id] = [_row(ACCOUNTING_MANAGE, granted=True, tenant=shop.id)]
+    await _overrides(env)
+    await env.press("Управление бухгалтерией · Shop A")
+    await env.press("Изменить")
+    assert "Разрешить" in env.buttons()  # edit enters directly at effect
+    assert _dd(env, "OverridesSG")["draft"].get("edit") is True
+    assert env.buttons()[-3:] == _NAV_ROW
+    await env.press("В список")
+    assert "Добавить персональное право" in env.buttons()
+    assert "draft" not in _dd(env, "OverridesSG")
+    assert not any(call[0] == "upsert_override" for call in env.access.calls)
+
+
+async def test_wizard_nav_staff_add_first_step_row() -> None:
+    """staff.add is single-step: the exact first-step row [Назад][В меню], no «В список»."""
+    env = Env(SUPER, users=[_user(STAFF)])
+    await env.start()
+    await env.press("Сотрудники")
+    await env.press("Добавить сотрудника")
+    assert env.buttons() == _FIRST_STEP_ROW
+    await env.press("Назад")
+    assert "Добавить сотрудника" in env.buttons()  # first-step back = list
