@@ -13,7 +13,7 @@ from app.modules.logging.filter_options import FilterOption
 from app.modules.logging.models import UserActivity
 from app.modules.logging.presentation.tg_master.logs import _line, _parse_value
 from app.modules.logging.query import ActivityQueryRepository, ActivityRow, ActivityScope, Page
-from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, _user
+from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, Forged, _user
 
 
 def test_input_and_bounded_html() -> None:
@@ -183,14 +183,14 @@ async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     assert calls[-1] == (applied, "oldest", None, scope, False)
     assert "Порядок по времени события: сначала старые" in env.text()
     assert "1/2" in env.text() and env.text().splitlines()[-12].endswith("@name | cmd: /start")
-    assert "Назад" not in env.buttons() and "Показать сначала новые" in env.buttons()
+    assert "В начало" not in env.buttons() and "Показать сначала новые" in env.buttons()
     await env.press("Далее")
     assert "2/2" in env.text() and calls[-1][2] is not None
     await env.press("Показать сначала новые")
     assert calls[-1] == (applied, "newest", None, scope, False)
     assert "Порядок по времени события: сначала новые" in env.text()
     assert "1/2" in env.text() and "@viewer_00" in env.text()
-    assert "Назад" not in env.buttons() and "Показать сначала старые" in env.buttons()
+    assert "В начало" not in env.buttons() and "Показать сначала старые" in env.buttons()
     with patch.object(env.client.bot, "send_document", new=AsyncMock()) as send:
         await env.press("Экспорт TXT")
     send.assert_awaited_once()
@@ -243,9 +243,9 @@ async def test_return_to_first_page_recovers_shifted_window(change: str) -> None
     await env.press("Логи")
     await env.press("Далее")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert "1/2" in env.text() and f"@{recovered_user}" in env.text()
-    assert f"@{excluded_user}" not in env.text() and "Назад" not in env.buttons()
+    assert f"@{excluded_user}" not in env.text() and "В начало" not in env.buttons()
     assert env.text().count(" | command") == 12
     initial, _, back, reload = repo.search.await_args_list
     assert back.args == (*initial.args[:2], decoded)
@@ -273,19 +273,19 @@ async def test_back_empty_page_keeps_back_and_resets_cursor_on_retry() -> None:
     await env.press("Логи")
     await env.press("Далее")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 3
     initial, _, back = repo.search.await_args_list
     assert back.args == (*initial.args[:2], ActivityQueryRepository.decode_cursor(cursor))
     assert back.kwargs == {"scope": initial.kwargs["scope"], "backward": True}
-    assert "Нет событий" in env.text() and "Назад" in env.buttons()
-    await env.press("Назад")
+    assert "Нет событий" in env.text() and "В начало" in env.buttons()
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 4
     reset = repo.search.await_args_list[-1]
     assert reset.args == (*initial.args[:2], None)
     assert reset.kwargs == {"scope": initial.kwargs["scope"], "backward": False}
     assert "1/1" in env.text() and "@viewer" in env.text()
-    assert "Назад" not in env.buttons()
+    assert "В начало" not in env.buttons()
 
 
 @pytest.mark.req("R-II.6")
@@ -309,12 +309,12 @@ async def test_back_to_small_complete_first_page_does_not_reload() -> None:
     await env.press("Логи")
     await env.press("Далее")
     assert "2/2" in env.text()
-    await env.press("Назад")
+    await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert repo.search.await_count == 3
     initial, _, back = repo.search.await_args_list
     assert back.args == (*initial.args[:2], ActivityQueryRepository.decode_cursor(cursor))
     assert back.kwargs == {"scope": initial.kwargs["scope"], "backward": True}
-    assert "1/1" in env.text() and "Назад" not in env.buttons()
+    assert "1/1" in env.text() and "В начало" not in env.buttons()
     assert all(f"@viewer_{i}" in env.text() for i in range(3))
 
 

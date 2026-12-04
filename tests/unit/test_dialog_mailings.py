@@ -782,7 +782,7 @@ async def test_delete_last_item_on_page_resets_to_first_page() -> None:
     await env.press("Да, удалить")
     assert "Рассылка удалена." in env.text()
     assert any("✅" in b for b in env.buttons())  # first page rendered, not empty
-    assert "Назад" not in env.buttons()
+    assert "В начало" not in env.buttons()
 
 
 async def test_stale_last_page_clamps_offset_before_render() -> None:

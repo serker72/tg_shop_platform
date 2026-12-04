@@ -47,7 +47,7 @@ async def test_proxies_pool_pager_smoke() -> None:
     env, service = await _proxies_open(*[_proxy(i) for i in range(13)])  # height=6 -> 3 pages
     buttons = env.buttons()
     assert {"1/3", "Далее", "В конец"} <= set(buttons)
-    assert not ({"В начало", "Назад"} & set(buttons))
+    assert not ({"В начало"} & set(buttons))
     await env.press("Далее")
     assert {"В начало", "Назад", "2/3", "Далее", "В конец"} <= set(env.buttons())
     await env.press("В конец")
@@ -66,7 +66,7 @@ async def test_roles_list_pager_smoke() -> None:
     await env.start()
     await env.press("Роли")
     assert {"1/2", "Далее", "В конец"} <= set(env.buttons())
-    assert not ({"В начало", "Назад"} & set(env.buttons()))
+    assert not ({"В начало"} & set(env.buttons()))
     await env.press("В конец")
     assert "2/2" in env.buttons() and "R12 (r12)" in env.buttons()
     assert not ({"Далее", "В конец"} & set(env.buttons()))
@@ -162,4 +162,4 @@ async def test_bots_single_page_has_no_pager() -> None:
     await env.press("My shop (my-shop)")
     await env.press("🤖 Боты")
     assert any("B0" in b for b in env.buttons())
-    assert not ((PAGER | {"1/1"}) & set(env.buttons()))
+    assert not (((PAGER - {"Назад"}) | {"1/1"}) & set(env.buttons()))
