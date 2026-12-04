@@ -44,6 +44,7 @@ from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import RolesSG
 from app.modules.iam.presentation.tg_master.tenants import parse_name
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -56,7 +57,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 __all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles_dialog"]
 

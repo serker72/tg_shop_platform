@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-03 21:23+0300\n"
+"POT-Creation-Date: 2026-12-04 11:03+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -159,6 +159,9 @@ msgid "В архив"
 msgstr ""
 
 msgid "В конец"
+msgstr ""
+
+msgid "В наличии"
 msgstr ""
 
 msgid "В начало"
@@ -420,6 +423,10 @@ msgstr ""
 msgid "Доступно в следующих версиях."
 msgstr ""
 
+#, python-brace-format
+msgid "Доступно: {count}"
+msgstr ""
+
 msgid "Единиц пока нет."
 msgstr ""
 
@@ -504,6 +511,9 @@ msgstr ""
 msgid "Карточка прокси устарела. Повторите действие."
 msgstr ""
 
+msgid "Каталог"
+msgstr ""
+
 msgid "Каталог магазина"
 msgstr ""
 
@@ -550,6 +560,9 @@ msgstr ""
 msgid "Копировать в подкатегории"
 msgstr ""
 
+msgid "Купить"
+msgstr ""
+
 msgid "Логи"
 msgstr ""
 
@@ -568,6 +581,9 @@ msgid "Магазин деактивирован."
 msgstr ""
 
 msgid "Магазин доступен только для просмотра."
+msgstr ""
+
+msgid "Магазин закрыт."
 msgstr ""
 
 msgid "Магазин не найден."
@@ -732,6 +748,9 @@ msgstr ""
 msgid "Недостаточно прав для этого действия."
 msgstr ""
 
+msgid "Недоступно."
+msgstr ""
+
 msgid "Неизвестное назначение прокси."
 msgstr ""
 
@@ -805,6 +824,9 @@ msgid "Неподдерживаемый тип медиа."
 msgstr ""
 
 msgid "Нет"
+msgstr ""
+
+msgid "Нет в наличии"
 msgstr ""
 
 msgid "Нет вариантов"
@@ -1057,6 +1079,9 @@ msgstr ""
 msgid "Показать сначала старые"
 msgstr ""
 
+msgid "Покупка будет доступна в следующей версии."
+msgstr ""
+
 msgid "Покупки включены"
 msgstr ""
 
@@ -1068,6 +1093,12 @@ msgid "Пользователи"
 msgstr ""
 
 msgid "Пополнение баланса"
+msgstr ""
+
+msgid "Пополнение баланса будет доступно в следующей версии."
+msgstr ""
+
+msgid "Пополнить баланс"
 msgstr ""
 
 msgid "Порядок по времени события: сначала новые"
@@ -1158,6 +1189,9 @@ msgid "Профиль"
 msgstr ""
 
 msgid "Пул прокси пуст."
+msgstr ""
+
+msgid "Пусто."
 msgstr ""
 
 msgid "Раздел в разработке"
@@ -1545,6 +1579,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Цель: {target}"
+msgstr ""
+
+#, python-brace-format
+msgid "Цена: {price} {currency}"
 msgstr ""
 
 msgid "Цены"

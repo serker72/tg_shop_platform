@@ -47,6 +47,7 @@ from app.modules.iam.presentation.tg_master.queries import IamAdminQueries, Over
 from app.modules.iam.presentation.tg_master.roles import MODULES, PERMISSION_NAMES, module_titles
 from app.modules.iam.presentation.tg_master.staff import parse_telegram_id
 from app.modules.iam.presentation.tg_master.states import OverridesSG
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -59,7 +60,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 __all__ = ["REASON_MAX_LENGTH", "end_of_day", "overrides_dialog", "parse_reason"]
 

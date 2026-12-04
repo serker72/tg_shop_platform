@@ -33,6 +33,11 @@ from app.entrypoints.bot_worker import app as worker_app
 from app.entrypoints.bot_worker.app import build_dispatcher
 from app.modules.logging.events import ActivityEvent
 from app.modules.storefront.presentation.tg_client import router as client_router
+from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
+from app.modules.storefront.presentation.tg_client.keyboards import (
+    greeting_keyboard,
+    welcome_keyboard,
+)
 from app.modules.storefront.presentation.tg_client.middlewares import (
     LANGUAGE_CONTEXT_KEY,
     LOCALE_KEY,
@@ -419,8 +424,13 @@ async def test_start_upserts_customer_answers_and_logs(monkeypatch: pytest.Monke
     markup = sent[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     buttons = markup.inline_keyboard
-    assert [row[0].callback_data for row in buttons] == ["lang:lv", "lang:ru", "profile:open"]
-    assert [row[0].text for row in buttons] == ["Latviešu", "Русский", "Профиль"]
+    assert [row[0].callback_data for row in buttons] == [
+        "lang:lv",
+        "lang:ru",
+        "sf:open",
+        "profile:open",
+    ]
+    assert [row[0].text for row in buttons] == ["Latviešu", "Русский", "Каталог", "Профиль"]
     assert locales == ["ru"]  # unknown "en" -> global default, asserted via I18n context
     event = activity.events[0]
     assert event.telegram_bot_id == TELEGRAM_BOT_ID and event.tenant_id == TENANT_ID
@@ -461,7 +471,7 @@ async def test_language_choice_is_saved_and_answered(monkeypatch: pytest.MonkeyP
     assert edits and edits[0].text == WELCOME  # round 3: the language list is gone
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["sf:open", "profile:open"]
     assert locales == ["lv", "lv"]  # the answer really runs on the new locale
     assert activity.events[0].callback_data == "lang:lv"
     assert activity.events[0].result is None
@@ -626,7 +636,7 @@ async def test_start_keeps_previously_chosen_language(monkeypatch: pytest.Monkey
     assert sent[0].text == WELCOME  # round 3: a repeated /start has no language list
     markup = sent[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == ["sf:open", "profile:open"]
     assert locales == ["lv"]  # greeting on the stored language
 
 
@@ -650,7 +660,11 @@ async def test_deactivated_stored_language_click_is_not_success(
     assert edits and edits[0].text == GREETING
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == ["lang:ru", "profile:open"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "lang:ru",
+        "sf:open",
+        "profile:open",
+    ]
 
 
 async def test_edit_greeting_other_bad_request_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -734,3 +748,35 @@ def test_build_dispatcher_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(builder, DefaultKeyBuilder)
     assert builder.prefix == "fsm" and builder.with_bot_id is True
     assert any(router.name == "tg_client" for router in dispatcher.sub_routers)
+
+
+def test_menu_keyboards_offer_the_catalog_entry() -> None:
+    """Task-07 follow-up: «Каталог» in the greeting/welcome leads to sf:open (sections)."""
+    for markup in (greeting_keyboard(CONTEXT.choices), welcome_keyboard()):
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert "sf:open" in data
+        assert all(b.text for row in markup.inline_keyboard for b in row)
+
+
+def test_build_dispatcher_wires_catalog_router_with_card_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix-wave F10: build_dispatcher includes tg_client_catalog and passes card_storage."""
+    seen: dict[str, Any] = {}
+    real_builder = build_catalog_router
+
+    def spy(session_factory: Any, i18n: Any, *, storage: Any = None) -> Any:
+        seen["storage"] = storage
+        return real_builder(session_factory, i18n, storage=storage)
+
+    monkeypatch.setattr(worker_app, "build_catalog_router", spy)
+    sentinel = object()
+    dispatcher = build_dispatcher(
+        redis=cast(Redis, AsyncMock()),
+        session_factory=cast(Any, SimpleNamespace(begin=_session_begin)),
+        activity=_Activity(),
+        default_timezone="UTC",
+        card_storage=cast(Any, sentinel),
+    )
+    assert seen["storage"] is sentinel
+    assert any(router.name == "tg_client_catalog" for router in dispatcher.sub_routers)

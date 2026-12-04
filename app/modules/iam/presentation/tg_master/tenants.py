@@ -43,6 +43,7 @@ from app.modules.iam.presentation.tg_master.states import TenantsSG
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
 from app.modules.system.service import SystemSettingsService
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
@@ -56,7 +57,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.timezones import TIMEZONE_PRESETS, timezone_page, validate_timezone
 
 __all__ = ["NAME_MAX_LENGTH", "parse_chat_id", "parse_name", "parse_slug", "tenants_dialog"]

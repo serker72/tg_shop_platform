@@ -45,6 +45,7 @@ from app.modules.mailings.presentation.tg_master.states import MailingsSG
 from app.modules.mailings.service import MEDIA_MAX_BYTES, PHOTO_MAX_BYTES, MailingService
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, StorageError
 from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.presentation.pager import pager_row, pager_state
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -52,7 +53,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
-from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 
 PAGE_SIZE = 8
 #: Round 5 (review): cap the shown current text so the prompt (+notice) stays ≤4096 chars.

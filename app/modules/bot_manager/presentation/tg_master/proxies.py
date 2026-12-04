@@ -48,6 +48,7 @@ from app.modules.bot_manager.proxy_service import (
 from app.modules.iam.permissions import PROXIES_MANAGE
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -55,7 +56,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 _log = structlog.get_logger(__name__)
 

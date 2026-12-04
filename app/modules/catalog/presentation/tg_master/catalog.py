@@ -33,6 +33,7 @@ from app.modules.catalog.service import NAME_MAX_CHARS, CatalogService, parse_pr
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -45,7 +46,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 PAGE_HEIGHT = 8
 PHOTO_MAX_BYTES = 10 * 1024 * 1024

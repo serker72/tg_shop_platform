@@ -43,6 +43,7 @@ from app.modules.catalog.service_items import MEDIA_MAX_BYTES, CatalogItemsServi
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid, snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.domain.storage import StorageError, StorageService
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -54,7 +55,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 
 _log = structlog.get_logger(__name__)
 

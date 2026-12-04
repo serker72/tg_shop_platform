@@ -516,7 +516,8 @@ _ITEMS: tuple[Requirement, ...] = (
         "товары с оплатой из баланса; покупка атомарна, леджер идемпотентен.",
         "Веха III: task-04 — схема (test_catalog_models.py); task-05 — админка каталога "
         "(test_catalog_admin.py, test_dialog_catalog.py, test_catalog_service.py); "
-        "витрина/покупка/леджер — task-07/08, BTCPay — task-09.",
+        "task-07 — витрина (test_storefront_service.py, test_storefront_catalog.py); "
+        "покупка/леджер — task-08, BTCPay — task-09.",
     ),
     Requirement(
         "R-III.4",
@@ -526,7 +527,8 @@ _ITEMS: tuple[Requirement, ...] = (
         "требует миграций таблиц каталога.",
         "Веха III: test_localization.py (get_localized), test_catalog_models.py (JSONB "
         "i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в дефолтный "
-        "ключ). UI переводов и автоперевод — IV.",
+        "ключ), test_storefront_service.py / test_storefront_catalog.py (чтение витрины "
+        "через get_localized). UI переводов и автоперевод — IV.",
     ),
     Requirement(
         "DEF-BACKUP",

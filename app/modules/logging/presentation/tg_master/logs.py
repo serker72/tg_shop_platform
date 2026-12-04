@@ -33,8 +33,8 @@ from app.modules.logging.query import (
     Order,
 )
 from app.modules.logging.time_display import project_for_display
+from app.shared_kernel.presentation.pager import pager_row, pager_state
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
-from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 from app.shared_kernel.timezones import (
     AmbiguousLocalTimeError,
     NonexistentLocalTimeError,

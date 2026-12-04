@@ -48,6 +48,11 @@ from app.modules.iam.presentation.tg_master.staff import parse_telegram_id
 from app.modules.iam.presentation.tg_master.states import EffectiveSG
 from app.modules.iam.service import PermissionService
 from app.modules.iam.snapshot import DecisionSource
+from app.shared_kernel.presentation.pager import (
+    PagerScrollingGroup,
+    pager_row,
+    pager_state,
+)
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose_heading,
@@ -57,11 +62,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
     short,
-)
-from app.shared_kernel.presentation.tg_master.pager import (
-    PagerScrollingGroup,
-    pager_row,
-    pager_state,
 )
 
 __all__ = ["PAGE_LIMIT", "effective_dialog", "paginate"]

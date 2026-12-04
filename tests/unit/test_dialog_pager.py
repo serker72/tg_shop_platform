@@ -11,7 +11,7 @@ from aiogram_dialog import DialogManager
 from app.modules.bot_manager.presentation.tg_master import bots
 from app.modules.iam.presentation.tg_master import effective
 from app.modules.mailings.presentation.tg_master import mailings
-from app.shared_kernel.presentation.tg_master.pager import (
+from app.shared_kernel.presentation.pager import (
     PagerScrollingGroup,
     pager_bounds,
     pager_state,

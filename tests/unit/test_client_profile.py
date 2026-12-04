@@ -312,11 +312,14 @@ async def test_back_returns_the_greeting(monkeypatch: pytest.MonkeyPatch) -> Non
     await _feed(_dispatcher(_Activity(), (None, "lv")), cast(Bot, mock), _callback("profile:back"))
     assert calls == []
     edits = _edits(mock)
-    # Round 3: a stored language hides the list; the greeting keeps only Profile.
+    # Round 3: a stored language hides the list; the greeting keeps Catalog + Profile.
     assert edits and edits[0].text == WELCOME
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:open",
+        "profile:open",
+    ]
 
 
 @pytest.mark.parametrize(

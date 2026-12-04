@@ -28,6 +28,7 @@ from app.modules.bot_manager.presentation.tg_master.states import BotsSG
 from app.modules.bot_manager.service import BotControlService
 from app.modules.iam.presentation.tg_master.common import load_tenant
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
+from app.shared_kernel.presentation.pager import pager_row, pager_state
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -35,7 +36,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
-from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
 
 ICONS = {"running": "🟢", "starting": "🟡", "stopped": "⚪", "invalid_token": "🔑", "error": "🔴"}
 

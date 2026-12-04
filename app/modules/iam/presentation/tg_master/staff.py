@@ -48,6 +48,7 @@ from app.modules.iam.presentation.tg_master.common import (
 )
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import EffectiveSG, OverridesSG, StaffSG
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
@@ -61,7 +62,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.timezones import (
     TIMEZONE_PRESETS,
     effective_staff_timezone,

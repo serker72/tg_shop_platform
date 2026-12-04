@@ -19,6 +19,7 @@ from app.entrypoints.bot_worker.scheduler import scheduler_component
 from app.modules.bot_manager.runtime import BotSupervisor
 from app.modules.bot_manager.worker import BotWorker, worker_heartbeat_forever
 from app.modules.logging.ports import ActivityLogger
+from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
 from app.modules.storefront.presentation.tg_client.middlewares import (
     ClientClickLogMiddleware,
     ClientI18nMiddleware,
@@ -31,6 +32,7 @@ from app.modules.storefront.presentation.tg_client.router import (
 )
 from app.modules.system.cache import SystemSettingsCache
 from app.modules.system.maintenance import MaintenanceGate
+from app.shared_kernel.domain.storage import StorageService
 
 
 def build_dispatcher(
@@ -39,6 +41,7 @@ def build_dispatcher(
     session_factory: async_sessionmaker[AsyncSession],
     activity: ActivityLogger,
     default_timezone: str,
+    card_storage: StorageService | None = None,
 ) -> Dispatcher:
     """Shared client-bot Dispatcher (task 12).
 
@@ -60,6 +63,8 @@ def build_dispatcher(
     dispatcher.include_router(
         build_client_router(session_factory, i18n, default_timezone=default_timezone)
     )
+    # Catalog storefront (task-07): pure aiogram Router, no dialog setup in the client.
+    dispatcher.include_router(build_catalog_router(session_factory, i18n, storage=card_storage))
     return dispatcher
 
 
@@ -74,6 +79,7 @@ async def bot_worker_component(ctx: ServiceContext) -> AsyncIterator[None]:
         session_factory=session_factory,
         activity=activity,
         default_timezone=ctx.settings.default_timezone,
+        card_storage=await ctx.container.get(StorageService),
     )
     counter = Counter(
         "bots_no_proxy_total",
