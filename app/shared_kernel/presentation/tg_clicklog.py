@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Final
 
 from aiogram import Bot
-from aiogram.types import TelegramObject, Update
+from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
 __all__ = [
     "MAINTENANCE_BLOCKED_KEY",
@@ -39,13 +39,34 @@ async def send_stub(event: TelegramObject, bot: Bot | None, text: str) -> None:
         await bot.send_message(event.message.chat.id, text)
 
 
+def _callback_button(cb: CallbackQuery) -> str | None:
+    """Visible text of the pressed button (aiogram-dialog renders it before sending).
+
+    Guard: ``cb.message`` may be None (inline) or an InaccessibleMessage (no keyboard);
+    the message may have been edited between render and click - then the button is not
+    found and the caller falls back to the shortened callback_data.
+    """
+    message = cb.message
+    if not isinstance(message, Message) or message.reply_markup is None:
+        return None
+    for row in message.reply_markup.inline_keyboard:
+        for button in row:
+            if button.callback_data == cb.data:
+                return button.text[:48]
+    return None
+
+
 def describe_update(update: Update) -> tuple[str, str | None, str | None]:
     """``(action_type, callback_data, button)`` without free text of the user.
 
     ``/start@BotName`` (group command mention) is the ``/start`` command as well.
     """
     if update.callback_query is not None:
-        return "callback", update.callback_query.data, None
+        cb = update.callback_query
+        button = _callback_button(cb)
+        if button is None:
+            button = (cb.data or "")[:32] or None
+        return "callback", cb.data, button
     if update.message is not None:
         text = update.message.text or update.message.caption or ""
         if update.message.text:

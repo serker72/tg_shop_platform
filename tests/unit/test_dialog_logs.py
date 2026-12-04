@@ -516,7 +516,7 @@ async def test_local_range_display_and_applied_export(
         expected_start + timedelta(hours=10),
     )
     assert applied.start_at.tzinfo is UTC and applied.end_at.tzinfo is UTC
-    assert f"Период: 2026-02-01 00:00:00{offset} – 2026-02-01 10:00:00{offset}" in env.text()
+    assert "Период: 01.02.2026 00:00 – 01.02.2026 10:00" in env.text()
     scope = repo.search.await_args.kwargs["scope"]
 
     # A valid but cancelled draft must not leak into the list or TXT export.
@@ -572,7 +572,7 @@ async def test_invalid_dst_input_preserves_draft_and_accepts_explicit_instants(
     await env.send("2026-10-25 02:30+02:00")
     await env.press("Конец периода")
     await env.send("2026-10-25 01:30Z")
-    draft_summary = "2026-10-25 02:30:00+02:00 – 2026-10-25 02:30:00+01:00"
+    draft_summary = "25.10.2026 02:30 – 25.10.2026 02:30"
     assert draft_summary in env.text()
 
     await env.press("Начало периода")
@@ -629,7 +629,7 @@ async def test_extreme_utc_start_bound_is_applied_and_displayed(zone: str, start
     assert (applied.start_at, applied.end_at) == (start, end)
     assert applied.start_at.tzinfo is UTC and applied.end_at.tzinfo is UTC
     assert f"Часовой пояс: {zone}" in env.text()
-    assert f"Период: {utc_label} – " in env.text()
+    assert f"Период: {start.strftime('%d.%m.%Y %H:%M')} UTC – " in env.text()
     assert f"{utc_label} | Master | @visitor | click" in env.text()
 
 

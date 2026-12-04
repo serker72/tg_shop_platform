@@ -10,7 +10,16 @@ from uuid import uuid4
 import pytest
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.methods import SendMessage
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    InaccessibleMessage,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+    User,
+)
 
 from app.core.config import Settings
 from app.entrypoints.master_bot.app import resolve_master_bot_proxy
@@ -27,6 +36,7 @@ from app.entrypoints.master_bot.texts import Texts
 from app.modules.bot_manager.sessions import build_bot_session
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.logging.events import ActivityEvent
+from app.shared_kernel.presentation.tg_clicklog import describe_update
 
 pytestmark = pytest.mark.req("R-II.3", "S-II.2")
 
@@ -266,6 +276,65 @@ async def test_click_log_failure_does_not_break_update() -> None:
     handler = _Handler()
     middleware = ClickLogMiddleware(_Broken(), telegram_bot_id=1)
     assert await middleware(handler, _message_update(), _data()) == "handled"
+
+
+# --- describe_update: visible callback button text (task 07) -----------------------------
+
+
+def _cb_update(data: str, message: Message | InaccessibleMessage | None) -> Update:
+    cb = CallbackQuery(id="cb1", from_user=USER, chat_instance="ci", data=data, message=message)
+    return Update(update_id=3, callback_query=cb)
+
+
+def _message_with_keyboard(buttons: list[list[InlineKeyboardButton]]) -> Message:
+    return Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+
+
+def test_describe_callback_extracts_pressed_button_text() -> None:
+    msg = _message_with_keyboard(
+        [
+            [InlineKeyboardButton(text="Магазины", callback_data="shops")],
+            [InlineKeyboardButton(text="Роли", callback_data="roles")],
+        ]
+    )
+    assert describe_update(_cb_update("roles", msg)) == ("callback", "roles", "Роли")
+
+
+def test_describe_callback_button_not_found_falls_back_to_data() -> None:
+    msg = _message_with_keyboard([[InlineKeyboardButton(text="Магазины", callback_data="shops")]])
+    assert describe_update(_cb_update("roles", msg)) == ("callback", "roles", "roles")
+
+
+def test_describe_callback_inaccessible_message_falls_back() -> None:
+    inaccessible = InaccessibleMessage(chat=PRIVATE, message_id=1)
+    assert describe_update(_cb_update("shops", inaccessible)) == ("callback", "shops", "shops")
+
+
+def test_describe_callback_no_message_falls_back() -> None:
+    assert describe_update(_cb_update("shops", None)) == ("callback", "shops", "shops")
+
+
+def test_describe_callback_no_keyboard_falls_back() -> None:
+    msg = Message(message_id=1, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="x")
+    assert describe_update(_cb_update("shops", msg)) == ("callback", "shops", "shops")
+
+
+def test_describe_callback_long_button_text_truncated_to_48() -> None:
+    msg = _message_with_keyboard([[InlineKeyboardButton(text="A" * 60, callback_data="shops")]])
+    assert describe_update(_cb_update("shops", msg)) == ("callback", "shops", "A" * 48)
+
+
+def test_describe_callback_fallback_data_truncated_to_32() -> None:
+    data = "x" * 50
+    action, callback_data, button = describe_update(_cb_update(data, None))
+    assert (action, callback_data, button) == ("callback", data, "x" * 32)
+    assert button is not None and len(button) <= 32
 
 
 def test_menu_sections_by_permissions() -> None:
