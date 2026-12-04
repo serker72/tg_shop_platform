@@ -754,7 +754,7 @@ def tenants_dialog() -> Dialog:
             TextInput(
                 id="t_slug", type_factory=parse_slug, on_success=on_slug, on_error=on_invalid
             ),
-            _back(TenantsSG.list, "t_slug_back"),
+            _back(TenantsSG.create_name, "t_slug_back"),
             state=TenantsSG.create_slug,
             getter=prompt_getter,
         ),

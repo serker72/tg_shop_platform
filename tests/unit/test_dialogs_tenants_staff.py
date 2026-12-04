@@ -388,6 +388,23 @@ async def test_create_tenant_calls_service_and_shows_card() -> None:
     assert "Магазин: Shop One" in env.text() and "shop-one" in env.text()
 
 
+@SCENARIO
+async def test_create_tenant_slug_back_returns_name_step() -> None:
+    """Milestone II feedback: «Назад» from the slug step returns to the name step."""
+    env = Env(SUPER)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Создать магазин")
+    await env.send("Shop One")
+    await env.press("« Назад")
+    await env.send("   ")  # name validation fires: we are on the name step
+    assert "от 1 до 128 символов" in env.text()
+    assert not any(call[0] == "create" for call in env.tenants.calls)
+    await env.send("Shop Two")
+    await env.send("shop-two")
+    assert ("create", ACTOR, "Shop Two", "shop-two") in env.tenants.calls
+
+
 @R4
 async def test_service_error_is_localized() -> None:
     env = Env(SUPER)

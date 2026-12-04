@@ -523,7 +523,7 @@ def roles_dialog() -> Dialog:
                 on_success=on_new_slug,
                 on_error=on_invalid_slug,
             ),
-            _back(RolesSG.list, "r_slug_back"),
+            _back(RolesSG.create_name, "r_slug_back"),
             state=RolesSG.create_slug,
             getter=prompt_getter,
         ),

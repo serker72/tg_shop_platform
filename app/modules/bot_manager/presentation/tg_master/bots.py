@@ -408,7 +408,7 @@ def bots_dialog() -> Dialog:
             Format("{notice}"),
             Format("{token}", when="can_mutate"),
             MessageInput(token_received, content_types=ContentType.TEXT),
-            SwitchTo(back, id="back", state=BotsSG.list),
+            SwitchTo(back, id="back", state=BotsSG.add_instruction),
             state=BotsSG.add_token,
             getter=prompt_getter,
         ),

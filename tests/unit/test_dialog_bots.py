@@ -318,6 +318,21 @@ async def test_old_card_and_confirmation_cannot_mutate_another_bot() -> None:
     service.deactivate.assert_awaited_once_with(second.id, ACTOR, tenant_id=tenant.id)
 
 
+async def test_add_token_back_returns_instruction_step() -> None:
+    """Milestone II feedback: «Назад» from the token step goes to the instruction step."""
+    tenant = _tenant("My shop", "my-shop")
+    service = _service([])
+    env = Env(SUPER, [tenant], bot_control_service=service)
+    await env.start()
+    for label in ("Магазины", "My shop (my-shop)", "🤖 Боты", "➕ Добавить бота"):
+        await env.press(label)
+    await env.press("Ввести токен")
+    assert "Отправьте токен" in env.text()
+    await env.press("Назад")
+    assert "Ввести токен" in env.buttons()  # instruction step, not the list
+    assert "➕ Добавить бота" not in env.buttons()
+
+
 async def test_stale_add_callback_and_input_recheck_read_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

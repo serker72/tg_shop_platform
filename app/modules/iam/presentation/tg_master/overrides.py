@@ -418,6 +418,10 @@ async def on_permission(
     draft["slug"] = item
     if item in GLOBAL_PERMISSIONS:
         draft["tenant"] = ""
+    else:
+        # A scoped slug chosen after «Назад» must not inherit a stale tenant/scope flag.
+        draft.pop("tenant", None)
+        draft.pop("via_scope", None)
     await manager.switch_to(OverridesSG.effect)
 
 
@@ -429,7 +433,28 @@ async def on_effect(callback: CallbackQuery, button: Button, manager: DialogMana
         await manager.switch_to(OverridesSG.list)
         return
     draft["granted"] = button.widget_id == "ov_allow"
-    await manager.switch_to(OverridesSG.expires if "tenant" in draft else OverridesSG.scope)
+    # The scope step is shown for every scoped slug in create mode - also on a repeated
+    # forward pass after «Назад» (a stale tenant key must not skip it). Edit enters at
+    # effect with a fixed scope; global permissions have no scope step at all.
+    via_scope = not draft.get("edit") and str(draft.get("slug", "")) not in GLOBAL_PERMISSIONS
+    draft["via_scope"] = via_scope
+    await manager.switch_to(OverridesSG.scope if via_scope else OverridesSG.expires)
+
+
+async def on_effect_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Edit enters the wizard at effect (on_edit): its previous step is the item card."""
+    if not await _guard(callback, manager):
+        return
+    edit = bool(_draft(manager).get("edit"))
+    await manager.switch_to(OverridesSG.item if edit else OverridesSG.permission)
+
+
+async def on_expires_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """The scope step is skipped for global permissions and in edit (see on_effect)."""
+    if not await _guard(callback, manager):
+        return
+    via_scope = bool(_draft(manager).get("via_scope"))
+    await manager.switch_to(OverridesSG.scope if via_scope else OverridesSG.effect)
 
 
 async def on_all_shops(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -640,7 +665,7 @@ def overrides_dialog() -> Dialog:
                 width=2,
                 when="ok",
             ),
-            _back(OverridesSG.list, "ov_eff_back"),
+            Button(Format("{btn_back}"), id="ov_eff_back", on_click=on_effect_back),
             state=OverridesSG.effect,
             getter=step_getter,
         ),
@@ -654,7 +679,7 @@ def overrides_dialog() -> Dialog:
                 height=PAGE_SIZE,
                 hide_on_single_page=True,
             ),
-            _back(OverridesSG.list, "ov_scope_back"),
+            _back(OverridesSG.effect, "ov_scope_back"),
             state=OverridesSG.scope,
             getter=scope_getter,
         ),
@@ -667,7 +692,7 @@ def overrides_dialog() -> Dialog:
                 when="ok",
             ),
             Button(Format("{btn_forever}"), id="ov_forever", on_click=on_forever, when="ok"),
-            _back(OverridesSG.list, "ov_exp_back"),
+            Button(Format("{btn_back}"), id="ov_exp_back", on_click=on_expires_back),
             state=OverridesSG.expires,
             getter=step_getter,
         ),
@@ -680,14 +705,14 @@ def overrides_dialog() -> Dialog:
                 on_error=on_invalid_reason,
             ),
             Button(Format("{btn_skip}"), id="ov_skip", on_click=on_skip_reason, when="ok"),
-            _back(OverridesSG.list, "ov_reason_back"),
+            _back(OverridesSG.expires, "ov_reason_back"),
             state=OverridesSG.reason,
             getter=step_getter,
         ),
         Window(
             text,
             Button(Format("{btn_save}"), id="ov_save", on_click=on_save, when="ok"),
-            _back(OverridesSG.list, "ov_confirm_back"),
+            _back(OverridesSG.reason, "ov_confirm_back"),
             state=OverridesSG.confirm,
             getter=step_getter,
         ),

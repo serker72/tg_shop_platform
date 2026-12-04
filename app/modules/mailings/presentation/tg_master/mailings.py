@@ -333,10 +333,22 @@ async def enter_create(callback: CallbackQuery, button: Button, manager: DialogM
 
 
 async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Back from the constructor steps: an edit is cancelled, the marker is cleared."""
-    manager.dialog_data.pop("edit_mailing", None)
-    manager.dialog_data.pop("media_hygiene", None)
-    await manager.switch_to(MailingsSG.list)
+    """Stepwise back of the constructor: media -> text, buttons -> media, bot -> buttons.
+
+    Only leaving the first step (create_text) cancels an edit and clears the markers;
+    intermediate steps keep the draft (edit mode uses the same chain).
+    """
+    prev = {
+        MailingsSG.create_media: MailingsSG.create_text,
+        MailingsSG.create_buttons: MailingsSG.create_media,
+        MailingsSG.create_bot: MailingsSG.create_buttons,
+    }.get(manager.current_context().state)
+    if prev is None:  # create_text: leave the constructor
+        manager.dialog_data.pop("edit_mailing", None)
+        manager.dialog_data.pop("media_hygiene", None)
+        await manager.switch_to(MailingsSG.list)
+        return
+    await manager.switch_to(prev)
 
 
 async def text_received(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -775,9 +787,31 @@ async def edit_saved(callback: CallbackQuery, button: Button, manager: DialogMan
 
 
 async def exit_preview(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Back to the sender step (the only preview entrance is _finish_draft from
+    create_bot). Restore the draft like edit_draft: re-seed the media from storage and
+    the edit marker, so a repeated forward pass keeps the media and the keep buttons.
+    switch_to does not call on_close - the preview message is deleted explicitly."""
     await _delete_preview(manager)
-    _drop_media(manager)
-    await manager.done()
+    draft_id = manager.dialog_data.get("draft_mailing_id")
+    if draft_id:
+        try:
+            service = await _service(manager)
+            mailing = await service.get_mailing(actor_id(manager), _uuid(draft_id))
+            await _seed_media(manager, mailing)
+        except StorageError as error:  # StorageError subclasses DomainError: keep it first
+            _log.warning(
+                "mailing_exit_preview_media_load_failed",
+                mailing_id=draft_id,
+                error_type=type(error).__name__,
+                detail=str(error),
+            )
+            set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+            return
+        except DomainError as error:
+            await callback.answer(_error(error))
+            return
+        manager.dialog_data["edit_mailing"] = True
+    await manager.switch_to(MailingsSG.create_bot)
 
 
 async def _on_close(_result: Any, manager: DialogManager) -> None:

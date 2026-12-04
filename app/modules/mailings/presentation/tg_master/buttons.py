@@ -203,12 +203,17 @@ async def enter_create(callback: CallbackQuery, button: Button, manager: DialogM
 
 
 async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Back of the label/type/target steps: edit -> card (cancel), create -> list."""
+    """Back of the label/type/target steps: edit -> card (cancel, intentional);
+    create - stepwise: target -> type -> label -> list."""
     if manager.dialog_data.get("edit_button"):
         _clear_edit_draft(manager)
         await manager.switch_to(MailingButtonsSG.card)
-    else:
-        await manager.switch_to(MailingButtonsSG.list)
+        return
+    prev = {
+        MailingButtonsSG.create_type: MailingButtonsSG.create_label,
+        MailingButtonsSG.create_target: MailingButtonsSG.create_type,
+    }.get(manager.current_context().state, MailingButtonsSG.list)
+    await manager.switch_to(prev)
 
 
 async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
