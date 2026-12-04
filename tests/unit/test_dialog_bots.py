@@ -480,13 +480,13 @@ async def test_multi_bot_rows_keep_action_callback_with_same_bot() -> None:
         action = service.stop if expected[selected].is_active else service.start
         action.assert_awaited_with(expected[selected].id, ACTOR, tenant_id=next(iter(env.store)))
         if page == 0:
-            await env.press("Далее")
-    assert "Далее" not in env.buttons() and "Назад" in env.buttons()
+            await env.press("›")
+    assert "›" not in env.buttons() and "‹" in env.buttons()
     del bots[8:]
     # A stale page is clamped even after a callback for the now-hidden Next button.
     await env.forge("prev", "prev", "next")
     assert "Bot 0" in env.buttons()[0]
-    assert not ({"Далее", "В начало", "В конец", "1/1"} & set(env.buttons()))
+    assert not ({"›", "1", "1/1"} & set(env.buttons()))
     service.list_for_tenant.assert_not_awaited()
 
 

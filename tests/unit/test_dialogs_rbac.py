@@ -861,12 +861,12 @@ async def test_effective_long_report_is_paged_below_telegram_limit() -> None:
     await _effective(env)
     seen = [env.text()]
     assert "Страница 1 из" in seen[0]
-    while "Далее" in env.buttons():
-        await env.press("Далее")
+    while "›" in env.buttons():
+        await env.press("›")
         seen.append(env.text())
     assert len(seen) > 1 and all(len(page) < 4096 for page in seen)
     assert sum(page.count("✅") for page in seen) == len(SEED_PERMISSIONS)
-    await env.press("Назад")
+    await env.press("‹")
     assert f"Страница {len(seen) - 1} из {len(seen)}" in env.text()
 
 

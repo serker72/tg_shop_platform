@@ -148,7 +148,7 @@ async def test_staff_timezone_presets_single_page_has_no_pager() -> None:
     await env.press("Мой часовой пояс")
     buttons = env.buttons()
     assert "Europe/Berlin" in buttons
-    assert not {"В начало", "Далее", "В конец", "1/1"} & set(buttons)
+    assert not {"1", "›", "1/1"} & set(buttons)
 
 
 async def test_forged_onboarding_result_is_rejected() -> None:

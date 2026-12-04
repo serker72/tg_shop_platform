@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-04 18:00+0300\n"
+"POT-Creation-Date: 2026-12-04 18:55+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -138,13 +138,7 @@ msgstr "Боты магазина будут запущены автоматич
 msgid "Бухгалтерия"
 msgstr ""
 
-msgid "В конец"
-msgstr ""
-
 msgid "В меню"
-msgstr ""
-
-msgid "В начало"
 msgstr ""
 
 msgid "В список"
