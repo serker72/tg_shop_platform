@@ -39,6 +39,36 @@ def test_input_and_bounded_html() -> None:
     assert len(line) * 12 < 3000
 
 
+def test_line_callback_rendering_clamp_and_fallback() -> None:
+    """task-07 fix: label clamped to 36 BEFORE the «…» wrapper (closing quote visible),
+    fallback to callback_data<=32, bare callback when both empty, HTML escaping."""
+
+    def _row(**kw: Any) -> ActivityRow:
+        return ActivityRow(
+            UserActivity(
+                id=uuid4(),
+                created_at=datetime(2026, 11, 21, 11, 54, tzinfo=UTC),
+                telegram_bot_id=1,
+                username="name",
+                action_type="callback",
+                **kw,
+            )
+        )
+
+    assert _line(_row(button="Магазины"), 1, "UTC").endswith("callback: «Магазины»")
+    # 48-char button (middleware cap) -> clamp to 36, closing «» still visible
+    assert _line(_row(button="A" * 48), 1, "UTC").endswith("callback: «" + "A" * 35 + "…»")
+    # old row: button=None + callback_data -> fallback <=32
+    assert _line(_row(button=None, callback_data="x" * 50), 1, "UTC").endswith(
+        "callback: «" + "x" * 32 + "»"
+    )
+    # both None -> bare action_type
+    assert _line(_row(button=None, callback_data=None), 1, "UTC").endswith(" | callback")
+    # HTML special chars escaped
+    line = _line(_row(button='<b>&"x"'), 1, "UTC")
+    assert "&lt;b&gt;&amp;" in line and "<b>" not in line
+
+
 @pytest.mark.req("R-II.6")
 async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     a = UserActivity(

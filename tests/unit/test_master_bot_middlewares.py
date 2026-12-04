@@ -281,7 +281,7 @@ async def test_click_log_failure_does_not_break_update() -> None:
 # --- describe_update: visible callback button text (task 07) -----------------------------
 
 
-def _cb_update(data: str, message: Message | InaccessibleMessage | None) -> Update:
+def _cb_update(data: str | None, message: Message | InaccessibleMessage | None) -> Update:
     cb = CallbackQuery(id="cb1", from_user=USER, chat_instance="ci", data=data, message=message)
     return Update(update_id=3, callback_query=cb)
 
@@ -335,6 +335,14 @@ def test_describe_callback_fallback_data_truncated_to_32() -> None:
     action, callback_data, button = describe_update(_cb_update(data, None))
     assert (action, callback_data, button) == ("callback", data, "x" * 32)
     assert button is not None and len(button) <= 32
+
+
+def test_describe_callback_none_data_does_not_match_url_button() -> None:
+    """cb.data=None must not match url/CopyText buttons (their callback_data is None)."""
+    msg = _message_with_keyboard(
+        [[InlineKeyboardButton(text="BotFather", url="https://t.me/BotFather")]]
+    )
+    assert describe_update(_cb_update(None, msg)) == ("callback", None, None)
 
 
 def test_menu_sections_by_permissions() -> None:

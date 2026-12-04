@@ -47,6 +47,8 @@ def _callback_button(cb: CallbackQuery) -> str | None:
     found and the caller falls back to the shortened callback_data.
     """
     message = cb.message
+    if cb.data is None:  # url/CopyText buttons have callback_data None: never match None==None
+        return None
     if not isinstance(message, Message) or message.reply_markup is None:
         return None
     for row in message.reply_markup.inline_keyboard:

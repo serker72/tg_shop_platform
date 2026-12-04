@@ -119,7 +119,7 @@ def _line(row: ActivityRow, master: int | None, timezone: str) -> str:
         action = f"cmd: {a.button}"
     elif a.action_type == "callback":
         label = a.button or (a.callback_data or "")[:32]
-        action = f"callback: «{label}»" if label else "callback"
+        action = f"callback: «{_bounded(label, 36)}»" if label else "callback"
     else:
         action = a.action_type
     shown_at, utc_fallback = project_for_display(a.created_at, timezone)
