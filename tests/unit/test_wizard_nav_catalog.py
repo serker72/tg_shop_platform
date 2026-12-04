@@ -7,8 +7,10 @@ stored catalog dialog_data (FSM storage walk, like test_wizard_nav_row).
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -86,6 +88,7 @@ async def test_section_form_edit_back_returns_to_card() -> None:
     assert _ROW <= set(env.buttons())
     await env.press("Назад")
     assert "Новое название раздела" not in env.text()  # back on the card, not the list
+    assert any("ереименовать" in b for b in env.buttons())  # card action present
 
 
 async def test_product_name_first_step_row() -> None:
@@ -105,7 +108,10 @@ async def test_product_name_back_cleans_draft() -> None:
     await _open_catalog(env, tenant)
     await env.press("Товары")
     await env.press("➕ Добавить")
-    await env.press("Назад")
+    await env.send("Новый товар")
+    await env.press("Назад")  # prices -> name: the draft is kept
+    assert "new_name" in _catalog_data(env)
+    await env.press("Назад")  # name -> list: the draft is cleaned
     data = _catalog_data(env)
     assert "new_name" not in data and "prices" not in data
 
@@ -135,8 +141,18 @@ async def test_product_prices_list_cleanup() -> None:
     assert "new_name" not in data and "prices" not in data and "price_mode" not in data
 
 
-async def test_product_prices_menu_cleanup() -> None:
+async def test_product_prices_menu_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.catalog.presentation.tg_master import catalog as cat
+
     tenant = _tenant("Shop", "shop-1")
+    calls: list[int] = []
+    orig = cat._cleanup_create
+
+    async def spy(manager: Any) -> None:
+        calls.append(1)
+        await orig(manager)
+
+    monkeypatch.setattr(cat, "_cleanup_create", spy)
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
     await env.press("Товары")
@@ -144,6 +160,7 @@ async def test_product_prices_menu_cleanup() -> None:
     await env.send("Новый товар")
     await env.press("В меню")
     assert "Панель управления платформой" in env.text()
+    assert calls  # the cleanup actually ran, not just the menu text
 
 
 async def test_placement_pick_first_step_row() -> None:
@@ -187,6 +204,7 @@ async def test_placement_copy_row_and_back_to_card() -> None:
     assert _ROW <= set(env.buttons())
     await env.press("Назад")
     assert "Отметьте подкатегории" not in env.text()  # back on the placement card
+    assert "Копировать в подкатегории" in env.buttons()  # card action present
 
 
 async def test_start_items_preview_uses_single_registry_hook() -> None:
@@ -215,3 +233,94 @@ async def test_cleanup_keeps_navigation_ids() -> None:
     await env.press("Назад")
     data = _catalog_data(env)
     assert data.get("product_id") == product.id.hex  # navigation context preserved
+
+
+async def test_section_edit_list_pops_edit_flag() -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    section = _row(tenant.id, name_i18n={"ru": "Раздел"})
+    fake.sections[section.id] = section
+    env = _env(tenant, fake)
+    await _open_catalog(env, tenant)
+    await env.press("Разделы")
+    await env.press(".*Раздел.*", regex=True)
+    await env.press(".*ереименовать.*", regex=True)
+    assert "edit_section" in _catalog_data(env)
+    await env.press("В список")
+    assert "edit_section" not in _catalog_data(env)
+    assert "➕ Добавить" in env.buttons()  # on the sections list
+
+
+async def test_placement_copy_list_cleans_copy_ids() -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    source = _row(tenant.id, name_i18n={"ru": "Source"})
+    target = _row(tenant.id, name_i18n={"ru": "Target"})
+    fake.subcategories[source.id] = source
+    fake.subcategories[target.id] = target
+    placement = _placement(tenant.id, product.id, source.id)
+    fake.placements[placement.id] = placement
+    env = _env(tenant, fake)
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press(".*Товар.*", regex=True)
+    await env.press("Размещения")
+    await env.press(".*Source.*", regex=True)
+    await env.press("Копировать в подкатегории")
+    await env.press(".*Target.*", regex=True)  # toggle -> copy_ids draft
+    assert "copy_ids" in _catalog_data(env)
+    await env.press("В список")
+    assert "copy_ids" not in _catalog_data(env)
+
+
+async def test_product_create_reentry_after_cleanup_is_fresh() -> None:
+    tenant = _tenant("Shop", "shop-1")
+    env = _env(tenant, FakeCatalog(tenant.id))
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press("➕ Добавить")
+    await env.send("Новый товар")
+    await env.press("В список")
+    await env.press("➕ Добавить")
+    assert "Введите название товара" in env.text()
+    assert "new_name" not in _catalog_data(env)
+
+
+async def test_start_cancels_active_album_no_phantom_unit() -> None:
+    chat_id = 5150
+    task = SimpleNamespace(cancel=Mock())
+    items_ui._ALBUMS[(chat_id, "g1")] = {
+        "files": [(b"x", "photo")],
+        "task": task,
+        "manager": AsyncMock(),
+        "ctx": (1, uuid4(), uuid4()),
+        "ts": 0.0,
+    }
+    bot = AsyncMock()
+    manager = AsyncMock(spec=DialogManager)
+    manager.middleware_data = {"bot": bot, "event_chat": AsyncMock(id=chat_id)}
+    await wizard_nav.run_reset_cleanups(manager)
+    assert (chat_id, "g1") not in items_ui._ALBUMS
+    task.cancel.assert_called_once()  # flush timer cancelled -> no phantom upload_item
+
+
+async def test_items_upload_row() -> None:
+    from tests.unit.test_dialog_items import FakeItems, _open_items, _unit
+    from tests.unit.test_dialog_items import _env as _items_env
+
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    unit = _unit(tenant.id, product.id)
+    items.units[unit.id] = unit
+    env = _items_env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    assert "Отправьте фото или видео" in env.text()
+    buttons = set(env.buttons())
+    assert {"Назад", "В меню"} <= buttons and "В список" not in buttons
+    await env.press("Назад")
+    assert "Отправьте фото или видео" not in env.text()

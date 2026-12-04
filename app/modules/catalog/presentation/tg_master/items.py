@@ -55,7 +55,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.wizard_nav import register_reset_cleanup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    list_handler,
+    nav_wizard_texts,
+    register_reset_cleanup,
+    wizard_back_button,
+    wizard_nav_row,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -197,6 +203,7 @@ async def upload_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
             dialog_manager, _("Отправьте фото или видео единицы (альбом — одной группой)")
         ),
         **nav_texts(),
+        **nav_wizard_texts(),
     }
 
 
@@ -337,11 +344,18 @@ async def cleanup_chat_previews(bot: Any, chat_id: int) -> None:
 
 
 async def _reset_item_previews(manager: DialogManager) -> None:
-    """Registry adapter: drop the chat's item previews on /start (single reset hook)."""
+    """Registry adapter: drop the chat's item previews and cancel its album buffers
+    on /start (single reset hook; RESET_STACK skips Dialog.on_close)."""
     bot = manager.middleware_data.get("bot")
     chat = manager.middleware_data.get("event_chat")
-    if bot is not None and chat is not None:
-        await cleanup_chat_previews(bot, int(chat.id))
+    if bot is None or chat is None:
+        return
+    chat_id = int(chat.id)
+    await cleanup_chat_previews(bot, chat_id)
+    for key in [k for k in _ALBUMS if k[0] == chat_id]:
+        entry = _ALBUMS.pop(key)
+        if entry.get("task") is not None:
+            entry["task"].cancel()
 
 
 register_reset_cleanup(_reset_item_previews)
@@ -565,8 +579,21 @@ async def _name_error(message: Message, widget: Any, manager: DialogManager, err
 
 
 async def _on_close(event: Any, manager: DialogManager) -> None:
-    """Dialog end (back/cancel//start stack reset): drop the preview message and cancel
-    album timers bound to this manager so no background switch hits a closed context."""
+    """Dialog end (back/cancel): drop the preview message and cancel album timers
+    bound to this manager so no background switch hits a closed context. A /start
+    RESET_STACK skips this hook — the reset registry handles that case."""
+    with suppress(TelegramAPIError, KeyError):
+        await _delete_preview(manager)
+    for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
+        entry = _ALBUMS.pop(key)
+        if entry.get("task") is not None:
+            entry["task"].cancel()
+
+
+async def _cleanup_upload(manager: DialogManager) -> None:
+    """«Назад»/«В меню» of the upload window: drop the preview and cancel album
+    timers bound to this manager (mirror of _on_close; media is uploaded immediately,
+    so there is no name draft to clear)."""
     with suppress(TelegramAPIError, KeyError):
         await _delete_preview(manager)
     for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
@@ -591,7 +618,12 @@ def items_dialog() -> Dialog:
         Window(
             Format("{text}"),
             MessageInput(on_media, content_types=[ContentType.PHOTO, ContentType.VIDEO]),
-            SwitchTo(Format("{btn_back}"), id="up_back", state=ItemsSG.list),
+            wizard_nav_row(
+                wizard_back_button(list_handler(ItemsSG.list, _cleanup_upload)),
+                list_state=ItemsSG.list,
+                cleanup=_cleanup_upload,
+                show_list=False,
+            ),
             state=ItemsSG.upload,
             getter=upload_getter,
         ),
