@@ -24,6 +24,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -399,3 +400,60 @@ async def test_topup_remains_stub(session: AsyncSession) -> None:
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Пополнение баланса будет доступно в следующей версии."
+
+
+async def test_stale_confirm_cannot_buy_at_new_price(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """fix-wave 2 (TP): SETNX keeps the first token; a second confirm screen with a
+    new price must not let the old sf:buyok buy at the new price."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    product = await session.get(Product, seed.product_id)
+    assert product is not None
+    product.price_rub = Decimal("15.00")
+    await session.flush()
+    # second confirm screen: SETNX refuses, the old token (10.00) stays
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Итого: 15.00 RUB" in edits[-1].text
+    # the stale callback hits the 10.00 token -> price_changed, no purchase
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Цена изменилась, подтвердите заново."
+    assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+    # the re-confirmation (slot freed by GETDEL) carries 15.00 and succeeds
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Покупка выполнена!" in edits[-1].text
+    assert await session.scalar(select(func.count()).select_from(Order)) == 1
+    assert await session.scalar(select(Balance.amount)) == Decimal("85.00")
+
+
+class _BrokenRedis:
+    async def set(self, *args: Any, **kwargs: Any) -> bool:
+        raise RedisError("redis is down")
+
+    async def exists(self, *args: Any) -> int:
+        raise RedisError("redis is down")
+
+    async def getdel(self, *args: Any) -> None:
+        raise RedisError("redis is down")
+
+
+async def test_redis_failure_is_fail_closed(session: AsyncSession) -> None:
+    """fix-wave 2: RedisError on the token paths -> clear UX message, no debit."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, None, _BrokenRedis()), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Покупка не удалась, попробуйте позже."
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Покупка не удалась, попробуйте позже."
+    assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    assert await session.scalar(select(Balance.amount)) == Decimal("100.00")

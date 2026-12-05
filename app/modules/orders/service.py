@@ -161,6 +161,10 @@ class PurchaseService:
         if card.is_unlimited and quantity != 1:
             raise ValidationError("Unlimited quantity is fixed to 1", code="invalid_quantity")
         total = (card.price * quantity).quantize(Decimal("0.01"))
+        # Legacy rows may carry a zero price (admin validation now refuses it):
+        # a domain error, never a ledger IntegrityError (fix-wave 2).
+        if card.price <= 0 or total <= 0:
+            raise DomainError("Product price must be positive", code="invalid_price")
         # One-shot token value (review B6): the confirmed total must still hold.
         if expected_total is not None and total != expected_total:
             raise DomainError("Price changed since confirmation", code="price_changed")

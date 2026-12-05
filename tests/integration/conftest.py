@@ -343,6 +343,8 @@ def run_alembic(url: str, action: Callable[[Config, str], None], revision: str) 
 
 #: Keys owned by the permission cache - the only keys the fixture ever touches.
 REDIS_TEST_KEY_PATTERN = "user:*"
+#: One-shot purchase confirmation tokens (task-08) - cleaned before/after each test.
+PURCHASE_CONFIRM_KEY_PATTERN = "purchase:confirm:*"
 #: Redis database reserved for tests; ``ops/scripts/env_test.sh`` writes ``REDIS_DB`` = 15.
 REDIS_TEST_DB = 15
 
@@ -353,7 +355,11 @@ async def _drop_permission_keys(client: Any) -> None:
 
     keys = [
         key
-        for pattern in (REDIS_TEST_KEY_PATTERN, SETTINGS_KEY_PATTERN)
+        for pattern in (
+            REDIS_TEST_KEY_PATTERN,
+            SETTINGS_KEY_PATTERN,
+            PURCHASE_CONFIRM_KEY_PATTERN,
+        )
         async for key in client.scan_iter(match=pattern, count=500)
     ]
     keys.append(GLOBAL_GENERATION_KEY.encode())
@@ -368,8 +374,8 @@ async def redis_client(settings: Settings) -> AsyncIterator[Any]:
     Guards before any connection: ``PROJECT_ENVIRONMENT=test`` + ``*_test`` database (same
     rule as PostgreSQL) and ``REDIS_DB`` equal to the test database number
     (:data:`REDIS_TEST_DB`, written by ``ops/scripts/env_test.sh``) - the dev cache is never
-    touched. Only the cache keys (``user:*``, ``perms:gen``, ``settings:*``) are removed, before and
-    after the test; no ``FLUSHDB`` / ``FLUSHALL``.
+    touched. Only the cache keys (``user:*``, ``perms:gen``, ``settings:*``,
+    ``purchase:confirm:*``) are removed, before and after the test; no ``FLUSHDB`` / ``FLUSHALL``.
     """
     from redis.exceptions import RedisError
 

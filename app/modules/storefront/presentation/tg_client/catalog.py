@@ -34,6 +34,7 @@ from aiogram.types import (
 )
 from aiogram.utils.i18n import I18n
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -576,7 +577,7 @@ def build_catalog_router(
                 return
             if card.is_unlimited:
                 if not await _issue_token(callback, bot_id, tenant_id, card, 1):
-                    await _answer(callback, _("Недоступно."))
+                    await _answer(callback, _("Покупка не удалась, попробуйте позже."))
                     return
                 await _answer(callback)
                 await _render(callback, _confirm_text(card, 1, balance), _confirm_markup(card, 1))
@@ -609,10 +610,11 @@ def build_catalog_router(
     async def _issue_token(
         callback: CallbackQuery, bot_id: UUID, tenant_id: UUID, card: ProductCard, quantity: int
     ) -> bool:
-        """One-shot confirmation token (Redis SET + TTL, cross-worker dedup).
+        """One-shot confirmation token (Redis SETNX + TTL, cross-worker dedup).
 
-        The value is the expected total; a new confirmation overwrites the slot
-        so a price-change re-confirmation carries the fresh total (review B6).
+        SETNX never overwrites a live slot: a second confirm screen keeps the
+        existing token, so a stale sf:buyok cannot consume a newer total. The
+        price_changed path runs AFTER GETDEL (slot empty) and re-issues freely.
         """
         if redis is None:
             return False
@@ -624,12 +626,17 @@ def build_catalog_router(
                 tenant_id, user.id, user.username, None
             )
         total = (card.price * quantity).quantize(Decimal("0.01"))
-        await redis.set(
-            _confirm_key(bot_id, customer.id, card.placement_id, quantity),
-            str(total),
-            ex=_CONFIRM_TTL_SECONDS,
-        )
-        return True
+        key = _confirm_key(bot_id, customer.id, card.placement_id, quantity)
+        try:
+            created = await redis.set(key, str(total), nx=True, ex=_CONFIRM_TTL_SECONDS)
+            if created:
+                return True
+            # Slot busy: keep the existing token; a stale total is resolved by the
+            # price_changed re-confirmation (GETDEL empties the slot first).
+            return bool(await redis.exists(key))
+        except RedisError as error:
+            _log.error("purchase_token_redis_failed", error_type=type(error).__name__)
+            return False
 
     def _quantity_markup(card: ProductCard) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = [
@@ -712,7 +719,7 @@ def build_catalog_router(
                 await _answer(callback, _("Недоступно."))
                 return
             if not await _issue_token(callback, bot_id, tenant_id, card, quantity):
-                await _answer(callback, _("Недоступно."))
+                await _answer(callback, _("Покупка не удалась, попробуйте позже."))
                 return
             await _answer(callback)
             await _render(
@@ -762,6 +769,8 @@ def build_catalog_router(
             await _answer(callback, _("Товар закончился."))
         elif code == "buy_disabled":
             await _answer(callback, _("Покупки в магазине отключены."))
+        elif code == "invalid_price":
+            await _answer(callback, _("Цена товара некорректна. Обратитесь к администратору."))
         elif code in ("store_closed", "product_not_found", "invalid_quantity"):
             await _answer(callback, _("Недоступно."))
         else:
@@ -796,6 +805,7 @@ def build_catalog_router(
                 if caption and len(caption) > CAPTION_MAX_CHARS:
                     caption = caption[: CAPTION_MAX_CHARS - 1] + "…"
                 delivered = False
+                tried_fresh = False
                 for attempt in range(3):
                     file_id = _FILE_IDS.get((bot_id, key))
                     try:
@@ -824,8 +834,9 @@ def build_catalog_router(
                         )
                         break
                     except TelegramAPIError as error:
-                        if file_id is not None and attempt == 0:
+                        if file_id is not None and not tried_fresh:
                             _FILE_IDS.pop((bot_id, key), None)
+                            tried_fresh = True
                             continue
                         _log.warning(
                             "purchase_delivery_failed", key=key, error_type=type(error).__name__
@@ -868,7 +879,7 @@ def build_catalog_router(
             await _answer(callback, _("Цена изменилась. Товар больше недоступен."))
             return
         if not await _issue_token(callback, bot_id, tenant_id, card, quantity):
-            await _answer(callback, _("Недоступно."))
+            await _answer(callback, _("Покупка не удалась, попробуйте позже."))
             return
         await _answer(callback, _("Цена изменилась, подтвердите заново."))
         await _render(
@@ -915,9 +926,15 @@ def build_catalog_router(
                         )
                     )
                 if customer_id is not None:
-                    raw = await redis.getdel(
-                        _confirm_key(bot_id, customer_id, placement_id, quantity)
-                    )
+                    try:
+                        raw = await redis.getdel(
+                            _confirm_key(bot_id, customer_id, placement_id, quantity)
+                        )
+                    except RedisError as error:
+                        _log.error("purchase_token_redis_failed", error_type=type(error).__name__)
+                        with _locale_ctx(i18n, locale):
+                            await _answer(callback, _("Покупка не удалась, попробуйте позже."))
+                        return
                     if raw is not None:
                         expected_total = Decimal(
                             raw.decode() if isinstance(raw, bytes) else str(raw)

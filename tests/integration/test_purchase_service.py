@@ -625,3 +625,29 @@ async def test_fk_restrict_protects_history(maker: async_sessionmaker[AsyncSessi
             with pytest.raises(IntegrityError):
                 await session.execute(delete(model).where(condition))
             await session.rollback()
+
+
+async def test_legacy_zero_price_refused(maker: async_sessionmaker[AsyncSession]) -> None:
+    """fix-wave 2: a legacy zero-price row is refused with a domain error
+    (invalid_price), never a ledger IntegrityError; nothing is written."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await session.execute(
+            update(Product).where(Product.id == seed.product_id).values(price_rub=Decimal("0"))
+        )
+        await session.commit()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert exc.value.code == "invalid_price"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.type == "PURCHASE")
+            )
+            == 0
+        )

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-05 17:49+0300\n"
+"POT-Creation-Date: 2026-12-05 18:15+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1122,6 +1122,9 @@ msgstr ""
 msgid "Покупка выполнена!"
 msgstr ""
 
+msgid "Покупка не удалась, попробуйте позже."
+msgstr ""
+
 msgid "Покупка не удалась. Попробуйте позже."
 msgstr ""
 
@@ -1640,6 +1643,9 @@ msgid "Цена изменилась, подтвердите заново."
 msgstr ""
 
 msgid "Цена изменилась. Товар больше недоступен."
+msgstr ""
+
+msgid "Цена товара некорректна. Обратитесь к администратору."
 msgstr ""
 
 #, python-brace-format
