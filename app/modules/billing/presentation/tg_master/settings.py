@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
+import structlog
 from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
@@ -22,8 +23,10 @@ from app.core.i18n import gettext as _
 from app.modules.billing.presentation.tg_master.states import BillingSG
 from app.modules.billing.topup import PaymentSettingsService
 from app.modules.iam.permissions import ACCOUNTING_MANAGE
-from app.modules.iam.presentation.tg_master.common import snapshot_of
+from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
 from app.shared_kernel.presentation.tg_master.common import resolve
+
+_log = structlog.get_logger(__name__)
 
 
 def _tenant_id(manager: DialogManager) -> UUID | None:
@@ -35,14 +38,18 @@ def _tenant_id(manager: DialogManager) -> UUID | None:
         return None
 
 
-def _allowed(manager: DialogManager) -> bool:
-    return snapshot_of(manager).decide(ACCOUNTING_MANAGE).allowed
+def _allowed(manager: DialogManager, tenant_id: UUID | None) -> bool:
+    """accounting.manage AND shop scope (D9): a forged tenant_id is rejected."""
+    if tenant_id is None:
+        return False
+    snapshot = snapshot_of(manager)
+    return snapshot.decide(ACCOUNTING_MANAGE, tenant_id).allowed and in_scope(snapshot, tenant_id)
 
 
 async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    if not _allowed(dialog_manager):
-        return {"text": _("Недостаточно прав для этого действия."), "can_edit": False}
     tenant_id = _tenant_id(dialog_manager)
+    if not _allowed(dialog_manager, tenant_id):
+        return {"text": _("Недостаточно прав для этого действия."), "can_edit": False, "toggle": ""}
     service = await resolve(dialog_manager, PaymentSettingsService)
     row = await service.get(tenant_id) if tenant_id is not None else None
     if row is None:
@@ -55,9 +62,12 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         _("BTCPay: {state}").format(state=_("включён") if row.is_enabled else _("выключен")),
         f"URL: {row.url or '—'}",
         f"Store ID: {row.store_id or '—'}",
-        f"API key: {'••••' + row.api_key[-4:] if row.api_key else '—'}",
+        f"API key: {'••••' if row.api_key else '—'}",
         _("Комиссия: {fee}%").format(fee=row.fee_percent),
     ]
+    notice = dialog_manager.dialog_data.pop("billing_error", None)
+    if notice:
+        lines.append(str(notice))
     return {
         "text": "\n".join(lines),
         "can_edit": True,
@@ -66,16 +76,14 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
 
 
 async def input_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    if not _allowed(dialog_manager):
+    if not _allowed(dialog_manager, _tenant_id(dialog_manager)):
         return {"text": _("Недостаточно прав для этого действия.")}
     return {"text": _("Введите значение сообщением:")}
 
 
 async def _save(manager: DialogManager, **fields: Any) -> None:
-    if not _allowed(manager):
-        return
     tenant_id = _tenant_id(manager)
-    if tenant_id is None:
+    if not _allowed(manager, tenant_id) or tenant_id is None:
         return
     service = await resolve(manager, PaymentSettingsService)
     await service.upsert(tenant_id, **fields)
@@ -92,10 +100,18 @@ async def on_store(message: Message, widget: Any, manager: DialogManager, value:
 
 async def on_key(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
     await _save(manager, api_key=value.strip())
+    try:
+        await message.delete()  # D16: the secret message must not stay in the chat
+    except Exception as error:  # noqa: BLE001 - deletion is best-effort
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
 
 
 async def on_secret(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
     await _save(manager, webhook_secret=value.strip())
+    try:
+        await message.delete()
+    except Exception as error:  # noqa: BLE001
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
 
 
 async def on_fee(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -109,15 +125,23 @@ async def on_fee(message: Message, widget: Any, manager: DialogManager, value: s
 
 
 async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
-    if not _allowed(manager):
-        return
     tenant_id = _tenant_id(manager)
-    if tenant_id is None:
+    if not _allowed(manager, tenant_id) or tenant_id is None:
         return
     service = await resolve(manager, PaymentSettingsService)
     row = await service.get(tenant_id)
-    if row is not None:
-        await service.upsert(tenant_id, is_enabled=not row.is_enabled)
+    if row is None:
+        manager.dialog_data["billing_error"] = _(
+            "BTCPay не настроен: заполните URL, Store ID и API-ключ."
+        )
+        return
+    if not row.is_enabled and (not row.url or not row.store_id or not row.api_key):
+        manager.dialog_data["billing_error"] = _(
+            "BTCPay не настроен: заполните URL, Store ID и API-ключ."
+        )
+        return
+    manager.dialog_data.pop("billing_error", None)
+    await service.upsert(tenant_id, is_enabled=not row.is_enabled)
 
 
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:

@@ -143,6 +143,18 @@ def test_billing_orders_model_check(migrated_scratch_db: tuple[str, Query]) -> N
     assert migrated_constraints["fk_payments_customer_id_customers"] == (
         "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
     )
+    assert "ck_payments_provider" in migrated_checks
+    assert "cryptobot" in migrated_checks["ck_payments_provider"]
+    nullability = query(
+        "SELECT column_name, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'payments' "
+        "AND column_name IN ('external_id', 'paid_at', 'raw_payload')"
+    )
+    assert {str(r[0]): str(r[1]) for r in nullability} == {
+        "external_id": "NO",
+        "paid_at": "YES",
+        "raw_payload": "YES",
+    }
     assert migrated_constraints["fk_order_items_product_item_id_product_items"] == (
         "FOREIGN KEY (product_item_id) REFERENCES product_items(id) ON DELETE RESTRICT"
     )

@@ -1,15 +1,25 @@
-"""Periodic task ``billing.invoice_poll`` (task-09): poll PENDING BTCPay invoices."""
+"""Periodic task ``billing.invoice_poll`` (task-09 + fix-wave).
+
+D7: local TTL (invoice expiration 1h + grace 24h = PENDING_TTL_HOURS 25) and a
+streak of REJECTED_STREAK_LIMIT=5 permanent provider rejections fail a zombie
+PENDING row; candidates are rotated with ORDER BY random() for tenant fairness.
+D8: every payment is processed in its own try/except. D23: one shared
+httpx.AsyncClient per pass + a debug log of the batch size. EXPIRED rows are
+re-polled so a PaidLate settlement can still credit (D5, via confirm_paid).
+"""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
+import httpx
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Payment, TenantPaymentSettings
-from app.modules.billing.providers.base import ProviderError
+from app.modules.billing.providers.base import ProviderRejectedError
 from app.modules.billing.topup import TopupService
 from app.modules.logging.audit import SqlAuditLogger
 
@@ -21,19 +31,38 @@ if TYPE_CHECKING:
 
 INVOICE_POLL_TASK: Final = "billing.invoice_poll"
 POLL_BATCH_LIMIT: Final = 100
+#: invoice expiration (60 min) + 24h grace; older PENDING rows fail locally.
+PENDING_TTL_HOURS: Final = 25
+#: consecutive ProviderRejectedError responses before a PENDING row fails.
+REJECTED_STREAK_LIMIT: Final = 5
 
 _log = structlog.get_logger(__name__)
 
 
-async def poll_pending_payments(
-    session_factory: async_sessionmaker[AsyncSession], *, outbox: Any
-) -> int:
-    """One pass over PENDING btcpay payments; returns the number of PAID confirms.
+async def _note_rejected(
+    session_factory: async_sessionmaker[AsyncSession], payment_id: Any
+) -> None:
+    async with session_factory() as session:
+        payment = await session.scalar(select(Payment).where(Payment.id == payment_id))
+        if payment is None or payment.status != "PENDING":
+            return
+        raw = dict(payment.raw_payload or {})
+        streak = int(raw.get("rejected_streak", 0)) + 1
+        raw["rejected_streak"] = streak
+        payment.raw_payload = raw
+        if streak >= REJECTED_STREAK_LIMIT:
+            payment.status = "FAILED"
+            _log.warning("invoice_poll_rejected_failed", payment_id=str(payment_id), streak=streak)
+        await session.commit()
 
-    Transient provider errors are logged and skipped (the next slot retries);
-    a failure on one payment never blocks the others.
-    """
-    confirmed = 0
+
+async def poll_pending_payments(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    outbox: Any,
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """One pass over PENDING/EXPIRED btcpay payments; returns PAID confirms."""
     async with session_factory() as session:
         rows = (
             await session.execute(
@@ -43,32 +72,65 @@ async def poll_pending_payments(
                     (TenantPaymentSettings.tenant_id == Payment.tenant_id)
                     & (TenantPaymentSettings.provider == Payment.provider),
                 )
-                .where(Payment.status == "PENDING", Payment.provider == "btcpay")
-                .order_by(Payment.created_at.asc())
+                .where(
+                    Payment.provider == "btcpay",
+                    Payment.status.in_(("PENDING", "EXPIRED")),
+                    ~Payment.external_id.like("pending:%"),
+                )
+                .order_by(func.random())
                 .limit(POLL_BATCH_LIMIT)
             )
         ).all()
-    for payment, settings in rows:
-        if payment.external_id is None:
-            continue
-        try:
-            status = await topup_module.build_provider(settings).get_status(payment.external_id)
-        except ProviderError as exc:
-            _log.warning(
-                "invoice_poll_provider_error",
-                payment_id=str(payment.id),
-                error_type=type(exc).__name__,
-            )
-            continue
-        if status == "PENDING":
-            continue
-        async with session_factory() as session:
-            service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
-            if status == "PAID":
-                if await service.confirm_paid(payment.id):
-                    confirmed += 1
-            else:
-                await service.mark_final(payment.id, status)
+    _log.debug("invoice_poll_batch", candidates=len(rows))
+    owns_client = client is None
+    poll_client = client or httpx.AsyncClient(timeout=httpx.Timeout(10.0))
+    now = datetime.now(UTC)
+    confirmed = 0
+    try:
+        for payment, settings in rows:
+            try:
+                if payment.status == "PENDING" and payment.created_at < now - timedelta(
+                    hours=PENDING_TTL_HOURS
+                ):
+                    async with session_factory() as session:
+                        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                        if await service.mark_final(payment.id, "FAILED"):
+                            _log.warning("invoice_poll_ttl_failed", payment_id=str(payment.id))
+                    continue
+                invoice = await topup_module.build_provider(
+                    settings, client=poll_client
+                ).get_invoice(payment.external_id)
+                async with session_factory() as session:
+                    service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                    if invoice.status == "PAID":
+                        if await service.confirm_paid(payment.id, invoice=invoice):
+                            confirmed += 1
+                    elif payment.status == "PENDING":
+                        if invoice.status in ("EXPIRED", "FAILED"):
+                            await service.mark_final(payment.id, invoice.status, raw=invoice.raw)
+                        else:
+                            row = await session.get(Payment, payment.id)
+                            if (
+                                row is not None
+                                and row.raw_payload
+                                and "rejected_streak" in row.raw_payload
+                            ):
+                                raw = dict(row.raw_payload)
+                                raw.pop("rejected_streak")
+                                row.raw_payload = raw
+                                await session.commit()
+            except ProviderRejectedError as exc:
+                _log.warning(
+                    "invoice_poll_provider_rejected",
+                    payment_id=str(payment.id),
+                    error=str(exc),
+                )
+                await _note_rejected(session_factory, payment.id)
+            except Exception:
+                _log.exception("invoice_poll_payment_failed", payment_id=str(payment.id))
+    finally:
+        if owns_client:
+            await poll_client.aclose()
     return confirmed
 
 
@@ -100,7 +162,7 @@ def register_billing_tasks(
             confirmed = await poll_pending_payments(session_factory, outbox=outbox)
         except Exception:
             # REJECT_ON_ERROR: no redelivery loop; the next slot repeats the
-            # idempotent poll (confirm_paid is guarded by the PENDING transition).
+            # idempotent poll (confirm_paid is guarded by the status transition).
             _log.exception(
                 "scheduled_task_failed",
                 task=INVOICE_POLL_TASK,

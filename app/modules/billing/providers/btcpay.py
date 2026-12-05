@@ -1,16 +1,16 @@
 """BTCPay Greenfield adapter (httpx.AsyncClient, no webhooks - polling only).
 
-Verified against the official Greenfield swagger (Invoices_CreateInvoice /
-Invoices_GetInvoice): POST /api/v1/stores/{storeId}/invoices with
-``{amount, currency, metadata, checkout.expirationMinutes}`` -> ``{id,
-checkoutLink, status}``; GET .../invoices/{id} -> status New/Processing/
-Settled/Expired/Invalid. Auth header: ``Authorization: token <API_KEY>``.
-Secrets never appear in logs or error messages.
+Verified against the official Greenfield swagger: POST /api/v1/stores/{storeId}/
+invoices -> {id, checkoutLink, status}; GET .../invoices/{id} -> {status,
+additionalStatus, amount, paidAmount, currency}. additionalStatus values:
+None/PaidLate/PaidPartial/Marked/Invalid/PaidOver. Auth: ``token <API_KEY>``.
+Every parse step is guarded (D6): broken JSON / missing keys are transient
+ProviderUnavailableError, never an unhandled exception. Secrets never logged.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 import httpx
@@ -18,6 +18,7 @@ import structlog
 
 from app.modules.billing.providers.base import (
     InvoiceData,
+    InvoiceInfo,
     ProviderRejectedError,
     ProviderUnavailableError,
 )
@@ -36,8 +37,18 @@ INVOICE_EXPIRATION_MINUTES: Final = 60
 _TIMEOUT: Final = httpx.Timeout(10.0)
 
 
+def _decimal(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return result if result.is_finite() else None
+
+
 class BTCPayProvider:
-    """One tenant's BTCPay store; the caller owns the client lifecycle."""
+    """One tenant's BTCPay store; the caller may share one client per poll pass."""
 
     def __init__(
         self,
@@ -74,7 +85,12 @@ class BTCPayProvider:
         if response.status_code >= 400:
             # Body may echo request data; never log it (secrets hygiene).
             raise ProviderRejectedError(f"BTCPay HTTP {response.status_code}")
-        data: dict[str, Any] = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderUnavailableError("BTCPay broken JSON") from exc
+        if not isinstance(data, dict):
+            raise ProviderUnavailableError("BTCPay unexpected payload")
         return data
 
     async def create_invoice(
@@ -90,13 +106,24 @@ class BTCPayProvider:
                 "checkout": {"expirationMinutes": INVOICE_EXPIRATION_MINUTES},
             },
         )
-        return InvoiceData(external_id=str(data["id"]), checkout_url=str(data["checkoutLink"]))
+        try:
+            return InvoiceData(external_id=str(data["id"]), checkout_url=str(data["checkoutLink"]))
+        except (KeyError, TypeError) as exc:
+            raise ProviderUnavailableError("BTCPay invoice response missing keys") from exc
 
-    async def get_status(self, external_id: str) -> str:
+    async def get_invoice(self, external_id: str) -> InvoiceInfo:
         data = await self._request("GET", f"/api/v1/stores/{self._store_id}/invoices/{external_id}")
-        raw = str(data.get("status", ""))
-        normalized = STATUS_MAP.get(raw)
+        raw_status = str(data.get("status", ""))
+        normalized = STATUS_MAP.get(raw_status)
         if normalized is None:
-            _log.warning("btcpay_unknown_status", status=raw)
-            return "PENDING"
-        return normalized
+            _log.warning("btcpay_unknown_status", status=raw_status)
+            normalized = "PENDING"
+        additional = data.get("additionalStatus")
+        return InvoiceInfo(
+            status=normalized,
+            amount=_decimal(data.get("amount")),
+            currency=str(data["currency"]) if data.get("currency") is not None else None,
+            additional_status=str(additional) if additional is not None else None,
+            paid_amount=_decimal(data.get("paidAmount")),
+            raw=data,
+        )

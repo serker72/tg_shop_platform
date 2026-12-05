@@ -192,6 +192,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "btn_mailing_buttons": _("🔘 Кнопки рассылок"),
         "can_catalog": False,
         "btn_catalog": _("🛍 Каталог"),
+        "can_accounting": False,
         "btn_rename": _("Переименовать"),
         "btn_settings": _("Настройки магазина"),
         "btn_timezone": _("Часовой пояс"),
@@ -222,6 +223,9 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     can_bots = snapshot_of(dialog_manager).decide("bots.manage", tenant.id).allowed
     can_mailings = snapshot_of(dialog_manager).decide("mailings.manage", tenant.id).allowed
     can_catalog = snapshot_of(dialog_manager).decide("products.view", tenant.id).allowed
+    from app.modules.iam.permissions import ACCOUNTING_MANAGE
+
+    can_accounting = snapshot_of(dialog_manager).decide(ACCOUNTING_MANAGE, tenant.id).allowed
     data.update(
         text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         can_manage=manage,
@@ -232,6 +236,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         can_bots=can_bots,
         can_mailings=can_mailings,
         can_catalog=can_catalog,
+        can_accounting=can_accounting,
     )
     return {**data, **nav_texts()}
 
@@ -767,7 +772,12 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 Button(Format("{btn_bots}"), id="t_bots", on_click=on_bots, when="can_bots"),
-                Button(Format("💳 BTCPay"), id="t_btcpay", on_click=on_btcpay),
+                Button(
+                    Format("💳 BTCPay"),
+                    id="t_btcpay",
+                    on_click=on_btcpay,
+                    when="can_accounting",
+                ),
                 Button(
                     Format("{btn_mailings}"),
                     id="t_mailings",

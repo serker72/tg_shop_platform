@@ -1,10 +1,12 @@
-"""Unit tests of the BTCPay adapter and the fee rule (task-09, R-III.2).
+"""Unit tests of the BTCPay adapter and the fee rule (task-09 + fix-wave).
 
 httpx.MockTransport only - real BTCPay calls are forbidden in autotests.
+D6: broken JSON / missing keys are transient ProviderUnavailableError.
 """
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from typing import Any, cast
 
@@ -37,8 +39,6 @@ async def test_create_invoice_request_and_response() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["auth"] = request.headers["Authorization"]
-        import json
-
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"id": "inv1", "checkoutLink": "https://pay/inv1"})
 
@@ -67,9 +67,43 @@ async def test_status_mapping(raw: str, normalized: str) -> None:
     assert STATUS_MAP[raw] == normalized
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"status": raw})
+        return httpx.Response(
+            200,
+            json={
+                "status": raw,
+                "amount": "101.00",
+                "currency": "RUB",
+                "additionalStatus": "PaidLate",
+                "paidAmount": "101.00",
+            },
+        )
 
-    assert await _provider(handler).get_status("inv1") == normalized
+    info = await _provider(handler).get_invoice("inv1")
+    assert info.status == normalized
+    assert info.amount == Decimal("101.00")
+    assert info.currency == "RUB"
+    assert info.additional_status == "PaidLate"
+    assert info.paid_amount == Decimal("101.00")
+    assert info.raw["status"] == raw
+
+
+async def test_broken_json_is_transient() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html>not json</html>")
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(handler).get_invoice("inv1")
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(handler).create_invoice(Decimal("1"), "RUB", payment_id="p")
+
+
+@pytest.mark.parametrize("payload", [{"checkoutLink": "x"}, {"id": "x"}, {}])
+async def test_create_missing_keys_is_transient(payload: dict[str, Any]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(handler).create_invoice(Decimal("1"), "RUB", payment_id="p")
 
 
 async def test_timeout_is_transient() -> None:
@@ -77,7 +111,7 @@ async def test_timeout_is_transient() -> None:
         raise httpx.ConnectTimeout("boom", request=request)
 
     with pytest.raises(ProviderUnavailableError):
-        await _provider(handler).get_status("inv1")
+        await _provider(handler).get_invoice("inv1")
 
 
 @pytest.mark.parametrize("code", [500, 503, 429])
@@ -86,7 +120,7 @@ async def test_5xx_and_429_are_transient(code: int) -> None:
         return httpx.Response(code, text="secret-key")
 
     with pytest.raises(ProviderUnavailableError) as exc:
-        await _provider(handler).get_status("inv1")
+        await _provider(handler).get_invoice("inv1")
     assert "secret-key" not in str(exc.value)
 
 
@@ -96,7 +130,7 @@ async def test_4xx_is_permanent(code: int) -> None:
         return httpx.Response(code, text="secret-key")
 
     with pytest.raises(ProviderRejectedError) as exc:
-        await _provider(handler).get_status("inv1")
+        await _provider(handler).get_invoice("inv1")
     assert "secret-key" not in str(exc.value)
 
 
@@ -118,8 +152,13 @@ def test_payments_metadata() -> None:
     }
     assert any(n.endswith("amount_positive") for n in checks), checks
     assert any(n.endswith("status") for n in checks)
+    assert any(n.endswith("provider") for n in checks)
+    assert any("cryptobot" in d for d in checks.values())
     assert any("PENDING" in d for d in checks.values())
     assert any("EXPIRED" in d for d in checks.values())
+    assert not table.columns["external_id"].nullable
+    assert "paid_at" in table.columns
+    assert "raw_payload" in table.columns
     uniques = {
         tuple(c.name for c in con.columns)
         for con in table.constraints

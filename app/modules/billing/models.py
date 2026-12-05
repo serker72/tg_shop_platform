@@ -14,11 +14,14 @@ transaction) and checked by an integration test.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Index,
     Numeric,
@@ -28,6 +31,7 @@ from sqlalchemy import (
     false,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared_kernel.domain.base_entity import BaseEntity, BusinessEntity
@@ -160,6 +164,7 @@ class Payment(BusinessEntity, Base):
     __tablename__ = "payments"
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", "external_id"),
+        CheckConstraint("provider IN ('btcpay', 'cryptobot', 'binance')", name="provider"),
         CheckConstraint("amount > 0", name="amount_positive"),
         CheckConstraint("fee_percent >= 0 AND fee_percent <= 100", name="fee_percent_range"),
         CheckConstraint("currency IN ('RUB', 'USD', 'EUR')", name="currency"),
@@ -181,7 +186,9 @@ class Payment(BusinessEntity, Base):
     provider: Mapped[str] = mapped_column(
         Text, nullable=False, default="btcpay", server_default=text("'btcpay'")
     )
-    external_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_id: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     fee_percent: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), nullable=False, default=Decimal("0"), server_default=text("0")
@@ -191,6 +198,8 @@ class Payment(BusinessEntity, Base):
         Text, nullable=False, default="PENDING", server_default=text("'PENDING'"), index=True
     )
     checkout_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    raw_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class TenantPaymentSettings(BusinessEntity, Base):

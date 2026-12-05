@@ -1,9 +1,17 @@
-"""Top-up flow (task-09): invoice creation, PAID confirmation, expiry.
+"""Top-up flow (task-09 + fix-wave): invoice creation, verified PAID confirmation.
 
-Confirmation is ONE transaction: payments -> PAID, ledger DEPOSIT
-(``payment:<id>`` via BalanceService - never Core), balance update, outbox
-``billing.events`` (idempotency_key = payment id) and the financial audit row.
-A top-up NEVER pays an order and NEVER delivers goods.
+Policies (approved):
+- D15: HTTP create_invoice runs OUTSIDE a DB transaction: short tx creates the
+  PENDING row with a unique ``pending:<uuid>`` external_id placeholder, then
+  HTTP, then a short tx stores the real invoice id. HTTP failure -> FAILED.
+- D3: before crediting, the invoice snapshot must match amount+fee and currency.
+- D5: EXPIRED -> PAID is allowed only for additionalStatus=PaidLate with a
+  matching amount; PaidPartial / paidAmount mismatch never credits (manual
+  ADJUSTMENT by an admin).
+- D11: tenant currency drift blocks the credit (warning ``topup_currency_drift``).
+Confirmation is ONE transaction: PAID + paid_at + ledger DEPOSIT
+(``payment:<id>``) + balance + outbox billing.events + audit. A top-up never
+pays an order and never delivers goods.
 """
 
 from __future__ import annotations
@@ -12,8 +20,10 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.models import (
@@ -22,10 +32,16 @@ from app.modules.billing.models import (
     TenantPaymentSettings,
     ledger_reference,
 )
-from app.modules.billing.providers.base import PaymentProvider, compute_fee
+from app.modules.billing.providers.base import (
+    InvoiceInfo,
+    PaymentProvider,
+    ProviderError,
+    compute_fee,
+)
 from app.modules.billing.providers.btcpay import BTCPayProvider
 from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
+from app.modules.catalog.service_storefront import StorefrontService
 from app.modules.iam.models import TenantSettings
 from app.modules.logging.events import AuditEvent
 from app.modules.logging.ports import AuditLogger
@@ -37,9 +53,13 @@ TOPUP_MIN_AMOUNT = Decimal("1.00")
 TOPUP_MAX_AMOUNT = Decimal("100000.00")
 
 
-def build_provider(settings: TenantPaymentSettings) -> PaymentProvider:
+def build_provider(
+    settings: TenantPaymentSettings, *, client: httpx.AsyncClient | None = None
+) -> PaymentProvider:
     """Factory seam: tests monkeypatch this (real BTCPay calls are forbidden)."""
-    return BTCPayProvider(url=settings.url, store_id=settings.store_id, api_key=settings.api_key)
+    return BTCPayProvider(
+        url=settings.url, store_id=settings.store_id, api_key=settings.api_key, client=client
+    )
 
 
 class PaymentSettingsService:
@@ -57,23 +77,40 @@ class PaymentSettingsService:
         )
 
     async def upsert(self, tenant_id: UUID, **fields: Any) -> TenantPaymentSettings:
-        row = await self.get(tenant_id)
-        if row is None:
-            row = TenantPaymentSettings(tenant_id=tenant_id, provider="btcpay")
-            self._session.add(row)
-        for name, value in fields.items():
-            setattr(row, name, value)
+        # D14: validate BEFORE mutating the managed entity.
         if "fee_percent" in fields:
             fee = Decimal(str(fields["fee_percent"]))
             if not Decimal("0") <= fee <= Decimal("100"):
                 raise ValidationError("Fee must be within 0..100", code="invalid_fee")
-        await self._session.commit()
+            fields["fee_percent"] = fee
+        for key in ("url", "store_id", "api_key", "webhook_secret"):
+            if key in fields and fields[key] is not None:
+                fields[key] = str(fields[key]).strip()
+        row = await self.get(tenant_id)
+        if row is None:
+            row = TenantPaymentSettings(tenant_id=tenant_id, provider="btcpay")
+            for name, value in fields.items():
+                setattr(row, name, value)
+            self._session.add(row)
+        else:
+            for name, value in fields.items():
+                setattr(row, name, value)
+        try:
+            await self._session.commit()
+        except IntegrityError:
+            # Concurrent insert won the UNIQUE slot: retry as an update.
+            await self._session.rollback()
+            row = await self.get(tenant_id)
+            if row is None:
+                raise
+            for name, value in fields.items():
+                setattr(row, name, value)
+            await self._session.commit()
         return row
 
 
 class TopupService:
-    """Invoice creation + idempotent PAID confirmation (caller-owned transactions
-    for confirm; create_topup commits its own short transaction)."""
+    """Invoice creation + idempotent, verified PAID confirmation."""
 
     def __init__(self, session: AsyncSession, *, outbox: Any, audit: AuditLogger) -> None:
         self._session = session
@@ -84,6 +121,9 @@ class TopupService:
     async def create_topup(self, tenant_id: UUID, customer_id: UUID, amount: Decimal) -> Payment:
         if not isinstance(amount, Decimal) or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
             raise ValidationError("Top-up amount out of range", code="invalid_amount")
+        # D10: server-side storefront gate (tenant active + store open).
+        if await StorefrontService(self._session).context(tenant_id) is None:
+            raise DomainError("Store is closed", code="store_closed")
         settings = await PaymentSettingsService(self._session).get(tenant_id)
         if settings is None or not settings.is_enabled:
             raise DomainError("Top-up is disabled", code="topup_disabled")
@@ -93,42 +133,106 @@ class TopupService:
         if currency is None:
             raise DomainError("Store settings not found", code="store_closed")
         fee = compute_fee(amount, settings.fee_percent)
+        payment_id = uuid4()
         payment = Payment(
-            id=uuid4(),
+            id=payment_id,
             tenant_id=tenant_id,
             customer_id=customer_id,
             provider="btcpay",
+            external_id=f"pending:{payment_id}",
             amount=amount,
             fee_percent=settings.fee_percent,
             currency=currency,
             status="PENDING",
         )
-        invoice = await build_provider(settings).create_invoice(
-            amount + fee, currency, payment_id=str(payment.id)
-        )
+        self._session.add(payment)
+        await self._session.commit()  # short tx 1: PENDING row, no HTTP inside
+        try:
+            invoice = await build_provider(settings).create_invoice(
+                amount + fee, currency, payment_id=str(payment.id)
+            )
+        except ProviderError as exc:
+            payment.status = "FAILED"
+            payment.raw_payload = {"error": type(exc).__name__}
+            await self._session.commit()
+            raise
         payment.external_id = invoice.external_id
         payment.checkout_url = invoice.checkout_url
-        self._session.add(payment)
-        await self._session.commit()
+        await self._session.commit()  # short tx 2: real invoice id
         return payment
 
-    async def get_payment(self, tenant_id: UUID, payment_id: UUID) -> Payment | None:
-        return await self._session.scalar(
-            select(Payment).where(Payment.tenant_id == tenant_id, Payment.id == payment_id)
-        )
+    async def get_payment(
+        self, tenant_id: UUID, payment_id: UUID, customer_id: UUID | None = None
+    ) -> Payment | None:
+        stmt = select(Payment).where(Payment.tenant_id == tenant_id, Payment.id == payment_id)
+        if customer_id is not None:
+            stmt = stmt.where(Payment.customer_id == customer_id)
+        return await self._session.scalar(stmt)
 
-    async def confirm_paid(self, payment_id: UUID) -> bool:
-        """Idempotent: only a PENDING row transitions; everything in ONE transaction."""
+    def _expected_total(self, payment: Payment) -> Decimal:
+        return payment.amount + compute_fee(payment.amount, payment.fee_percent)
+
+    async def confirm_paid(self, payment_id: UUID, *, invoice: InvoiceInfo | None = None) -> bool:
+        """Idempotent credit in ONE transaction; invoice verification per D3/D5/D11."""
         payment = await self._session.scalar(
             select(Payment)
             .where(Payment.id == payment_id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if payment is None or payment.status != "PENDING":
+        if payment is None:
+            return False
+        paid_late = (
+            payment.status == "EXPIRED"
+            and invoice is not None
+            and invoice.status == "PAID"
+            and invoice.additional_status == "PaidLate"
+        )
+        if payment.status != "PENDING" and not paid_late:
+            return False
+        if invoice is not None:
+            expected = self._expected_total(payment)
+            if invoice.amount != expected or invoice.currency != payment.currency:
+                _log.warning(
+                    "topup_invoice_mismatch",
+                    payment_id=str(payment.id),
+                    expected_amount=str(expected),
+                    invoice_amount=str(invoice.amount),
+                    expected_currency=payment.currency,
+                    invoice_currency=invoice.currency,
+                )
+                payment.raw_payload = invoice.raw
+                await self._session.commit()
+                return False
+            if invoice.additional_status == "PaidPartial" or (
+                invoice.paid_amount is not None and invoice.paid_amount != expected
+            ):
+                _log.warning(
+                    "topup_paid_partial",
+                    payment_id=str(payment.id),
+                    expected_amount=str(expected),
+                    paid_amount=str(invoice.paid_amount),
+                    additional_status=invoice.additional_status,
+                )
+                payment.raw_payload = invoice.raw
+                await self._session.commit()
+                return False
+        tenant_currency = await self._session.scalar(
+            select(TenantSettings.currency).where(TenantSettings.tenant_id == payment.tenant_id)
+        )
+        if tenant_currency is not None and tenant_currency != payment.currency:
+            _log.warning(
+                "topup_currency_drift",
+                payment_id=str(payment.id),
+                payment_currency=payment.currency,
+                tenant_currency=tenant_currency,
+            )
             return False
         try:
             payment.status = "PAID"
+            payment.paid_at = func.now()
+            if invoice is not None:
+                payment.raw_payload = invoice.raw
             await self._balances.append(
                 tenant_id=payment.tenant_id,
                 customer_id=payment.customer_id,
@@ -167,7 +271,9 @@ class TopupService:
             raise
         return True
 
-    async def mark_final(self, payment_id: UUID, status: str) -> bool:
+    async def mark_final(
+        self, payment_id: UUID, status: str, *, raw: dict[str, Any] | None = None
+    ) -> bool:
         """EXPIRED / FAILED without any credit; only from PENDING (idempotent)."""
         if status not in ("EXPIRED", "FAILED"):
             raise ValidationError("Invalid final status", code="invalid_status")
@@ -180,5 +286,7 @@ class TopupService:
         if payment is None or payment.status != "PENDING":
             return False
         payment.status = status
+        if raw is not None:
+            payment.raw_payload = raw
         await self._session.commit()
         return True
