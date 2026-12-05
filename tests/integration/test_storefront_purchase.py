@@ -1,0 +1,284 @@
+"""Integration tests of the purchase UI in the client bot (task-08, S-III.1).
+
+Real ``feed_update`` updates with ``bot_id``/``tenant_id`` kwargs against
+PostgreSQL (savepoint session): quantity choice, confirmation with the total,
+success + media delivery, insufficient funds -> top-up offer, unlimited fixed
+quantity 1, the double-press guard and the balance on the profile screen.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.methods import AnswerCallbackQuery, EditMessageText
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.billing.models import Balance, ledger_reference
+from app.modules.billing.service import BalanceService
+from app.modules.bot_manager.models import Customer
+from app.modules.catalog.models import (
+    Category,
+    CategorySubcategory,
+    Product,
+    ProductItem,
+    ProductPlacement,
+    Section,
+    Subcategory,
+)
+from app.modules.iam.models import Tenant, TenantSettings
+from app.modules.orders.models import Order
+from app.modules.storefront.presentation.tg_client import catalog as storefront_catalog
+from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
+from app.modules.storefront.presentation.tg_client.keyboards import (
+    PROFILE_CALLBACK,
+    SF_BUY_OK_PREFIX,
+    SF_BUY_PREFIX,
+    SF_BUY_QTY_PREFIX,
+    SF_TOPUP_CALLBACK,
+)
+from app.modules.storefront.presentation.tg_client.router import build_client_router
+
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.1", "S-III.1")]
+
+USER = User(id=91001, is_bot=False, first_name="buyer", language_code="ru")
+PRIVATE = Chat(id=USER.id, type="private")
+BOT_ID = uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _clear_caches() -> Any:
+    storefront_catalog._FILE_IDS.clear()
+    storefront_catalog._IN_FLIGHT.clear()
+    yield
+    storefront_catalog._FILE_IDS.clear()
+    storefront_catalog._IN_FLIGHT.clear()
+
+
+class _Factory:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    @asynccontextmanager
+    async def _cm(self) -> Any:
+        yield self._session
+
+    def __call__(self) -> Any:
+        return self._cm()
+
+    def begin(self) -> Any:
+        return self._cm()
+
+
+async def _seed(
+    session: AsyncSession,
+    *,
+    items: int = 1,
+    unlimited: bool = False,
+    credit: str = "100.00",
+) -> SimpleNamespace:
+    tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
+    session.add(tenant)
+    await session.flush()
+    session.add(TenantSettings(tenant_id=tenant.id, is_store_open=True))
+    section = Section(tenant_id=tenant.id, name_i18n={"ru": "Раздел"})
+    session.add(section)
+    await session.flush()
+    category = Category(tenant_id=tenant.id, section_id=section.id, name_i18n={"ru": "Кат"})
+    session.add(category)
+    await session.flush()
+    subcategory = Subcategory(tenant_id=tenant.id, name_i18n={"ru": "Подкат"})
+    session.add(subcategory)
+    await session.flush()
+    session.add(
+        CategorySubcategory(
+            category_id=category.id, subcategory_id=subcategory.id, tenant_id=tenant.id
+        )
+    )
+    product = Product(
+        tenant_id=tenant.id,
+        name_i18n={"ru": "Товар"},
+        price_rub=Decimal("10.00"),
+        price_usd=Decimal("1.00"),
+        price_eur=Decimal("1.00"),
+        is_unlimited=unlimited,
+    )
+    session.add(product)
+    await session.flush()
+    placement = ProductPlacement(
+        tenant_id=tenant.id, product_id=product.id, subcategory_id=subcategory.id
+    )
+    session.add(placement)
+    session.add_all(
+        [
+            ProductItem(
+                tenant_id=tenant.id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": f"catalog/items/{n}.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+            for n in range(items)
+        ]
+    )
+    customer = Customer(tenant_id=tenant.id, telegram_user_id=USER.id)
+    session.add(customer)
+    await session.flush()
+    if Decimal(credit) > 0:
+        await BalanceService(session).append(
+            tenant_id=tenant.id,
+            customer_id=customer.id,
+            entry_type="ADJUSTMENT",
+            amount=Decimal(credit),
+            currency="RUB",
+            reference=ledger_reference("adjustment", uuid4()),
+        )
+    await session.flush()
+    return SimpleNamespace(tenant_id=tenant.id, placement_id=placement.id, product_id=product.id)
+
+
+def _dispatcher(session: AsyncSession, storage: Any = None) -> Dispatcher:
+    dispatcher = Dispatcher(disable_fsm=True)
+    factory = cast(Any, _Factory(session))
+    dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
+    dispatcher.include_router(build_catalog_router(factory, None, storage=storage))
+    return dispatcher
+
+
+def _bot() -> Any:
+    mock = AsyncMock()
+    mock.send_photo.return_value = SimpleNamespace(
+        photo=[SimpleNamespace(file_id="FILE-1")], message_id=77
+    )
+    return mock
+
+
+def _callback_update(data: str) -> Update:
+    message = Message(
+        message_id=1, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="экран"
+    )
+    return Update(
+        update_id=2,
+        callback_query=CallbackQuery(
+            id="cb", from_user=USER, chat_instance="ci", data=data, message=message
+        ),
+    )
+
+
+async def _feed(dispatcher: Dispatcher, bot: Bot, data: str, tenant_id: UUID) -> None:
+    await dispatcher.feed_update(
+        bot, _callback_update(data), bot_id=BOT_ID, telegram_bot_id=777001, tenant_id=tenant_id
+    )
+
+
+def _only(bot: Any, cls: type) -> list[Any]:
+    return [
+        call.args[0] for call in bot.await_args_list if call.args and isinstance(call.args[0], cls)
+    ]
+
+
+def _has_button(markup: Any, text: str) -> bool:
+    return any(button.text == text for row in markup.inline_keyboard for button in row)
+
+
+async def test_finite_purchase_flow_with_media_delivery(session: AsyncSession) -> None:
+    seed = await _seed(session, items=3)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage), _bot()
+    hex_id = seed.placement_id.hex
+
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Выберите количество" in edits[-1].text
+    assert _has_button(edits[-1].reply_markup, "2")
+
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:2", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Подтвердите покупку" in edits[-1].text
+    assert "Итого: 20.00 RUB" in edits[-1].text
+    assert "Баланс: 100.00 RUB" in edits[-1].text
+    assert _has_button(edits[-1].reply_markup, "Подтвердить")
+
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:2", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Покупка выполнена!" in edits[-1].text
+    assert "Остаток: 80.00 RUB" in edits[-1].text
+    assert bot.send_photo.await_count == 2  # media of both purchased units
+    assert await session.scalar(select(func.count()).select_from(Order)) == 1
+    assert await session.scalar(select(Balance.amount)) == Decimal("80.00")
+    sold = await session.scalar(
+        select(func.count()).select_from(ProductItem).where(ProductItem.status == "SOLD")
+    )
+    assert sold == 2
+
+
+async def test_insufficient_funds_offers_topup(session: AsyncSession) -> None:
+    seed = await _seed(session, credit="0")
+    dispatcher, bot = _dispatcher(session), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Недостаточно средств" in edits[-1].text
+    assert _has_button(edits[-1].reply_markup, "Пополнить баланс")
+    assert await session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+async def test_unlimited_confirms_quantity_one(session: AsyncSession) -> None:
+    seed = await _seed(session, unlimited=True)
+    dispatcher, bot = _dispatcher(session), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Подтвердите покупку" in edits[-1].text
+    assert "Количество: 1" in edits[-1].text
+    assert not _has_button(edits[-1].reply_markup, "2")
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Покупка выполнена!" in edits[-1].text
+    status = await session.scalar(select(ProductItem.status))
+    assert status == "AVAILABLE"
+
+
+async def test_double_press_is_deduped(session: AsyncSession) -> None:
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session), _bot()
+    storefront_catalog._IN_FLIGHT.add((BOT_ID, USER.id))
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{seed.placement_id.hex}:1", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Покупка уже обрабатывается…"
+    assert await session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+async def test_forged_quantity_is_rejected(session: AsyncSession) -> None:
+    seed = await _seed(session, items=1)
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{seed.placement_id.hex}:99", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Недоступно."
+
+
+async def test_profile_shows_balance(session: AsyncSession) -> None:
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, PROFILE_CALLBACK, seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Баланс: 100.00 RUB" in edits[-1].text
+
+
+async def test_topup_remains_stub(session: AsyncSession) -> None:
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Пополнение баланса будет доступно в следующей версии."

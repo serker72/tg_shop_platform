@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-04 19:21+0300\n"
+"POT-Creation-Date: 2026-12-05 16:31+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -107,6 +107,14 @@ msgid "Активность: вкл/выкл"
 msgstr ""
 
 msgid "Архивировать можно только доступную единицу."
+msgstr ""
+
+#, python-brace-format
+msgid "Баланс: {balance}"
+msgstr ""
+
+#, python-brace-format
+msgid "Баланс: {balance} {currency}"
 msgstr ""
 
 msgid "Без изменений."
@@ -292,6 +300,9 @@ msgid "Выберите бота-отправителя:"
 msgstr ""
 
 msgid "Выберите кнопки рассылки:"
+msgstr ""
+
+msgid "Выберите количество"
 msgstr ""
 
 msgid "Выберите магазин."
@@ -512,6 +523,10 @@ msgstr ""
 msgid "Истёкшие:"
 msgstr ""
 
+#, python-brace-format
+msgid "Итого: {total} {currency}"
+msgstr ""
+
 msgid "Карточка прокси устарела. Повторите действие."
 msgstr ""
 
@@ -556,6 +571,10 @@ msgid "Кнопка удалена."
 msgstr ""
 
 msgid "Кнопки рассылок"
+msgstr ""
+
+#, python-brace-format
+msgid "Количество: {count}"
 msgstr ""
 
 msgid "Конец периода"
@@ -756,6 +775,9 @@ msgstr ""
 msgid "Недостаточно прав для этого действия."
 msgstr ""
 
+msgid "Недостаточно средств. Пополните баланс."
+msgstr ""
+
 msgid "Недоступно."
 msgstr ""
 
@@ -928,6 +950,10 @@ msgstr ""
 msgid "Оставить текущее медиа"
 msgstr ""
 
+#, python-brace-format
+msgid "Остаток: {balance} {currency}"
+msgstr ""
+
 msgid "Отзывы"
 msgstr ""
 
@@ -1080,6 +1106,12 @@ msgstr ""
 msgid "Подключение аккаунта Telegram (1 сессия)"
 msgstr ""
 
+msgid "Подтвердите покупку"
+msgstr ""
+
+msgid "Подтвердить"
+msgstr ""
+
 msgid "Поиск"
 msgstr ""
 
@@ -1092,7 +1124,13 @@ msgstr ""
 msgid "Показать сначала старые"
 msgstr ""
 
-msgid "Покупка будет доступна в следующей версии."
+msgid "Покупка выполнена!"
+msgstr ""
+
+msgid "Покупка не удалась. Попробуйте позже."
+msgstr ""
+
+msgid "Покупка уже обрабатывается…"
 msgstr ""
 
 msgid "Покупки включены"
@@ -1485,6 +1523,9 @@ msgid "Тип: {t} / статус: {s}"
 msgstr ""
 
 msgid "Товар"
+msgstr ""
+
+msgid "Товар закончился."
 msgstr ""
 
 msgid "Товар не найден."
@@ -2049,5 +2090,8 @@ msgstr ""
 #~ msgstr ""
 
 #~ msgid "Отправьте URL прокси. Сообщение будет удалено перед сохранением."
+#~ msgstr ""
+
+#~ msgid "Покупка будет доступна в следующей версии."
 #~ msgstr ""
 

@@ -761,22 +761,26 @@ def test_menu_keyboards_offer_the_catalog_entry() -> None:
 def test_build_dispatcher_wires_catalog_router_with_card_storage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fix-wave F10: build_dispatcher includes tg_client_catalog and passes card_storage."""
+    """Fix-wave F10: build_dispatcher includes tg_client_catalog and passes card_storage;
+    task-08: the click-log activity sink is wired into the purchase flow as well."""
     seen: dict[str, Any] = {}
     real_builder = build_catalog_router
 
-    def spy(session_factory: Any, i18n: Any, *, storage: Any = None) -> Any:
+    def spy(session_factory: Any, i18n: Any, *, storage: Any = None, activity: Any = None) -> Any:
         seen["storage"] = storage
-        return real_builder(session_factory, i18n, storage=storage)
+        seen["activity"] = activity
+        return real_builder(session_factory, i18n, storage=storage, activity=activity)
 
     monkeypatch.setattr(worker_app, "build_catalog_router", spy)
     sentinel = object()
+    activity = _Activity()
     dispatcher = build_dispatcher(
         redis=cast(Redis, AsyncMock()),
         session_factory=cast(Any, SimpleNamespace(begin=_session_begin)),
-        activity=_Activity(),
+        activity=activity,
         default_timezone="UTC",
         card_storage=cast(Any, sentinel),
     )
     assert seen["storage"] is sentinel
+    assert seen["activity"] is activity
     assert any(router.name == "tg_client_catalog" for router in dispatcher.sub_routers)

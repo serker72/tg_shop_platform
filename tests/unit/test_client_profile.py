@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -76,6 +77,10 @@ class _ProfileSession:
         if names == ["language_code"]:
             stored = self._customer[1] if self._customer is not None else None
             return SimpleNamespace(scalar_one_or_none=lambda: stored)
+        if names == ["currency"]:  # task-08: the profile balance line
+            return SimpleNamespace(scalar_one_or_none=lambda: "RUB")
+        if names == ["amount"]:
+            return SimpleNamespace(scalar_one_or_none=lambda: Decimal("0.00"))
         raise AssertionError(f"unexpected select: {names}")
 
 

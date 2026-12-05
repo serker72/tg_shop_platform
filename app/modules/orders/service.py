@@ -1,0 +1,252 @@
+"""Atomic purchase service (milestone III, task-08, R-III.1/S-III.1, R6, S5).
+
+One transaction, all-or-nothing: lock the balance (FOR UPDATE +
+populate_existing), check sufficiency, INSERT the order, append the PURCHASE
+ledger row (reference ``order:<id>``), move the balance, pick the units and link
+them. Finite products: N units ``ORDER BY is_fixed DESC, created_at ASC
+FOR UPDATE SKIP LOCKED LIMIT N`` -> SOLD (kept, never deleted). Unlimited
+(approved mechanics): quantity is fixed 1, ONE live published unit is picked
+WITHOUT FOR UPDATE SKIP LOCKED and stays AVAILABLE. The ``balance_change``
+audit row is written by SqlAuditLogger inside the transaction; the click-log is
+best-effort after commit (S5: a logging failure never breaks the purchase).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+import structlog
+from sqlalchemy import Select, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.billing.models import ledger_reference
+from app.modules.billing.service import BalanceService
+from app.modules.bot_manager.models import Customer
+from app.modules.catalog.models import ProductItem
+from app.modules.catalog.service_storefront import StorefrontService
+from app.modules.logging.events import ActivityEvent, AuditEvent
+from app.modules.logging.ports import ActivityLogger, AuditLogger
+from app.modules.orders.models import Order, OrderItem
+from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, ValidationError
+
+__all__ = ["PurchaseResult", "PurchaseService", "ensure_sufficient", "purchase_pick_stmt"]
+
+_log = structlog.get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class PurchaseResult:
+    """Outcome of a successful purchase: the order, the delivered units, remainder."""
+
+    order: Order
+    items: tuple[ProductItem, ...]
+    balance_after: Decimal
+    product_name: str
+
+
+def purchase_pick_stmt(
+    tenant_id: UUID, product_id: UUID, quantity: int, *, is_unlimited: bool
+) -> Select[Any]:
+    """The unit-selection statement (EXPLAIN-tested against
+    ``ix_product_items_purchase_pick``, task-04 F4).
+
+    Finite: ``FOR UPDATE SKIP LOCKED LIMIT N`` + ``populate_existing`` (a locked
+    row must overwrite a stale identity-map object). Unlimited: plain
+    ``LIMIT 1`` - no row lock, no SOLD (approved mechanics).
+    """
+    stmt = (
+        select(ProductItem)
+        .where(
+            ProductItem.tenant_id == tenant_id,
+            ProductItem.product_id == product_id,
+            ProductItem.status == "AVAILABLE",
+            # plain boolean forms: PG's partial-index predicate prover rejects
+            # ``is_published IS TRUE`` against ``WHERE is_published``, so the planner
+            # would fall back to ix_product_items_product_id + Sort (EXPLAIN-tested)
+            ProductItem.is_published,
+            ProductItem.is_active.is_(True),
+            ~ProductItem.is_deleted,
+        )
+        .order_by(ProductItem.is_fixed.desc(), ProductItem.created_at.asc())
+        .limit(1 if is_unlimited else quantity)
+    )
+    if not is_unlimited:
+        stmt = stmt.with_for_update(skip_locked=True).execution_options(populate_existing=True)
+    return stmt
+
+
+def ensure_sufficient(amount: Decimal, total: Decimal) -> None:
+    """Refuse a purchase the balance cannot cover (unit-tested)."""
+    if amount < total:
+        raise DomainError("Insufficient funds", code="insufficient_funds")
+
+
+class PurchaseService:
+    """Customer-facing purchase; no IAM permissions (the buyer is a Customer)."""
+
+    def __init__(
+        self, session: AsyncSession, *, audit: AuditLogger, activity: ActivityLogger
+    ) -> None:
+        self._session = session
+        self._audit = audit
+        self._activity = activity
+        self._balances = BalanceService(session)
+
+    async def _get_or_create_customer(self, tenant_id: UUID, telegram_user_id: int) -> Customer:
+        """The buyer's Customer row (UNIQUE (tenant_id, telegram_user_id) slot)."""
+        await self._session.scalar(
+            insert(Customer)
+            .values(id=uuid4(), tenant_id=tenant_id, telegram_user_id=telegram_user_id)
+            .on_conflict_do_nothing(constraint="uq_customers_tenant_id_telegram_user_id")
+            .returning(Customer.id)
+        )
+        customer = await self._session.scalar(
+            select(Customer).where(
+                Customer.tenant_id == tenant_id, Customer.telegram_user_id == telegram_user_id
+            )
+        )
+        if customer is None:  # pragma: no cover - the row exists after the upsert
+            raise DomainError("Customer not found", code="customer_not_found")
+        return customer
+
+    async def purchase(
+        self,
+        tenant_id: UUID,
+        telegram_user_id: int,
+        placement_id: UUID,
+        quantity: int,
+        *,
+        telegram_bot_id: int = 0,
+    ) -> PurchaseResult:
+        """Buy ``quantity`` units of the placement's product from the balance.
+
+        Raises ``DomainError`` with codes: ``store_closed``, ``product_not_found``,
+        ``invalid_quantity`` (unlimited is fixed 1), ``insufficient_funds``,
+        ``not_enough_items`` (finite stock exhausted / locked), ``purchase_failed``.
+        Every failure rolls the whole transaction back: no order, no ledger row,
+        no SOLD, no balance change.
+        """
+        if quantity < 1:
+            raise ValidationError("Quantity must be positive", code="invalid_quantity")
+        storefront = StorefrontService(self._session)
+        ctx = await storefront.context(tenant_id)
+        if ctx is None:
+            raise DomainError("Store is closed", code="store_closed")
+        card = await storefront.get_card(tenant_id, placement_id, ctx.default_language)
+        if card is None:
+            raise EntityNotFoundError("Product not found", code="product_not_found")
+        if card.is_unlimited and quantity != 1:
+            raise ValidationError("Unlimited quantity is fixed to 1", code="invalid_quantity")
+        total = (card.price * quantity).quantize(Decimal("0.01"))
+        customer = await self._get_or_create_customer(tenant_id, telegram_user_id)
+        try:
+            # 1. Lock the balance and check sufficiency (FOR UPDATE + populate_existing).
+            await self._balances.get_or_create(tenant_id, customer.id)
+            balance = await self._balances.get_locked(tenant_id, customer.id)
+            if balance is None:  # pragma: no cover - created above in this transaction
+                raise DomainError("Balance not found", code="balance_not_found")
+            ensure_sufficient(balance.amount, total)
+            # 2. Order + PURCHASE ledger row + balance movement (same transaction).
+            order = Order(
+                id=uuid4(),
+                tenant_id=tenant_id,
+                customer_id=customer.id,
+                product_id=card.product_id,
+                quantity=quantity,
+                is_unlimited=card.is_unlimited,
+                currency=ctx.currency,
+                unit_price=card.price,
+                total_amount=total,
+                status="PAID",
+            )
+            self._session.add(order)
+            await self._session.flush()
+            reference = ledger_reference("order", order.id)
+            await self._balances.append(
+                tenant_id=tenant_id,
+                customer_id=customer.id,
+                entry_type="PURCHASE",
+                amount=-total,
+                currency=ctx.currency,
+                reference=reference,
+            )
+            # 3. Pick the units: finite -> SOLD, unlimited -> stays AVAILABLE.
+            items = tuple(
+                (
+                    await self._session.scalars(
+                        purchase_pick_stmt(
+                            tenant_id, card.product_id, quantity, is_unlimited=card.is_unlimited
+                        )
+                    )
+                ).all()
+            )
+            expected = 1 if card.is_unlimited else quantity
+            if len(items) < expected:
+                raise DomainError("Not enough items available", code="not_enough_items")
+            for item in items:
+                if not card.is_unlimited:
+                    item.status = "SOLD"
+                self._session.add(
+                    OrderItem(
+                        tenant_id=tenant_id,
+                        order_id=order.id,
+                        product_item_id=item.id,
+                        is_unlimited=card.is_unlimited,
+                    )
+                )
+            await self._session.flush()
+            # 4. Financial audit inside the transaction (errors roll everything back).
+            remainder = balance.amount
+            await self._audit.record(
+                self._session,
+                AuditEvent(
+                    actor_type="user",
+                    actor_id=telegram_user_id,
+                    telegram_bot_id=telegram_bot_id or None,
+                    action="balance_change",
+                    tenant_id=tenant_id,
+                    entity_type="order",
+                    entity_id=order.id,
+                    payload={
+                        "amount": str(-total),
+                        "currency": ctx.currency,
+                        "balance_after": str(remainder),
+                        "reference": reference,
+                    },
+                    result="success",
+                ),
+            )
+            await self._session.commit()
+        except SQLAlchemyError as exc:
+            await self._session.rollback()
+            _log.warning("purchase_failed", error_type=type(exc).__name__)
+            raise DomainError("Purchase failed", code="purchase_failed") from None
+        except BaseException:
+            await self._session.rollback()
+            raise
+        # 5. Click-log is best-effort AFTER commit (S5): a failure never breaks the purchase.
+        try:
+            self._activity.log(
+                ActivityEvent(
+                    telegram_bot_id=telegram_bot_id,
+                    action_type="purchase",
+                    tenant_id=tenant_id,
+                    telegram_user_id=telegram_user_id,
+                    entity_type="order",
+                    entity_id=order.id,
+                    order_id=order.id,
+                    product_id=card.product_id,
+                    metadata={"quantity": quantity, "total": str(total), "currency": ctx.currency},
+                    result="success",
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - S5: the click-log must never break a purchase
+            _log.warning("purchase_click_log_failed", error_type=type(error).__name__)
+        return PurchaseResult(
+            order=order, items=items, balance_after=remainder, product_name=card.name
+        )

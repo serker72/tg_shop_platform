@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from uuid import UUID
 
 import structlog
@@ -27,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.i18n import gettext as _
+from app.modules.billing.models import Balance
 from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.repository import CustomerRepository
 from app.modules.iam.language_cache import (
@@ -230,13 +232,18 @@ def _welcome() -> str:
     return _("Добро пожаловать!")
 
 
-def _profile_text(effective: str, language_name: str, *, screen: str = "profile") -> str:
-    """Round 4: the profile itself has no choice prompt; the tz/lang sub-screens do."""
+def _profile_text(
+    effective: str, language_name: str, *, screen: str = "profile", balance: str | None = None
+) -> str:
+    """Round 4: the profile itself has no choice prompt; the tz/lang sub-screens do.
+    Task-08: the profile also shows the balance in the shop currency."""
     lines = [
         _("Профиль"),
         _("Часовой пояс: {timezone}").format(timezone=effective),
         _("Язык: {language}").format(language=language_name),
     ]
+    if balance is not None:
+        lines.append(_("Баланс: {balance}").format(balance=balance))
     if screen == "tz":
         lines.append(_("Выберите часовой пояс"))
     elif screen == "lang":
@@ -389,13 +396,30 @@ def build_client_router(
             locale, effective, language_name = await _profile_view(
                 session, tenant_id, customer, user.language_code, context
             )
+            currency = (
+                await session.execute(
+                    select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+                )
+            ).scalar_one_or_none()
+            amount = (
+                await session.execute(
+                    select(Balance.amount)
+                    .join(Customer, Customer.id == Balance.customer_id)
+                    .where(
+                        Balance.tenant_id == tenant_id,
+                        Customer.tenant_id == tenant_id,
+                        Customer.telegram_user_id == user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            balance = f"{amount if amount is not None else Decimal('0.00'):.2f} {currency or 'RUB'}"
         with _locale_ctx(i18n, locale):
             await _answer(callback)
             if isinstance(callback.message, Message):
                 markup = timezone_keyboard() if screen == "tz" else profile_keyboard()
                 await _edit_screen(
                     callback.message,
-                    _profile_text(effective, language_name, screen=screen),
+                    _profile_text(effective, language_name, screen=screen, balance=balance),
                     markup,
                 )
 

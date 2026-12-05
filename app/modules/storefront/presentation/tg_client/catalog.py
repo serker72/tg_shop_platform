@@ -15,6 +15,7 @@ task-08 (purchase) / task-09 (balance top-up): no money moves here.
 from __future__ import annotations
 
 from contextlib import suppress
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -31,16 +32,25 @@ from aiogram.types import (
     Message,
 )
 from aiogram.utils.i18n import I18n
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import DEFAULT_LOCALE
 from app.core.i18n import gettext as _
+from app.modules.billing.models import Balance
+from app.modules.bot_manager.models import Customer
 from app.modules.catalog.service_storefront import (
     CatalogPage,
     ProductCard,
     StorefrontService,
 )
+from app.modules.logging.audit import SqlAuditLogger
+from app.modules.logging.ports import ActivityLogger
+from app.modules.orders.service import PurchaseResult, PurchaseService
 from app.modules.storefront.presentation.tg_client.keyboards import (
+    SF_BUY_OK_PREFIX,
     SF_BUY_PREFIX,
+    SF_BUY_QTY_PREFIX,
     SF_CATEGORY_PREFIX,
     SF_PRODUCT_PREFIX,
     SF_SECTION_PREFIX,
@@ -56,6 +66,7 @@ from app.modules.storefront.presentation.tg_client.router import (
     _edit_screen,
     _locale_ctx,
 )
+from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 from app.shared_kernel.domain.storage import StorageError, StorageService
 from app.shared_kernel.presentation.pager import pager_state
 
@@ -66,6 +77,38 @@ _log = structlog.get_logger(__name__)
 #: Per-bot Telegram file_id cache of card photos: ``(bot_id, storage_key) -> file_id``.
 _FILE_IDS: dict[tuple[UUID, str], str] = {}
 _FILE_IDS_MAX = 1000
+
+#: In-flight purchase dedup keys ``(bot_id, telegram_user_id)`` (double-press guard).
+_IN_FLIGHT: set[tuple[UUID, int]] = set()
+
+
+class _NoopActivity:
+    """Fallback click-log sink when the dispatcher wiring passes none."""
+
+    def log(self, event: Any) -> None:
+        """Drop the event (the click-log is best effort by contract)."""
+
+
+def _parse_uuid(raw: str) -> UUID | None:
+    try:
+        return UUID(raw)
+    except ValueError:
+        return None
+
+
+def _parse_id_qty(data: str, prefix: str) -> tuple[UUID, int] | None:
+    """Parse ``<prefix><placement_hex>:<qty>``; forged values are rejected."""
+    parts = data.removeprefix(prefix).split(":")
+    if len(parts) != 2:
+        return None
+    placement_id = _parse_uuid(parts[0])
+    try:
+        quantity = int(parts[1])
+    except ValueError:
+        return None
+    if placement_id is None or quantity < 1:
+        return None
+    return placement_id, quantity
 
 
 def _resolve_locale(
@@ -223,6 +266,7 @@ def build_catalog_router(
     i18n: I18n | None,
     *,
     storage: StorageService | None = None,
+    activity: ActivityLogger | None = None,
 ) -> Router:
     """Catalog screens of the client bot; gettext runs on the resolved client locale."""
     router = Router(name="tg_client_catalog")
@@ -493,7 +537,7 @@ def build_catalog_router(
             await _answer(callback)
             await _send_card(callback, bot, bot_id, card, _card_text(card), _card_markup(card))
 
-    async def buy_stub(
+    async def buy_start(
         callback: CallbackQuery,
         bot_id: UUID,
         tenant_id: UUID,
@@ -501,19 +545,313 @@ def build_catalog_router(
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
     ) -> None:
-        """Task-08 extension point: the purchase flow replaces this stub."""
+        """task-08: quantity choice (finite) or straight confirmation (unlimited)."""
         if event_chat is None or event_chat.type != "private":
             return
         locale = _resolve_locale(
             client_locale, client_language_context, callback.from_user.language_code
         )
-        async with session_factory() as session:
-            store_open = await StorefrontService(session).context(tenant_id) is not None
+        placement_id = _parse_uuid((callback.data or "").removeprefix(SF_BUY_PREFIX))
+        card: ProductCard | None = None
+        balance = Decimal("0.00")
+        if placement_id is not None:
+            async with session_factory() as session:
+                card = await StorefrontService(session).get_card(tenant_id, placement_id, locale)
+                balance = await _balance_of(session, tenant_id, callback.from_user.id)
         with _locale_ctx(i18n, locale):
-            if not store_open:
+            if card is None or card.available == 0:
                 await _answer(callback, _("Недоступно."))
                 return
-            await _answer(callback, _("Покупка будет доступна в следующей версии."))
+            await _answer(callback)
+            if card.is_unlimited:
+                await _render(callback, _confirm_text(card, 1, balance), _confirm_markup(card, 1))
+            else:
+                text = "\n".join(
+                    [
+                        _("Выберите количество"),
+                        card.name or "—",
+                        _("Цена: {price} {currency}").format(
+                            price=card.price, currency=card.currency
+                        ),
+                        _("Доступно: {count}").format(count=card.available),
+                    ]
+                )
+                await _render(callback, text, _quantity_markup(card))
+
+    async def _balance_of(session: AsyncSession, tenant_id: UUID, telegram_user_id: int) -> Decimal:
+        amount = await session.scalar(
+            select(Balance.amount)
+            .join(Customer, Customer.id == Balance.customer_id)
+            .where(
+                Balance.tenant_id == tenant_id,
+                Customer.tenant_id == tenant_id,
+                Customer.telegram_user_id == telegram_user_id,
+            )
+        )
+        return amount if amount is not None else Decimal("0.00")
+
+    def _quantity_markup(card: ProductCard) -> InlineKeyboardMarkup:
+        rows: list[list[InlineKeyboardButton]] = [
+            [
+                InlineKeyboardButton(
+                    text=str(quantity),
+                    callback_data=f"{SF_BUY_QTY_PREFIX}{card.placement_id.hex}:{quantity}",
+                )
+                for quantity in range(1, min(card.available, 5) + 1)
+            ]
+        ]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=_("Назад"),
+                    callback_data=f"{SF_PRODUCT_PREFIX}{card.placement_id.hex}",
+                )
+            ]
+        )
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def _confirm_text(card: ProductCard, quantity: int, balance: Decimal) -> str:
+        total = (card.price * quantity).quantize(Decimal("0.01"))
+        return "\n".join(
+            [
+                _("Подтвердите покупку"),
+                card.name or "—",
+                _("Количество: {count}").format(count=quantity),
+                _("Итого: {total} {currency}").format(total=total, currency=card.currency),
+                _("Баланс: {balance} {currency}").format(balance=balance, currency=card.currency),
+            ]
+        )
+
+    def _confirm_markup(card: ProductCard, quantity: int) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=_("Подтвердить"),
+                        callback_data=(f"{SF_BUY_OK_PREFIX}{card.placement_id.hex}:{quantity}"),
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=_("Назад"),
+                        callback_data=f"{SF_PRODUCT_PREFIX}{card.placement_id.hex}",
+                    )
+                ],
+            ]
+        )
+
+    async def buy_quantity(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """Quantity chosen: show the confirmation with the total price and balance."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        parsed = _parse_id_qty(callback.data or "", SF_BUY_QTY_PREFIX)
+        card: ProductCard | None = None
+        balance = Decimal("0.00")
+        quantity = parsed[1] if parsed is not None else 1
+        if parsed is not None:
+            async with session_factory() as session:
+                card = await StorefrontService(session).get_card(tenant_id, parsed[0], locale)
+                balance = await _balance_of(session, tenant_id, callback.from_user.id)
+            if card is not None and (
+                quantity > card.available or (card.is_unlimited and quantity != 1)
+            ):
+                card = None
+        with _locale_ctx(i18n, locale):
+            if card is None:
+                await _answer(callback, _("Недоступно."))
+                return
+            await _answer(callback)
+            await _render(
+                callback,
+                _confirm_text(card, quantity, balance),
+                _confirm_markup(card, quantity),
+            )
+
+    def _success_text(result: PurchaseResult) -> str:
+        order = result.order
+        return "\n".join(
+            [
+                _("Покупка выполнена!"),
+                f"{result.product_name} × {order.quantity}",
+                _("Итого: {total} {currency}").format(
+                    total=order.total_amount, currency=order.currency
+                ),
+                _("Остаток: {balance} {currency}").format(
+                    balance=result.balance_after, currency=order.currency
+                ),
+            ]
+        )
+
+    async def _purchase_failure(callback: CallbackQuery, code: str, placement_id: UUID) -> None:
+        if code == "insufficient_funds":
+            await _answer(callback)
+            await _render(
+                callback,
+                _("Недостаточно средств. Пополните баланс."),
+                InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text=_("Пополнить баланс"), callback_data=SF_TOPUP_CALLBACK
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                text=_("Назад"),
+                                callback_data=f"{SF_PRODUCT_PREFIX}{placement_id.hex}",
+                            )
+                        ],
+                    ]
+                ),
+            )
+        elif code == "not_enough_items":
+            await _answer(callback, _("Товар закончился."))
+        elif code in ("store_closed", "product_not_found", "invalid_quantity"):
+            await _answer(callback, _("Недоступно."))
+        else:
+            await _answer(callback, _("Покупка не удалась. Попробуйте позже."))
+
+    async def _deliver_items(
+        callback: CallbackQuery, bot: Bot, bot_id: UUID, result: PurchaseResult
+    ) -> None:
+        """Send the media of the purchased units (StorageService + per-bot file_id
+        cache, the card pattern). The purchase is already committed: a delivery
+        failure is logged and never rolls the money back."""
+        message = callback.message
+        if not isinstance(message, Message) or storage is None:
+            return
+        for item in result.items:
+            media = item.media if isinstance(item.media, dict) else {}
+            files = media.get("files", [])
+            if not isinstance(files, list):
+                continue
+            for ref in files:
+                if not isinstance(ref, dict):
+                    continue
+                key = ref.get("key")
+                if not isinstance(key, str) or not key:
+                    continue
+                kind = ref.get("kind", "photo")
+                caption = item.description or None
+                if caption and len(caption) > CAPTION_MAX_CHARS:
+                    caption = caption[: CAPTION_MAX_CHARS - 1] + "…"
+                for attempt in range(2):
+                    file_id = _FILE_IDS.get((bot_id, key))
+                    try:
+                        payload: Any = (
+                            file_id
+                            if file_id is not None
+                            else BufferedInputFile(
+                                await storage.get(key), filename=key.rsplit("/", 1)[-1]
+                            )
+                        )
+                        if kind == "video":
+                            sent = await bot.send_video(message.chat.id, payload, caption=caption)
+                        else:
+                            sent = await bot.send_photo(message.chat.id, payload, caption=caption)
+                    except StorageError as error:
+                        _log.warning(
+                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
+                        )
+                        break
+                    except TelegramAPIError as error:
+                        if file_id is not None and attempt == 0:
+                            _FILE_IDS.pop((bot_id, key), None)
+                            continue
+                        _log.warning(
+                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
+                        )
+                        break
+                    else:
+                        new_id = None
+                        if sent.photo:
+                            new_id = sent.photo[-1].file_id
+                        elif sent.video:
+                            new_id = sent.video.file_id
+                        if file_id is None and new_id:
+                            while len(_FILE_IDS) >= _FILE_IDS_MAX:
+                                _FILE_IDS.pop(next(iter(_FILE_IDS)))
+                            _FILE_IDS[(bot_id, key)] = new_id
+                        break
+
+    async def buy_confirm(
+        callback: CallbackQuery,
+        bot: Bot,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+        telegram_bot_id: int = 0,
+    ) -> None:
+        """Atomic purchase; the in-flight set dedups a double press (task-08)."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        parsed = _parse_id_qty(callback.data or "", SF_BUY_OK_PREFIX)
+        if parsed is None:
+            with _locale_ctx(i18n, locale):
+                await _answer(callback, _("Недоступно."))
+            return
+        placement_id, quantity = parsed
+        key = (bot_id, callback.from_user.id)
+        if key in _IN_FLIGHT:
+            with _locale_ctx(i18n, locale):
+                await _answer(callback, _("Покупка уже обрабатывается…"))
+            return
+        _IN_FLIGHT.add(key)
+        try:
+            result: PurchaseResult | None = None
+            failure = ""
+            try:
+                async with session_factory() as session:
+                    service = PurchaseService(
+                        session,
+                        audit=SqlAuditLogger(),
+                        activity=activity if activity is not None else _NoopActivity(),
+                    )
+                    result = await service.purchase(
+                        tenant_id,
+                        callback.from_user.id,
+                        placement_id,
+                        quantity,
+                        telegram_bot_id=telegram_bot_id,
+                    )
+            except (DomainError, EntityNotFoundError) as error:
+                failure = str(getattr(error, "code", "") or "")
+            with _locale_ctx(i18n, locale):
+                if result is None:
+                    await _purchase_failure(callback, failure, placement_id)
+                    return
+                await _answer(callback)
+                await _render(
+                    callback,
+                    _success_text(result),
+                    InlineKeyboardMarkup(
+                        inline_keyboard=[
+                            [
+                                InlineKeyboardButton(
+                                    text=_("Каталог"), callback_data=SF_SECTIONS_CALLBACK
+                                )
+                            ]
+                        ]
+                    ),
+                )
+                await _deliver_items(callback, bot, bot_id, result)
+        finally:
+            _IN_FLIGHT.discard(key)
 
     async def topup_stub(
         callback: CallbackQuery,
@@ -541,7 +879,9 @@ def build_catalog_router(
     router.callback_query.register(open_sections, F.data == SF_SECTIONS_CALLBACK)
     router.callback_query.register(topup_stub, F.data == SF_TOPUP_CALLBACK)
     router.callback_query.register(open_sections, F.data.startswith(SF_SECTIONS_PAGE_PREFIX))
-    router.callback_query.register(buy_stub, F.data.startswith(SF_BUY_PREFIX))
+    router.callback_query.register(buy_start, F.data.startswith(SF_BUY_PREFIX))
+    router.callback_query.register(buy_quantity, F.data.startswith(SF_BUY_QTY_PREFIX))
+    router.callback_query.register(buy_confirm, F.data.startswith(SF_BUY_OK_PREFIX))
     router.callback_query.register(open_card, F.data.startswith(SF_PRODUCT_PREFIX))
     router.callback_query.register(open_products, F.data.startswith(SF_SUBCATEGORY_PREFIX))
     router.callback_query.register(open_categories, F.data.startswith(SF_SECTION_PREFIX))

@@ -64,7 +64,9 @@ def build_dispatcher(
         build_client_router(session_factory, i18n, default_timezone=default_timezone)
     )
     # Catalog storefront (task-07): pure aiogram Router, no dialog setup in the client.
-    dispatcher.include_router(build_catalog_router(session_factory, i18n, storage=card_storage))
+    dispatcher.include_router(
+        build_catalog_router(session_factory, i18n, storage=card_storage, activity=activity)
+    )
     return dispatcher
 
 

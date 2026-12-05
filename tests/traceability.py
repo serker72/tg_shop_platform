@@ -68,8 +68,9 @@ _ITEMS: tuple[Requirement, ...] = (
         "Финансовая неизменяемость",
         "Баланс и бухгалтерия: все операции фиксируются в неизменяемом журнале, повторная оплата "
         "одного и того же исключена.",
-        "Не входит в веху I: Этап III «Торговый контур».",
-        "deferred",
+        "Веха III task-08: test_purchase_service.py (append-only леджер, UNIQUE reference, "
+        "balance==SUM(ledger), аудит в транзакции), test_billing_orders_models.py / "
+        "test_orders_billing_models.py (схема). Возвраты/кейсы — IV.",
     ),
     Requirement(
         "R7",
@@ -517,7 +518,8 @@ _ITEMS: tuple[Requirement, ...] = (
         "Веха III: task-04 — схема (test_catalog_models.py); task-05 — админка каталога "
         "(test_catalog_admin.py, test_dialog_catalog.py, test_catalog_service.py); "
         "task-07 — витрина (test_storefront_service.py, test_storefront_catalog.py); "
-        "покупка/леджер — task-08, BTCPay — task-09.",
+        "task-08 — покупка/леджер (test_purchase_service.py, test_storefront_purchase.py); "
+        "BTCPay — task-09.",
     ),
     Requirement(
         "R-III.4",
@@ -529,6 +531,17 @@ _ITEMS: tuple[Requirement, ...] = (
         "i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в дефолтный "
         "ключ), test_storefront_service.py / test_storefront_catalog.py (чтение витрины "
         "через get_localized). UI переводов и автоперевод — IV.",
+    ),
+    Requirement(
+        "S-III.1",
+        "Сценарий: покупка с внутреннего баланса",
+        "Покупка N единиц одной позиции атомарна: баланс проверяется и списывается через "
+        "неизменяемый леджер в одной транзакции, конечные единицы переходят в SOLD; "
+        "unlimited-товар выдаёт одну единицу без SOLD (quantity=1); при нехватке средств "
+        "предлагается пополнение; сбой click-log не ломает покупку.",
+        "Веха III task-08: test_purchase_service.py (атомарность, конкурентная покупка, "
+        "SKIP LOCKED vs админ-блокировка, EXPLAIN purchase_pick, unlimited, S5), "
+        "test_storefront_purchase.py (UI покупки/баланса). Пополнение — task-09.",
     ),
     Requirement(
         "DEF-BACKUP",
