@@ -14,6 +14,7 @@ task-08 (purchase) / task-09 (balance top-up): no money moves here.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 from decimal import Decimal
 from typing import Any
@@ -21,7 +22,7 @@ from uuid import UUID
 
 import structlog
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import (
     BufferedInputFile,
@@ -32,6 +33,7 @@ from aiogram.types import (
     Message,
 )
 from aiogram.utils.i18n import I18n
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +41,7 @@ from app.core.i18n import DEFAULT_LOCALE
 from app.core.i18n import gettext as _
 from app.modules.billing.models import Balance
 from app.modules.bot_manager.models import Customer
+from app.modules.bot_manager.repository import CustomerRepository
 from app.modules.catalog.service_storefront import (
     CatalogPage,
     ProductCard,
@@ -46,7 +49,7 @@ from app.modules.catalog.service_storefront import (
 )
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.ports import ActivityLogger
-from app.modules.orders.service import PurchaseResult, PurchaseService
+from app.modules.orders.service import PURCHASE_MAX_QUANTITY, PurchaseResult, PurchaseService
 from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_BUY_OK_PREFIX,
     SF_BUY_PREFIX,
@@ -78,8 +81,16 @@ _log = structlog.get_logger(__name__)
 _FILE_IDS: dict[tuple[UUID, str], str] = {}
 _FILE_IDS_MAX = 1000
 
-#: In-flight purchase dedup keys ``(bot_id, telegram_user_id)`` (double-press guard).
+#: In-flight purchase dedup keys ``(bot_id, telegram_user_id)`` (in-process fast path).
 _IN_FLIGHT: set[tuple[UUID, int]] = set()
+
+#: TTL of the one-shot Redis confirmation token (review A1/B1, decision 1A).
+_CONFIRM_TTL_SECONDS = 60
+
+
+def _confirm_key(bot_id: UUID, customer_id: UUID, placement_id: UUID, quantity: int) -> str:
+    """One-shot purchase token key: (bot, customer, placement, quantity)."""
+    return f"purchase:confirm:{bot_id}:{customer_id}:{placement_id.hex}:{quantity}"
 
 
 class _NoopActivity:
@@ -106,7 +117,7 @@ def _parse_id_qty(data: str, prefix: str) -> tuple[UUID, int] | None:
         quantity = int(parts[1])
     except ValueError:
         return None
-    if placement_id is None or quantity < 1:
+    if placement_id is None or quantity < 1 or quantity > PURCHASE_MAX_QUANTITY:
         return None
     return placement_id, quantity
 
@@ -267,6 +278,7 @@ def build_catalog_router(
     *,
     storage: StorageService | None = None,
     activity: ActivityLogger | None = None,
+    redis: Redis | None = None,
 ) -> Router:
     """Catalog screens of the client bot; gettext runs on the resolved client locale."""
     router = Router(name="tg_client_catalog")
@@ -562,10 +574,14 @@ def build_catalog_router(
             if card is None or card.available == 0:
                 await _answer(callback, _("Недоступно."))
                 return
-            await _answer(callback)
             if card.is_unlimited:
+                if not await _issue_token(callback, bot_id, tenant_id, card, 1):
+                    await _answer(callback, _("Недоступно."))
+                    return
+                await _answer(callback)
                 await _render(callback, _confirm_text(card, 1, balance), _confirm_markup(card, 1))
             else:
+                await _answer(callback)
                 text = "\n".join(
                     [
                         _("Выберите количество"),
@@ -589,6 +605,31 @@ def build_catalog_router(
             )
         )
         return amount if amount is not None else Decimal("0.00")
+
+    async def _issue_token(
+        callback: CallbackQuery, bot_id: UUID, tenant_id: UUID, card: ProductCard, quantity: int
+    ) -> bool:
+        """One-shot confirmation token (Redis SET + TTL, cross-worker dedup).
+
+        The value is the expected total; a new confirmation overwrites the slot
+        so a price-change re-confirmation carries the fresh total (review B6).
+        """
+        if redis is None:
+            return False
+        user = callback.from_user
+        async with session_factory.begin() as session:
+            # first_bot_id stays untouched: attribution belongs to the /start upsert
+            # (the bot_id kwarg here may be a synthetic id in tests, FK to bots).
+            customer = await CustomerRepository(session).upsert(
+                tenant_id, user.id, user.username, None
+            )
+        total = (card.price * quantity).quantize(Decimal("0.01"))
+        await redis.set(
+            _confirm_key(bot_id, customer.id, card.placement_id, quantity),
+            str(total),
+            ex=_CONFIRM_TTL_SECONDS,
+        )
+        return True
 
     def _quantity_markup(card: ProductCard) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = [
@@ -670,6 +711,9 @@ def build_catalog_router(
             if card is None:
                 await _answer(callback, _("Недоступно."))
                 return
+            if not await _issue_token(callback, bot_id, tenant_id, card, quantity):
+                await _answer(callback, _("Недоступно."))
+                return
             await _answer(callback)
             await _render(
                 callback,
@@ -716,6 +760,8 @@ def build_catalog_router(
             )
         elif code == "not_enough_items":
             await _answer(callback, _("Товар закончился."))
+        elif code == "buy_disabled":
+            await _answer(callback, _("Покупки в магазине отключены."))
         elif code in ("store_closed", "product_not_found", "invalid_quantity"):
             await _answer(callback, _("Недоступно."))
         else:
@@ -723,13 +769,17 @@ def build_catalog_router(
 
     async def _deliver_items(
         callback: CallbackQuery, bot: Bot, bot_id: UUID, result: PurchaseResult
-    ) -> None:
-        """Send the media of the purchased units (StorageService + per-bot file_id
-        cache, the card pattern). The purchase is already committed: a delivery
-        failure is logged and never rolls the money back."""
+    ) -> bool:
+        """Send the media of the purchased units; ``False`` means a final failure.
+
+        The purchase is already committed: a delivery failure never rolls money
+        back (review A3/B3). TelegramRetryAfter is slept out (max 2 retries); a
+        stale cached file_id is retried once with fresh bytes.
+        """
         message = callback.message
         if not isinstance(message, Message) or storage is None:
-            return
+            return True
+        all_ok = True
         for item in result.items:
             media = item.media if isinstance(item.media, dict) else {}
             files = media.get("files", [])
@@ -745,7 +795,8 @@ def build_catalog_router(
                 caption = item.description or None
                 if caption and len(caption) > CAPTION_MAX_CHARS:
                     caption = caption[: CAPTION_MAX_CHARS - 1] + "…"
-                for attempt in range(2):
+                delivered = False
+                for attempt in range(3):
                     file_id = _FILE_IDS.get((bot_id, key))
                     try:
                         payload: Any = (
@@ -759,6 +810,14 @@ def build_catalog_router(
                             sent = await bot.send_video(message.chat.id, payload, caption=caption)
                         else:
                             sent = await bot.send_photo(message.chat.id, payload, caption=caption)
+                    except TelegramRetryAfter as error:
+                        if attempt < 2:
+                            await asyncio.sleep(error.retry_after)
+                            continue
+                        _log.warning(
+                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
+                        )
+                        break
                     except StorageError as error:
                         _log.warning(
                             "purchase_delivery_failed", key=key, error_type=type(error).__name__
@@ -782,7 +841,39 @@ def build_catalog_router(
                             while len(_FILE_IDS) >= _FILE_IDS_MAX:
                                 _FILE_IDS.pop(next(iter(_FILE_IDS)))
                             _FILE_IDS[(bot_id, key)] = new_id
+                        delivered = True
                         break
+                if not delivered:
+                    all_ok = False
+        return all_ok
+
+    async def _reconfirm_price(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        placement_id: UUID,
+        quantity: int,
+        locale: str,
+    ) -> None:
+        """Price changed between screens (review B6): fresh confirm + new token."""
+        async with session_factory() as session:
+            card = await StorefrontService(session).get_card(tenant_id, placement_id, locale)
+            balance = await _balance_of(session, tenant_id, callback.from_user.id)
+        if (
+            card is None
+            or card.available == 0
+            or quantity > card.available
+            or (card.is_unlimited and quantity != 1)
+        ):
+            await _answer(callback, _("Цена изменилась. Товар больше недоступен."))
+            return
+        if not await _issue_token(callback, bot_id, tenant_id, card, quantity):
+            await _answer(callback, _("Недоступно."))
+            return
+        await _answer(callback, _("Цена изменилась, подтвердите заново."))
+        await _render(
+            callback, _confirm_text(card, quantity, balance), _confirm_markup(card, quantity)
+        )
 
     async def buy_confirm(
         callback: CallbackQuery,
@@ -794,7 +885,7 @@ def build_catalog_router(
         client_language_context: LanguageContext | None = None,
         telegram_bot_id: int = 0,
     ) -> None:
-        """Atomic purchase; the in-flight set dedups a double press (task-08)."""
+        """Atomic purchase; one-shot Redis token + in-flight fast path (fix-wave A1)."""
         if event_chat is None or event_chat.type != "private":
             return
         locale = _resolve_locale(
@@ -813,6 +904,31 @@ def build_catalog_router(
             return
         _IN_FLIGHT.add(key)
         try:
+            # One-shot token: GETDEL is atomic across workers (review A1/B1).
+            expected_total: Decimal | None = None
+            if redis is not None:
+                async with session_factory() as session:
+                    customer_id = await session.scalar(
+                        select(Customer.id).where(
+                            Customer.tenant_id == tenant_id,
+                            Customer.telegram_user_id == callback.from_user.id,
+                        )
+                    )
+                if customer_id is not None:
+                    raw = await redis.getdel(
+                        _confirm_key(bot_id, customer_id, placement_id, quantity)
+                    )
+                    if raw is not None:
+                        expected_total = Decimal(
+                            raw.decode() if isinstance(raw, bytes) else str(raw)
+                        )
+            if expected_total is None:
+                with _locale_ctx(i18n, locale):
+                    await _answer(
+                        callback,
+                        _("Подтверждение устарело или уже использовано. Откройте товар заново."),
+                    )
+                return
             result: PurchaseResult | None = None
             failure = ""
             try:
@@ -828,28 +944,45 @@ def build_catalog_router(
                         placement_id,
                         quantity,
                         telegram_bot_id=telegram_bot_id,
+                        lang=locale,
+                        expected_total=expected_total,
                     )
             except (DomainError, EntityNotFoundError) as error:
                 failure = str(getattr(error, "code", "") or "")
             with _locale_ctx(i18n, locale):
                 if result is None:
-                    await _purchase_failure(callback, failure, placement_id)
+                    if failure == "price_changed":
+                        await _reconfirm_price(
+                            callback, bot_id, tenant_id, placement_id, quantity, locale
+                        )
+                    else:
+                        await _purchase_failure(callback, failure, placement_id)
                     return
+                # Delivery first: the success screen only after the goods are sent.
+                delivered = await _deliver_items(callback, bot, bot_id, result)
                 await _answer(callback)
-                await _render(
-                    callback,
-                    _success_text(result),
-                    InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [
-                                InlineKeyboardButton(
-                                    text=_("Каталог"), callback_data=SF_SECTIONS_CALLBACK
-                                )
-                            ]
+                markup = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text=_("Каталог"), callback_data=SF_SECTIONS_CALLBACK
+                            )
                         ]
-                    ),
+                    ]
                 )
-                await _deliver_items(callback, bot, bot_id, result)
+                if delivered:
+                    await _render(callback, _success_text(result), markup)
+                else:
+                    _log.error(
+                        "purchase_delivery_failed_final",
+                        order_id=str(result.order.id),
+                        tenant_id=str(tenant_id),
+                    )
+                    await _render(
+                        callback,
+                        _("Оплата прошла, но товар не доставлен. Обратитесь к администратору."),
+                        markup,
+                    )
         finally:
             _IN_FLIGHT.discard(key)
 

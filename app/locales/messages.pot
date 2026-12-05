@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-05 16:31+0300\n"
+"POT-Creation-Date: 2026-12-05 17:49+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -926,6 +926,9 @@ msgstr ""
 msgid "Описание: {text}"
 msgstr ""
 
+msgid "Оплата прошла, но товар не доставлен. Обратитесь к администратору."
+msgstr ""
+
 #, python-brace-format
 msgid "Опубликована: {f}"
 msgstr ""
@@ -1101,6 +1104,9 @@ msgstr ""
 msgid "Подтвердить"
 msgstr ""
 
+msgid "Подтверждение устарело или уже использовано. Откройте товар заново."
+msgstr ""
+
 msgid "Поиск"
 msgstr ""
 
@@ -1120,6 +1126,9 @@ msgid "Покупка не удалась. Попробуйте позже."
 msgstr ""
 
 msgid "Покупка уже обрабатывается…"
+msgstr ""
+
+msgid "Покупки в магазине отключены."
 msgstr ""
 
 msgid "Покупки включены"
@@ -1625,6 +1634,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "Цель: {target}"
+msgstr ""
+
+msgid "Цена изменилась, подтвердите заново."
+msgstr ""
+
+msgid "Цена изменилась. Товар больше недоступен."
 msgstr ""
 
 #, python-brace-format

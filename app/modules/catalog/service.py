@@ -90,7 +90,7 @@ _PRICE_RE = re.compile(r"\d{1,10}(?:[.,]\d{1,2})?\Z")
 
 
 def parse_price(value: str) -> Decimal:
-    """Parse a UI price: non-negative, <= PRICE_MAX, at most two decimal places.
+    """Parse a UI price: strictly positive, <= PRICE_MAX, at most two decimal places.
 
     Only plain digits with an optional comma/dot fraction are accepted; ``1_0``,
     ``1e2``, ``-5`` and ``1.234`` are refused (no silent rounding).
@@ -99,6 +99,8 @@ def parse_price(value: str) -> Decimal:
     if not _PRICE_RE.fullmatch(text):
         raise ValidationError("Invalid price", code="invalid_price")
     price = Decimal(text.replace(",", "."))
+    if price <= 0:
+        raise ValidationError("Price must be positive", code="invalid_price")
     if price > PRICE_MAX:
         raise ValidationError("Price out of range", code="invalid_price")
     return price.quantize(Decimal("0.01"))
@@ -106,7 +108,7 @@ def parse_price(value: str) -> Decimal:
 
 def _validate_price(value: Decimal) -> Decimal:
     """Service-side guard for API/bulk callers: finite, in range, scale <= 2."""
-    if not value.is_finite() or value < 0 or value > PRICE_MAX:
+    if not value.is_finite() or value <= 0 or value > PRICE_MAX:
         raise ValidationError("Price out of range", code="invalid_price")
     scaled = value * 100
     if scaled != scaled.to_integral_value():

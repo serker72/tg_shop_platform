@@ -98,6 +98,9 @@ def test_billing_orders_model_check(migrated_scratch_db: tuple[str, Query]) -> N
     assert migrated_indexes["ix_order_items_finite_unit"].endswith(
         "(product_item_id) WHERE (NOT is_unlimited)"
     )
+    # fix-wave B8: the plain FK index covers unlimited links too
+    assert "ix_order_items_product_item_id" in migrated_indexes
+    assert "UNIQUE" not in migrated_indexes["ix_order_items_product_item_id"]
     assert "WHERE" in migrated_indexes["ix_product_items_purchase_pick"]
     assert "is_published" in migrated_indexes["ix_product_items_purchase_pick"]
     assert migrated_indexes == model_indexes
@@ -121,6 +124,16 @@ def test_billing_orders_model_check(migrated_scratch_db: tuple[str, Query]) -> N
         "FOREIGN KEY (product_item_id) REFERENCES product_items(id) ON DELETE RESTRICT"
     )
     assert migrated_constraints == constraints(MODEL_CHECK_SCHEMA)
+
+
+def test_ledger_append_only_trigger_present(migrated_scratch_db: tuple[str, Query]) -> None:
+    """fix-wave A6: the DB-level BEFORE UPDATE OR DELETE trigger exists at head."""
+    _, query = migrated_scratch_db
+    rows = query(
+        "SELECT tgname FROM pg_trigger "
+        "WHERE tgrelid = 'public.balance_transactions'::regclass AND NOT tgisinternal"
+    )
+    assert ("trg_balance_transactions_append_only",) in rows
 
 
 def test_billing_orders_migration_ring(migrated_scratch_db: tuple[str, Query]) -> None:

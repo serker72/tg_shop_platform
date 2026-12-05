@@ -29,14 +29,24 @@ from app.modules.billing.service import BalanceService
 from app.modules.bot_manager.models import Customer
 from app.modules.catalog.models import ProductItem
 from app.modules.catalog.service_storefront import StorefrontService
+from app.modules.iam.models import TenantSettings
 from app.modules.logging.events import ActivityEvent, AuditEvent
 from app.modules.logging.ports import ActivityLogger, AuditLogger
 from app.modules.orders.models import Order, OrderItem
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, ValidationError
 
-__all__ = ["PurchaseResult", "PurchaseService", "ensure_sufficient", "purchase_pick_stmt"]
+__all__ = [
+    "PURCHASE_MAX_QUANTITY",
+    "PurchaseResult",
+    "PurchaseService",
+    "ensure_sufficient",
+    "purchase_pick_stmt",
+]
 
 _log = structlog.get_logger(__name__)
+
+#: Server-side cap of units per purchase (review B4, decision 3A).
+PURCHASE_MAX_QUANTITY = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +132,8 @@ class PurchaseService:
         quantity: int,
         *,
         telegram_bot_id: int = 0,
+        lang: str | None = None,
+        expected_total: Decimal | None = None,
     ) -> PurchaseResult:
         """Buy ``quantity`` units of the placement's product from the balance.
 
@@ -131,18 +143,27 @@ class PurchaseService:
         Every failure rolls the whole transaction back: no order, no ledger row,
         no SOLD, no balance change.
         """
-        if quantity < 1:
-            raise ValidationError("Quantity must be positive", code="invalid_quantity")
+        if quantity < 1 or quantity > PURCHASE_MAX_QUANTITY:
+            raise ValidationError("Quantity out of range", code="invalid_quantity")
         storefront = StorefrontService(self._session)
         ctx = await storefront.context(tenant_id)
         if ctx is None:
             raise DomainError("Store is closed", code="store_closed")
-        card = await storefront.get_card(tenant_id, placement_id, ctx.default_language)
+        # Server-side gate (review B5, decision 4A): browsing stays open, buying does not.
+        buy_enabled = await self._session.scalar(
+            select(TenantSettings.is_buy_enabled).where(TenantSettings.tenant_id == tenant_id)
+        )
+        if buy_enabled is False:
+            raise DomainError("Purchases are disabled", code="buy_disabled")
+        card = await storefront.get_card(tenant_id, placement_id, lang or ctx.default_language)
         if card is None:
             raise EntityNotFoundError("Product not found", code="product_not_found")
         if card.is_unlimited and quantity != 1:
             raise ValidationError("Unlimited quantity is fixed to 1", code="invalid_quantity")
         total = (card.price * quantity).quantize(Decimal("0.01"))
+        # One-shot token value (review B6): the confirmed total must still hold.
+        if expected_total is not None and total != expected_total:
+            raise DomainError("Price changed since confirmation", code="price_changed")
         customer = await self._get_or_create_customer(tenant_id, telegram_user_id)
         try:
             # 1. Lock the balance and check sufficiency (FOR UPDATE + populate_existing).

@@ -110,6 +110,7 @@ class OrderItem(BusinessEntity, Base):
         Uuid(as_uuid=True),
         ForeignKey("product_items.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
     )
     is_unlimited: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()

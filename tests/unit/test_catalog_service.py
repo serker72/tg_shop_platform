@@ -99,13 +99,15 @@ def test_write_i18n_touches_only_default_key() -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("1", Decimal("1.00")), ("1,5", Decimal("1.50")), ("0", Decimal("0.00"))],
+    [("1", Decimal("1.00")), ("1,5", Decimal("1.50")), ("0,01", Decimal("0.01"))],
 )
 def test_parse_price_valid(value: str, expected: Decimal) -> None:
     assert parse_price(value) == expected
 
 
-@pytest.mark.parametrize("value", ["-1", "abc", "", "10000000000", "1.234", "1_0", "1e2", "+5"])
+@pytest.mark.parametrize(
+    "value", ["-1", "abc", "", "10000000000", "1.234", "1_0", "1e2", "+5", "0", "0.00", "0,0"]
+)
 def test_parse_price_invalid(value: str) -> None:
     with pytest.raises(ValidationError):
         parse_price(value)

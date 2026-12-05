@@ -65,7 +65,9 @@ def build_dispatcher(
     )
     # Catalog storefront (task-07): pure aiogram Router, no dialog setup in the client.
     dispatcher.include_router(
-        build_catalog_router(session_factory, i18n, storage=card_storage, activity=activity)
+        build_catalog_router(
+            session_factory, i18n, storage=card_storage, activity=activity, redis=redis
+        )
     )
     return dispatcher
 

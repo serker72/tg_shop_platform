@@ -766,10 +766,18 @@ def test_build_dispatcher_wires_catalog_router_with_card_storage(
     seen: dict[str, Any] = {}
     real_builder = build_catalog_router
 
-    def spy(session_factory: Any, i18n: Any, *, storage: Any = None, activity: Any = None) -> Any:
+    def spy(
+        session_factory: Any,
+        i18n: Any,
+        *,
+        storage: Any = None,
+        activity: Any = None,
+        redis: Any = None,
+    ) -> Any:
         seen["storage"] = storage
         seen["activity"] = activity
-        return real_builder(session_factory, i18n, storage=storage, activity=activity)
+        seen["redis"] = redis
+        return real_builder(session_factory, i18n, storage=storage, activity=activity, redis=redis)
 
     monkeypatch.setattr(worker_app, "build_catalog_router", spy)
     sentinel = object()

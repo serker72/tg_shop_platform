@@ -27,6 +27,7 @@ from app.shared_kernel.domain.exceptions import (
     DomainError,
     EntityNotFoundError,
     PermissionDeniedError,
+    ValidationError,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.1", "R-III.4")]
@@ -115,6 +116,44 @@ async def test_move_category_between_sections(session: AsyncSession) -> None:
     assert [
         c.id for c in (await service.list_categories(ACTOR, tenant_id, section_id=first.id)).rows
     ] == []
+
+
+async def test_zero_price_is_refused(session: AsyncSession) -> None:
+    """Fix-wave (A2/B2): admin validation refuses zero prices (product and override);
+    the DB CHECK >= 0 stays untouched (no migration)."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    with pytest.raises(ValidationError):
+        await service.create_product(
+            ACTOR,
+            tenant_id,
+            name="P",
+            price_rub=Decimal("0"),
+            price_usd=Decimal("1"),
+            price_eur=Decimal("1"),
+        )
+    with pytest.raises(ValidationError):
+        await service.create_product(
+            ACTOR,
+            tenant_id,
+            name="P",
+            price_rub=Decimal("1"),
+            price_usd=Decimal("1"),
+            price_eur=Decimal("0.00"),
+        )
+    product = await service.create_product(
+        ACTOR,
+        tenant_id,
+        name="P",
+        price_rub=Decimal("10"),
+        price_usd=Decimal("1"),
+        price_eur=Decimal("1"),
+    )
+    subcategory = await service.create_subcategory(ACTOR, tenant_id, name="S")
+    placement = await service.create_placement(ACTOR, tenant_id, product.id, subcategory.id)
+    with pytest.raises(ValidationError):
+        await service.update_placement(ACTOR, tenant_id, placement.id, price_rub=Decimal("0"))
+    assert await session.scalar(select(func.count()).select_from(Product)) == 1
 
 
 async def test_copy_placement_and_restore_contract(session: AsyncSession) -> None:

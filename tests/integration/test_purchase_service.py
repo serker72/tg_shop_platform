@@ -17,8 +17,9 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.modules.billing.models import Balance, BalanceTransaction, ledger_reference
@@ -34,11 +35,17 @@ from app.modules.catalog.models import (
     Subcategory,
 )
 from app.modules.catalog.service_items import CatalogItemsService
+from app.modules.catalog.service_storefront import StorefrontService
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.models import AuditLog
 from app.modules.orders.models import Order, OrderItem
-from app.modules.orders.service import PurchaseResult, PurchaseService, purchase_pick_stmt
+from app.modules.orders.service import (
+    PURCHASE_MAX_QUANTITY,
+    PurchaseResult,
+    PurchaseService,
+    purchase_pick_stmt,
+)
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 
 pytestmark = [
@@ -85,12 +92,13 @@ async def _seed(
     price: str = "10.00",
     credit: str = "100.00",
     buyers: tuple[int, ...] = (BUYER,),
+    currency: str = "RUB",
 ) -> SimpleNamespace:
     async with maker() as session:
         tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
         session.add(tenant)
         await session.flush()
-        session.add(TenantSettings(tenant_id=tenant.id, is_store_open=True))
+        session.add(TenantSettings(tenant_id=tenant.id, is_store_open=True, currency=currency))
         section = Section(tenant_id=tenant.id, name_i18n={"ru": "Раздел"})
         session.add(section)
         await session.flush()
@@ -145,7 +153,7 @@ async def _seed(
                     customer_id=customer.id,
                     entry_type="ADJUSTMENT",
                     amount=Decimal(credit),
-                    currency="RUB",
+                    currency=currency,
                     reference=ledger_reference("adjustment", uuid4()),
                 )
         await session.commit()
@@ -455,3 +463,165 @@ async def test_ledger_append_only_guards(maker: async_sessionmaker[AsyncSession]
         await session.rollback()
     async with maker() as session:
         assert (await session.scalar(select(func.count()).select_from(BalanceTransaction))) == 1
+
+
+async def test_purchase_quantity_over_cap_rejected(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-wave B4: the server refuses quantity above PURCHASE_MAX_QUANTITY."""
+    seed = await _seed(maker, units=20)
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(
+                seed.tenant_id, BUYER, seed.placement_id, PURCHASE_MAX_QUANTITY + 1
+            )
+        assert exc.value.code == "invalid_quantity"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+async def test_closed_store_purchase_rejected(maker: async_sessionmaker[AsyncSession]) -> None:
+    """fix-wave B7: a closed store (is_store_open=False) refuses the purchase."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await session.execute(
+            update(TenantSettings)
+            .where(TenantSettings.tenant_id == seed.tenant_id)
+            .values(is_store_open=False)
+        )
+        await session.commit()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert exc.value.code == "store_closed"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+async def test_buy_disabled_gate(maker: async_sessionmaker[AsyncSession]) -> None:
+    """fix-wave B5: is_buy_enabled=False blocks buying, browsing stays open."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await session.execute(
+            update(TenantSettings)
+            .where(TenantSettings.tenant_id == seed.tenant_id)
+            .values(is_buy_enabled=False)
+        )
+        await session.commit()
+    async with maker() as session:
+        assert await StorefrontService(session).context(seed.tenant_id) is not None
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert exc.value.code == "buy_disabled"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+
+
+async def test_exact_balance_zero_remainder_then_refused(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-wave B7: balance == total leaves exactly 0.00; the next buy is refused."""
+    seed = await _seed(maker, credit="10.00")
+    async with maker() as session:
+        result = await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert result.balance_after == Decimal("0.00")
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert exc.value.code == "insufficient_funds"
+    async with maker() as session:
+        assert await session.scalar(select(Balance.amount)) == Decimal("0.00")
+        assert await session.scalar(select(func.count()).select_from(Order)) == 1
+        await _assert_invariant(session, seed.tenant_id, seed.customer_id)
+
+
+@pytest.mark.parametrize("currency", ["USD", "EUR"])
+async def test_purchase_in_shop_currency(
+    maker: async_sessionmaker[AsyncSession], currency: str
+) -> None:
+    """fix-wave B7: the order and the ledger follow tenant_settings.currency."""
+    seed = await _seed(maker, currency=currency)
+    async with maker() as session:
+        result = await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert result.order.currency == currency
+        assert result.order.total_amount == Decimal("1.00")
+    async with maker() as session:
+        ledger = (
+            await session.scalars(
+                select(BalanceTransaction).where(BalanceTransaction.type == "PURCHASE")
+            )
+        ).one()
+        assert ledger.currency == currency and ledger.amount == Decimal("-1.00")
+        assert await session.scalar(select(Balance.amount)) == Decimal("99.00")
+        await _assert_invariant(session, seed.tenant_id, seed.customer_id)
+
+
+async def test_expected_total_mismatch_rolls_back(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-wave B6: the confirmed total must match the recomputed one."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(
+                seed.tenant_id, BUYER, seed.placement_id, 1, expected_total=Decimal("999.00")
+            )
+        assert exc.value.code == "price_changed"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert await session.scalar(select(ProductItem.status)) == "AVAILABLE"
+
+
+async def test_purchase_lang_localizes_product_name(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-wave A4: the client language localizes the delivered product name."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await session.execute(
+            update(Product)
+            .where(Product.id == seed.product_id)
+            .values(name_i18n={"ru": "Товар", "en": "Goods"})
+        )
+        await session.commit()
+    async with maker() as session:
+        result = await _service(session).purchase(
+            seed.tenant_id, BUYER, seed.placement_id, 1, lang="en"
+        )
+        assert result.product_name == "Goods"
+
+
+async def test_ledger_db_trigger_blocks_core_statements(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-wave A6: even Core UPDATE/DELETE (bypassing ORM guards) is refused."""
+    await _seed(maker)
+    async with maker() as session:
+        with pytest.raises(SQLAlchemyError):
+            await session.execute(update(BalanceTransaction).values(amount=Decimal("1.00")))
+        await session.rollback()
+    async with maker() as session:
+        with pytest.raises(SQLAlchemyError):
+            await session.execute(delete(BalanceTransaction))
+        await session.rollback()
+    async with maker() as session:
+        assert (await session.scalar(select(func.count()).select_from(BalanceTransaction))) == 1
+
+
+async def test_fk_restrict_protects_history(maker: async_sessionmaker[AsyncSession]) -> None:
+    """fix-wave B7: RESTRICT keeps customer/product/sold-item history intact."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+    targets = (
+        (Customer, Customer.id == seed.customer_id),
+        (Product, Product.id == seed.product_id),
+        (ProductItem, ProductItem.id == seed.item_ids[0]),
+    )
+    for model, condition in targets:
+        async with maker() as session:
+            with pytest.raises(IntegrityError):
+                await session.execute(delete(model).where(condition))
+            await session.rollback()
