@@ -580,6 +580,19 @@ class SchedulerSettings(BaseSettings):
         return value.strip()
 
 
+class BillingSettings(BaseSettings):
+    """Billing top-up polling (task-09), no env prefix.
+
+    ``BILLING_INVOICE_POLL_SECONDS`` - period of ``billing.invoice_poll``.
+    """
+
+    model_config = _base_config("")
+
+    invoice_poll_seconds: int = Field(
+        default=60, ge=5, validation_alias="BILLING_INVOICE_POLL_SECONDS"
+    )
+
+
 # ``Settings`` field name -> nested section class.
 _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "postgres": PostgresSettings,
@@ -596,6 +609,7 @@ _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "bot_worker": BotWorkerSettings,
     "mailing": MailingSettings,
     "telegram": TelegramSettings,
+    "billing": BillingSettings,
 }
 
 
@@ -628,6 +642,7 @@ class Settings(BaseSettings):
     bot_worker: BotWorkerSettings = Field(default_factory=BotWorkerSettings)
     mailing: MailingSettings = Field(default_factory=MailingSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
+    billing: BillingSettings = Field(default_factory=BillingSettings)
 
     @field_validator("default_timezone")
     @classmethod

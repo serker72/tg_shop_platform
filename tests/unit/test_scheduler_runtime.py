@@ -149,6 +149,7 @@ def _settings() -> Any:
         ),
         observability=SimpleNamespace(heartbeat_ttl_seconds=30),
         proxy=SimpleNamespace(proxy_quarantine_days=7),
+        billing=SimpleNamespace(invoice_poll_seconds=60),
     )
 
 
@@ -208,7 +209,13 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         task = None
 
         def __init__(self, **kwargs: Any) -> None:
-            assert calls == ["topology", "mailing_topology", "mailing_consumer"]
+            assert calls == [
+                "topology",
+                "mailing_topology",
+                "mailing_consumer",
+                "billing_topology",
+                "billing_consumer",
+            ]
 
         async def start(self) -> None:
             calls.append("relay_start")
@@ -223,6 +230,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch.setattr(component_mod, "register_bot_command_consumer", unexpected)
     monkeypatch.setattr(component_mod, "declare_mailing_topology", declare_mailings)
     monkeypatch.setattr(component_mod, "register_mailing_consumer", register_mailings)
+
+    async def declare_billing(*args: Any) -> None:
+        calls.append("billing_topology")
+
+    def register_billing(*args: Any, **kwargs: Any) -> None:
+        calls.append("billing_consumer")
+
+    monkeypatch.setattr(component_mod, "declare_billing_topology", declare_billing)
+    monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
 
     class Container:
@@ -268,6 +284,8 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "topology",
         "mailing_topology",
         "mailing_consumer",
+        "billing_topology",
+        "billing_consumer",
         "relay_start",
         "relay_stop",
     ]

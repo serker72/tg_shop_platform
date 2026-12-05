@@ -1,0 +1,136 @@
+"""Unit tests of the BTCPay adapter and the fee rule (task-09, R-III.2).
+
+httpx.MockTransport only - real BTCPay calls are forbidden in autotests.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any, cast
+
+import httpx
+import pytest
+
+from app.modules.billing.models import Payment, TenantPaymentSettings
+from app.modules.billing.providers.base import (
+    ProviderRejectedError,
+    ProviderUnavailableError,
+    compute_fee,
+)
+from app.modules.billing.providers.btcpay import STATUS_MAP, BTCPayProvider
+
+pytestmark = pytest.mark.req("R-III.2")
+
+
+def _provider(handler: Any) -> BTCPayProvider:
+    return BTCPayProvider(
+        url="https://btcpay.example/",
+        store_id="store1",
+        api_key="secret-key",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+
+async def test_create_invoice_request_and_response() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["Authorization"]
+        import json
+
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"id": "inv1", "checkoutLink": "https://pay/inv1"})
+
+    invoice = await _provider(handler).create_invoice(Decimal("101.00"), "RUB", payment_id="p1")
+    assert invoice.external_id == "inv1"
+    assert invoice.checkout_url == "https://pay/inv1"
+    assert seen["url"] == "https://btcpay.example/api/v1/stores/store1/invoices"
+    assert seen["auth"] == "token secret-key"
+    assert seen["body"]["amount"] == "101.00"
+    assert seen["body"]["currency"] == "RUB"
+    assert seen["body"]["metadata"]["paymentId"] == "p1"
+    assert seen["body"]["checkout"]["expirationMinutes"] == 60
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        ("New", "PENDING"),
+        ("Processing", "PENDING"),
+        ("Settled", "PAID"),
+        ("Expired", "EXPIRED"),
+        ("Invalid", "FAILED"),
+    ],
+)
+async def test_status_mapping(raw: str, normalized: str) -> None:
+    assert STATUS_MAP[raw] == normalized
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": raw})
+
+    assert await _provider(handler).get_status("inv1") == normalized
+
+
+async def test_timeout_is_transient() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("boom", request=request)
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(handler).get_status("inv1")
+
+
+@pytest.mark.parametrize("code", [500, 503, 429])
+async def test_5xx_and_429_are_transient(code: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(code, text="secret-key")
+
+    with pytest.raises(ProviderUnavailableError) as exc:
+        await _provider(handler).get_status("inv1")
+    assert "secret-key" not in str(exc.value)
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+async def test_4xx_is_permanent(code: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(code, text="secret-key")
+
+    with pytest.raises(ProviderRejectedError) as exc:
+        await _provider(handler).get_status("inv1")
+    assert "secret-key" not in str(exc.value)
+
+
+def test_fee_rounding_half_up() -> None:
+    # 10.00 * 0.05% = 0.005 -> 0.01 (ROUND_HALF_UP, not banker's rounding)
+    assert compute_fee(Decimal("10.00"), Decimal("0.05")) == Decimal("0.01")
+    # 33.33 * 1.50% = 0.49995 -> 0.50
+    assert compute_fee(Decimal("33.33"), Decimal("1.50")) == Decimal("0.50")
+    assert compute_fee(Decimal("100.00"), Decimal("0")) == Decimal("0.00")
+    assert compute_fee(Decimal("100.00"), Decimal("2.50")) == Decimal("2.50")
+
+
+def test_payments_metadata() -> None:
+    from sqlalchemy import CheckConstraint, UniqueConstraint
+
+    table = cast("Any", Payment.__table__)
+    checks = {
+        str(c.name): str(c.sqltext) for c in table.constraints if isinstance(c, CheckConstraint)
+    }
+    assert any(n.endswith("amount_positive") for n in checks), checks
+    assert any(n.endswith("status") for n in checks)
+    assert any("PENDING" in d for d in checks.values())
+    assert any("EXPIRED" in d for d in checks.values())
+    uniques = {
+        tuple(c.name for c in con.columns)
+        for con in table.constraints
+        if isinstance(con, UniqueConstraint)
+    }
+    assert ("tenant_id", "provider", "external_id") in uniques
+    settings_table = cast("Any", TenantPaymentSettings.__table__)
+    assert "api_key" in settings_table.columns
+    uniques = {
+        tuple(c.name for c in con.columns)
+        for con in settings_table.constraints
+        if isinstance(con, UniqueConstraint)
+    }
+    assert ("tenant_id", "provider") in uniques

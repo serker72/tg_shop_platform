@@ -15,7 +15,12 @@ import pytest
 from alembic import command
 from sqlalchemy import MetaData, Table, create_engine, text
 
-from app.modules.billing.models import Balance, BalanceTransaction
+from app.modules.billing.models import (
+    Balance,
+    BalanceTransaction,
+    Payment,
+    TenantPaymentSettings,
+)
 from app.modules.bot_manager.models import Bot, Customer, Proxy
 from app.modules.catalog.models import Product, ProductItem
 from app.modules.iam.models import Language, Tenant
@@ -26,7 +31,14 @@ from tests.integration.conftest import run_alembic as _alembic
 pytestmark = [pytest.mark.integration, pytest.mark.req("R6", "R-III.1")]
 
 MODEL_CHECK_SCHEMA = "model_check"
-NEW_TABLES = ("balances", "balance_transactions", "orders", "order_items")
+NEW_TABLES = (
+    "balances",
+    "balance_transactions",
+    "orders",
+    "order_items",
+    "payments",
+    "tenant_payment_settings",
+)
 #: model_check also copies the FK targets of the new tables.
 TABLES = (
     *NEW_TABLES,
@@ -41,6 +53,8 @@ TABLES = (
 MODELS = (
     Balance,
     BalanceTransaction,
+    Payment,
+    TenantPaymentSettings,
     Order,
     OrderItem,
     Tenant,
@@ -119,6 +133,15 @@ def test_billing_orders_model_check(migrated_scratch_db: tuple[str, Query]) -> N
     )
     assert migrated_constraints["uq_balance_transactions_tenant_id_reference"] == (
         "UNIQUE (tenant_id, reference)"
+    )
+    assert migrated_constraints["uq_payments_tenant_id_provider_external_id"] == (
+        "UNIQUE (tenant_id, provider, external_id)"
+    )
+    assert migrated_constraints["uq_tenant_payment_settings_tenant_id_provider"] == (
+        "UNIQUE (tenant_id, provider)"
+    )
+    assert migrated_constraints["fk_payments_customer_id_customers"] == (
+        "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT"
     )
     assert migrated_constraints["fk_order_items_product_item_id_product_items"] == (
         "FOREIGN KEY (product_item_id) REFERENCES product_items(id) ON DELETE RESTRICT"

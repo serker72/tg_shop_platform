@@ -713,13 +713,16 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     The test wires the relay with the production ``RELAY_QUEUES`` constant and a real
     broker (no FakeBroker/direct publish) and asserts both queues are relayed.
     """
+    from app.entrypoints.bot_worker.billing import BILLING_QUEUE_ARGUMENTS
     from app.entrypoints.bot_worker.mailings import MAILING_QUEUE_ARGUMENTS
     from app.entrypoints.bot_worker.scheduler import RELAY_QUEUES
+    from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
     from app.modules.mailings.publisher import MAILING_COMMAND_TYPE, MAILING_QUEUE
     from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE
 
     assert OUTBOX_QUEUE in RELAY_QUEUES
     assert MAILING_QUEUE in RELAY_QUEUES
+    assert BILLING_EVENTS_QUEUE in RELAY_QUEUES
 
     guarded_rabbit_url(settings)
     broker = guarded_rabbit_broker(build_rabbit_broker(settings), settings)
@@ -730,6 +733,16 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     command_received: asyncio.Future[dict[str, str]] = loop.create_future()
     command_queue = f"test.relay.cmd.{uuid4().hex}"
     fanout = RabbitExchange(command_queue, type=ExchangeType.FANOUT, auto_delete=True)
+    billing_received: asyncio.Future[dict[str, str]] = loop.create_future()
+
+    @broker.subscriber(
+        RabbitQueue(
+            BILLING_EVENTS_QUEUE, durable=True, arguments=cast(Any, BILLING_QUEUE_ARGUMENTS)
+        )
+    )
+    async def consume_billing(body: dict[str, str], message: RabbitMessage) -> None:
+        if not billing_received.done():
+            billing_received.set_result(body)
 
     # Declare with the production DLQ arguments (as register_mailing_consumer does):
     # a bare declaration poisons the shared test broker queue - the production
@@ -756,6 +769,7 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     )
     mailing_id = str(uuid4())
     command_key = uuid4().hex
+    billing_key = str(uuid4())
     traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
     async with broker:
         await broker.start()
@@ -781,18 +795,27 @@ async def test_relay_production_queues_relay_mailings_and_commands(
                     idempotency_key=command_key,
                     queue=OUTBOX_QUEUE,
                 )
+                await append_outbox(
+                    outbox,
+                    session,
+                    payload={"payment_id": billing_key},
+                    headers={"content-type": "application/json", "x-event-type": "PAYMENT_PAID"},
+                    idempotency_key=billing_key,
+                    queue=BILLING_EVENTS_QUEUE,
+                )
                 await session.commit()
-            # ==2 assumes no foreign rows for these queues (low risk, accepted in review).
-            assert await relay.run_once() == 2
+            # ==3 assumes no foreign rows for these queues (low risk, accepted in review).
+            assert await relay.run_once() == 3
             mailing_body, mailing_headers = await asyncio.wait_for(mailing_received, 5)
             assert mailing_body == {"mailing_id": mailing_id}
             assert mailing_headers["x-command-type"] == MAILING_COMMAND_TYPE
             assert str(mailing_headers["traceparent"]).split("-")[1] == traceparent.split("-")[1]
             assert await asyncio.wait_for(command_received, 5) == {"kind": "START_BOT"}
+            assert await asyncio.wait_for(billing_received, 5) == {"payment_id": billing_key}
             async with engine.connect() as conn:
                 remaining = await conn.scalar(
                     select(outbox_messages.c.id).where(
-                        outbox_messages.c.timer_id.in_([mailing_id, command_key])
+                        outbox_messages.c.timer_id.in_([mailing_id, command_key, billing_key])
                     )
                 )
             assert remaining is None
@@ -800,6 +823,6 @@ async def test_relay_production_queues_relay_mailings_and_commands(
             async with engine.begin() as conn:
                 await conn.execute(
                     outbox_messages.delete().where(
-                        outbox_messages.c.timer_id.in_([mailing_id, command_key])
+                        outbox_messages.c.timer_id.in_([mailing_id, command_key, billing_key])
                     )
                 )

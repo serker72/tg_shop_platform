@@ -21,6 +21,10 @@ from app.core.scheduler import (
     SchedulerStats,
     TaskRegistry,
 )
+from app.entrypoints.bot_worker.billing import (
+    declare_billing_topology,
+    register_billing_consumer,
+)
 from app.entrypoints.bot_worker.commands import (
     InMemoryCommandDeduplicator,
     declare_bot_command_topology,
@@ -30,6 +34,8 @@ from app.entrypoints.bot_worker.mailings import (
     declare_mailing_topology,
     register_mailing_consumer,
 )
+from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
+from app.modules.billing.tasks import register_billing_tasks
 from app.modules.bot_manager.commands import BOT_COMMAND_EXCHANGE, BOT_COMMAND_FANOUT
 from app.modules.bot_manager.tasks import register_proxy_tasks
 from app.modules.bot_manager.worker import BotWorker
@@ -43,7 +49,7 @@ BOT_RUNTIME_READINESS = "bot_runtime"
 #: Every queue the single production relay must fetch (task-18 step 14 regression):
 #: bot.commands (fanout via ``exchanges``) AND bot.mailings (durable shared queue,
 #: direct publish). Omitting bot.mailings left mailing outbox rows unclaimed forever.
-RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE)
+RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE, BILLING_EVENTS_QUEUE)
 
 
 @asynccontextmanager
@@ -107,6 +113,10 @@ async def scheduler_component(
     register_proxy_tasks(
         registry, broker, settings=settings, session_factory=session_factory, redis=redis
     )
+    outbox_broker = await ctx.container.get(OutboxBroker)
+    register_billing_tasks(
+        registry, broker, settings=settings, session_factory=session_factory, outbox=outbox_broker
+    )
     stats = SchedulerStats()
     ctx.metrics.registry.register(SchedulerCollector(stats, registry.names))
     # RabbitBroker.__aenter__ only connects; it does not start subscribers.
@@ -136,8 +146,12 @@ async def scheduler_component(
             storage=await ctx.container.get(StorageService),
             metrics=MailingsMetrics(ctx.metrics.registry),
         )
+        # Billing events (task-09): durable shared queue + DLQ, registered before
+        # broker.start() and NOT gated by bot_runtime (same rule as mailings).
+        await declare_billing_topology(broker)
+        register_billing_consumer(broker, session_factory=session_factory)
         relay = SharedOutboxRelay(
-            outbox_broker=await ctx.container.get(OutboxBroker),
+            outbox_broker=outbox_broker,
             rabbit_broker=broker,
             engine=await ctx.container.get(AsyncEngine),
             queues=RELAY_QUEUES,

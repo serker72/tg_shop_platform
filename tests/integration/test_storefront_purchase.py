@@ -399,7 +399,9 @@ async def test_topup_remains_stub(session: AsyncSession) -> None:
     dispatcher, bot = _dispatcher(session), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
-    assert answers and answers[-1].text == "Пополнение баланса будет доступно в следующей версии."
+    assert answers and answers[-1].text == "Пополнение баланса"
+    edits = _only(bot, EditMessageText)
+    assert edits and "Выберите сумму пополнения" in edits[-1].text
 
 
 async def test_stale_confirm_cannot_buy_at_new_price(

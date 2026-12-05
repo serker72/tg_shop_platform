@@ -433,8 +433,8 @@ async def test_group_chat_is_ignored(session: AsyncSession) -> None:
     assert bot.await_args_list == []
 
 
-async def test_buy_opens_quantity_and_topup_is_stub(session: AsyncSession) -> None:
-    """task-08 replaced the buy stub; the top-up stub stays until task-09."""
+async def test_buy_opens_quantity_and_topup_menu(session: AsyncSession) -> None:
+    """task-08 replaced the buy stub; task-09 replaced the top-up stub with a menu."""
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
     dispatcher, bot = _dispatcher(session), _bot()
@@ -445,7 +445,9 @@ async def test_buy_opens_quantity_and_topup_is_stub(session: AsyncSession) -> No
     assert edits and "Выберите количество" in edits[-1].text
     await _feed(dispatcher, bot, _callback_update(SF_TOPUP_CALLBACK), tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
-    assert answers[-1].text == "Пополнение баланса будет доступно в следующей версии."
+    assert answers[-1].text == "Пополнение баланса"
+    edits = _only(bot, EditMessageText)
+    assert edits and "Выберите сумму пополнения" in edits[-1].text
 
 
 async def test_client_language_and_shop_default(session: AsyncSession) -> None:

@@ -1,0 +1,170 @@
+"""BTCPay settings dialog in the shop card (task-09, accounting.manage).
+
+Every getter/handler re-checks ``accounting.manage`` on the server (forged
+callbacks reach hidden buttons). Secrets are shown masked and never stored in
+FSM/dialog data beyond the single input message; the DB column is encrypted.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from uuid import UUID
+
+from aiogram.enums import ParseMode
+from aiogram.types import Message
+from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.widgets.input import TextInput
+from aiogram_dialog.widgets.kbd import Button, Column, SwitchTo
+from aiogram_dialog.widgets.text import Format
+
+from app.core.i18n import gettext as _
+from app.modules.billing.presentation.tg_master.states import BillingSG
+from app.modules.billing.topup import PaymentSettingsService
+from app.modules.iam.permissions import ACCOUNTING_MANAGE
+from app.modules.iam.presentation.tg_master.common import snapshot_of
+from app.shared_kernel.presentation.tg_master.common import resolve
+
+
+def _tenant_id(manager: DialogManager) -> UUID | None:
+    data: Any = manager.start_data
+    raw = data.get("tenant_id") if isinstance(data, dict) else None
+    try:
+        return UUID(str(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _allowed(manager: DialogManager) -> bool:
+    return snapshot_of(manager).decide(ACCOUNTING_MANAGE).allowed
+
+
+async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _("Недостаточно прав для этого действия."), "can_edit": False}
+    tenant_id = _tenant_id(dialog_manager)
+    service = await resolve(dialog_manager, PaymentSettingsService)
+    row = await service.get(tenant_id) if tenant_id is not None else None
+    if row is None:
+        return {
+            "text": _("BTCPay не настроен. Заполните URL, Store ID и API-ключ."),
+            "can_edit": True,
+            "toggle": _("Включить"),
+        }
+    lines = [
+        _("BTCPay: {state}").format(state=_("включён") if row.is_enabled else _("выключен")),
+        f"URL: {row.url or '—'}",
+        f"Store ID: {row.store_id or '—'}",
+        f"API key: {'••••' + row.api_key[-4:] if row.api_key else '—'}",
+        _("Комиссия: {fee}%").format(fee=row.fee_percent),
+    ]
+    return {
+        "text": "\n".join(lines),
+        "can_edit": True,
+        "toggle": _("Выключить") if row.is_enabled else _("Включить"),
+    }
+
+
+async def input_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _("Недостаточно прав для этого действия.")}
+    return {"text": _("Введите значение сообщением:")}
+
+
+async def _save(manager: DialogManager, **fields: Any) -> None:
+    if not _allowed(manager):
+        return
+    tenant_id = _tenant_id(manager)
+    if tenant_id is None:
+        return
+    service = await resolve(manager, PaymentSettingsService)
+    await service.upsert(tenant_id, **fields)
+    await manager.switch_to(BillingSG.menu)
+
+
+async def on_url(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, url=value.strip())
+
+
+async def on_store(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, store_id=value.strip())
+
+
+async def on_key(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, api_key=value.strip())
+
+
+async def on_secret(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, webhook_secret=value.strip())
+
+
+async def on_fee(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    try:
+        fee = Decimal(value.strip().replace(",", "."))
+    except InvalidOperation:
+        return
+    if not Decimal("0") <= fee <= Decimal("100"):
+        return
+    await _save(manager, fee_percent=fee)
+
+
+async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    tenant_id = _tenant_id(manager)
+    if tenant_id is None:
+        return
+    service = await resolve(manager, PaymentSettingsService)
+    row = await service.get(tenant_id)
+    if row is not None:
+        await service.upsert(tenant_id, is_enabled=not row.is_enabled)
+
+
+def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
+    return Window(
+        Format("{text}"),
+        TextInput(id=widget_id, type_factory=str, on_success=on_success),
+        SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BillingSG.menu),
+        state=state,
+        parse_mode=ParseMode.HTML,
+        getter=input_getter,
+    )
+
+
+def billing_dialog() -> Dialog:
+    """New Dialog instance (a dialog router can be included only once)."""
+    return Dialog(
+        Window(
+            Format("{text}"),
+            Column(
+                SwitchTo(Format(_("URL")), id="b_url", state=BillingSG.url_input, when="can_edit"),
+                SwitchTo(
+                    Format(_("Store ID")),
+                    id="b_store",
+                    state=BillingSG.store_input,
+                    when="can_edit",
+                ),
+                SwitchTo(
+                    Format(_("API-ключ")), id="b_key", state=BillingSG.key_input, when="can_edit"
+                ),
+                SwitchTo(
+                    Format(_("Webhook secret")),
+                    id="b_secret",
+                    state=BillingSG.secret_input,
+                    when="can_edit",
+                ),
+                SwitchTo(
+                    Format(_("Комиссия %")), id="b_fee", state=BillingSG.fee_input, when="can_edit"
+                ),
+                Button(Format("{toggle}"), id="b_toggle", on_click=on_toggle, when="can_edit"),
+            ),
+            state=BillingSG.menu,
+            parse_mode=ParseMode.HTML,
+            getter=menu_getter,
+        ),
+        _input_window(BillingSG.url_input, "b_url_in", on_url),
+        _input_window(BillingSG.store_input, "b_store_in", on_store),
+        _input_window(BillingSG.key_input, "b_key_in", on_key),
+        _input_window(BillingSG.secret_input, "b_secret_in", on_secret),
+        _input_window(BillingSG.fee_input, "b_fee_in", on_fee),
+    )

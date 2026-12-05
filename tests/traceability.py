@@ -544,6 +544,19 @@ _ITEMS: tuple[Requirement, ...] = (
         "test_storefront_purchase.py (UI покупки/баланса). Пополнение — task-09.",
     ),
     Requirement(
+        "R-III.2",
+        "Пополнение баланса через BTCPay (polling)",
+        "Инвойс создаётся через BTCPay Greenfield и подтверждается поллингом без вебхуков: "
+        "PENDING→PAID зачисляется через неизменяемый леджер в одной транзакции с outbox "
+        "billing.events (idempotency_key=payment); EXPIRED/FAILED без кредита; ключи "
+        "магазина зашифрованы; пополнение не оплачивает заказ.",
+        "Веха III task-09: test_btcpay_provider.py (mock httpx: успех/таймаут/4xx/5xx, "
+        "статусы, fee-округление), test_billing_payments.py (идемпотентный PAID, "
+        "атомарность с outbox, EXPIRED, polling, tenant-изоляция, шифрование, FK RESTRICT), "
+        "test_storefront_topup.py (UI), test_shared_outbox.py (relay billing.events), "
+        "test_orders_billing_models.py (model_check).",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "

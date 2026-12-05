@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-05 18:15+0300\n"
+"POT-Creation-Date: 2026-12-05 18:49+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -37,6 +37,16 @@ msgstr ""
 msgid "7 д"
 msgstr ""
 
+msgid "API-ключ"
+msgstr ""
+
+msgid "BTCPay не настроен. Заполните URL, Store ID и API-ключ."
+msgstr ""
+
+#, python-brace-format
+msgid "BTCPay: {state}"
+msgstr ""
+
 msgid "Master"
 msgstr ""
 
@@ -45,6 +55,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Slug: {slug}"
+msgstr ""
+
+msgid "Store ID"
 msgstr ""
 
 msgid "TTL кэша прав (сек.)"
@@ -59,10 +72,16 @@ msgstr ""
 msgid "Telegram отклонил токен."
 msgstr ""
 
+msgid "URL"
+msgstr ""
+
 msgid "URL кнопки недействителен — замените URL кнопки."
 msgstr ""
 
 msgid "Username"
+msgstr ""
+
+msgid "Webhook secret"
 msgstr ""
 
 #, python-brace-format
@@ -100,6 +119,9 @@ msgid "Активность: вкл/выкл"
 msgstr ""
 
 msgid "Архивировать можно только доступную единицу."
+msgstr ""
+
+msgid "Баланс пополнен!"
 msgstr ""
 
 #, python-brace-format
@@ -203,6 +225,9 @@ msgstr ""
 msgid "Введите город, IANA zone или смещение (например +2)"
 msgstr ""
 
+msgid "Введите значение сообщением:"
+msgstr ""
+
 #, python-brace-format
 msgid ""
 "Введите максимум ботов на прокси (только цифры, ≥ 1). Действует также "
@@ -266,6 +291,9 @@ msgstr ""
 msgid "Вернуть прокси в активный пул?"
 msgstr ""
 
+msgid "Включить"
+msgstr ""
+
 msgid "Включить глобальную модерацию"
 msgstr ""
 
@@ -325,6 +353,9 @@ msgstr ""
 msgid "Выберите раздел"
 msgstr ""
 
+msgid "Выберите сумму пополнения:"
+msgstr ""
+
 msgid "Выберите тип кнопки:"
 msgstr ""
 
@@ -339,6 +370,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Выбрано: {count}"
+msgstr ""
+
+msgid "Выключить"
 msgstr ""
 
 msgid "Выключить глобальную модерацию"
@@ -506,6 +540,15 @@ msgstr ""
 msgid "Изменить"
 msgstr ""
 
+msgid "Инвойс истёк. Создайте новый."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Инвойс создан. Оплатите по ссылке:\n"
+"{url}"
+msgstr ""
+
 #, python-brace-format
 msgid "Использовать {limit}"
 msgstr ""
@@ -568,6 +611,13 @@ msgstr ""
 
 #, python-brace-format
 msgid "Количество: {count}"
+msgstr ""
+
+msgid "Комиссия %"
+msgstr ""
+
+#, python-brace-format
+msgid "Комиссия: {fee}%"
 msgstr ""
 
 msgid "Конец периода"
@@ -906,6 +956,9 @@ msgstr ""
 msgid "Одобрить"
 msgstr ""
 
+msgid "Ожидает оплаты…"
+msgstr ""
+
 msgid "Операция недоступна."
 msgstr ""
 
@@ -1070,6 +1123,12 @@ msgstr ""
 msgid "Персональные права сотрудника {id}"
 msgstr ""
 
+msgid "Платёж не найден."
+msgstr ""
+
+msgid "Платёжный провайдер недоступен, попробуйте позже."
+msgstr ""
+
 msgid "Подкатегории"
 msgstr ""
 
@@ -1150,6 +1209,9 @@ msgstr ""
 msgid "Пополнение баланса будет доступно в следующей версии."
 msgstr ""
 
+msgid "Пополнение сейчас недоступно."
+msgstr ""
+
 msgid "Пополнить баланс"
 msgstr ""
 
@@ -1219,6 +1281,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Причина: от 1 до {max} символов."
+msgstr ""
+
+msgid "Проверить оплату"
 msgstr ""
 
 msgid "Проданная единица неизменяема."
@@ -1734,6 +1799,9 @@ msgstr ""
 msgid "включены"
 msgstr ""
 
+msgid "включён"
+msgstr ""
+
 msgid "все магазины"
 msgstr ""
 
@@ -1742,6 +1810,9 @@ msgid "выдал: {who}"
 msgstr ""
 
 msgid "выкл"
+msgstr ""
+
+msgid "выключен"
 msgstr ""
 
 msgid "выключена"

@@ -22,6 +22,7 @@ from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
 from app.entrypoints.master_bot.texts import Texts
+from app.modules.billing.presentation.tg_master import BillingSG, billing_dialog
 from app.modules.bot_manager.presentation.tg_master import bots_dialog
 from app.modules.bot_manager.presentation.tg_master.proxies import proxies_dialog
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG, ProxiesSG
@@ -191,6 +192,8 @@ async def _outside_secret_input(message: Message, **data: Any) -> bool:
         BotsSG.replace_token,
         ProxiesSG.add_url,
         MailingsSG.create_media,
+        BillingSG.key_input,
+        BillingSG.secret_input,
     )
 
 
@@ -211,5 +214,6 @@ def build_menu_router() -> Router:
     router.include_router(mailings_dialog())
     router.include_router(catalog_dialog())
     router.include_router(items_dialog())
+    router.include_router(billing_dialog())
     router.callback_query.register(_preview_stub, F.data.startswith("preview_btn:"))
     return router

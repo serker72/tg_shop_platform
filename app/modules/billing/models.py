@@ -17,6 +17,7 @@ import uuid
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -24,12 +25,14 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared_kernel.domain.base_entity import BaseEntity, BusinessEntity
 from app.shared_kernel.infrastructure.database import Base
+from app.shared_kernel.infrastructure.encrypted_string import EncryptedString
 
 __all__ = [
     "BALANCE_TRANSACTION_TYPES",
@@ -39,6 +42,9 @@ __all__ = [
     "REFERENCE_PREFIXES",
     "Balance",
     "BalanceTransaction",
+    "PAYMENT_STATUSES",
+    "Payment",
+    "TenantPaymentSettings",
     "ledger_reference",
 ]
 
@@ -140,3 +146,86 @@ class BalanceTransaction(BaseEntity, Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     currency: Mapped[str] = mapped_column(Text, nullable=False)
     reference: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+#: ``payments.status`` values (task-09): PENDING -> PAID / EXPIRED / FAILED.
+PAYMENT_STATUSES: tuple[str, ...] = ("PENDING", "PAID", "EXPIRED", "FAILED")
+
+
+class Payment(BusinessEntity, Base):
+    """A BTCPay top-up invoice. ``amount`` is the credited sum (the fee is added
+    on top in the invoice total); UNIQUE ``(tenant_id, provider, external_id)``
+    blocks a duplicate invoice import. A top-up never pays an order."""
+
+    __tablename__ = "payments"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "provider", "external_id"),
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint("fee_percent >= 0 AND fee_percent <= 100", name="fee_percent_range"),
+        CheckConstraint("currency IN ('RUB', 'USD', 'EUR')", name="currency"),
+        CheckConstraint("status IN ('PENDING', 'PAID', 'EXPIRED', 'FAILED')", name="status"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(
+        Text, nullable=False, default="btcpay", server_default=text("'btcpay'")
+    )
+    external_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    fee_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0"), server_default=text("0")
+    )
+    currency: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="PENDING", server_default=text("'PENDING'"), index=True
+    )
+    checkout_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TenantPaymentSettings(BusinessEntity, Base):
+    """Per-tenant BTCPay credentials (``accounting.manage`` gates edits).
+
+    ``api_key`` / ``webhook_secret`` are :class:`EncryptedString` columns: the DB
+    stores ciphertext, never plaintext; secrets never enter logs or FSM data.
+    """
+
+    __tablename__ = "tenant_payment_settings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "provider"),
+        CheckConstraint("fee_percent >= 0 AND fee_percent <= 100", name="fee_percent_range"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(
+        Text, nullable=False, default="btcpay", server_default=text("'btcpay'")
+    )
+    url: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    store_id: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    api_key: Mapped[str] = mapped_column(
+        EncryptedString, nullable=False, default="", server_default=text("''")
+    )
+    webhook_secret: Mapped[str | None] = mapped_column(EncryptedString, nullable=True)
+    fee_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0"), server_default=text("0")
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )

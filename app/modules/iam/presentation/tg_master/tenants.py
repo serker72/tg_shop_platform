@@ -702,6 +702,13 @@ def _back(state: Any, widget_id: str) -> SwitchTo:
     return SwitchTo(Format("{btn_back}"), id=widget_id, state=state)
 
 
+async def on_btcpay(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    """Open the BTCPay settings dialog (accounting.manage is re-checked there)."""
+    from app.modules.billing.presentation.tg_master.states import BillingSG
+
+    await manager.start(BillingSG.menu, data={"tenant_id": manager.dialog_data.get("tenant_id")})
+
+
 def _select(widget_id: str, items: str, on_click: Any) -> Select[str]:
     return Select(
         Format("{item[1]}"),
@@ -760,6 +767,7 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 Button(Format("{btn_bots}"), id="t_bots", on_click=on_bots, when="can_bots"),
+                Button(Format("💳 BTCPay"), id="t_btcpay", on_click=on_btcpay),
                 Button(
                     Format("{btn_mailings}"),
                     id="t_mailings",

@@ -1027,7 +1027,160 @@ def build_catalog_router(
 
     router.message.register(catalog_command, Command("catalog"))
     router.callback_query.register(open_sections, F.data == SF_SECTIONS_CALLBACK)
-    router.callback_query.register(topup_stub, F.data == SF_TOPUP_CALLBACK)
+
+    def _outbox_for(current: Any) -> Any:
+        """Outbox broker for the session's engine (sessions may be bound to a
+        Connection in tests - ``get_bind()`` always yields the sync Engine)."""
+        from sqlalchemy.ext.asyncio import AsyncEngine
+
+        from app.shared_kernel.infrastructure.outbox import build_outbox_broker
+
+        bind = current.get_bind()
+        if isinstance(bind, AsyncEngine):
+            return build_outbox_broker(bind)
+        # sync Engine (has .url) or Connection (fall back to its .engine)
+        sync_engine = bind if hasattr(bind, "url") else bind.engine
+        return build_outbox_broker(AsyncEngine(sync_engine))
+
+    async def topup_menu(callback: CallbackQuery, **data: Any) -> None:
+        from app.modules.storefront.presentation.tg_client.keyboards import (
+            PROFILE_CALLBACK as _PROFILE,
+        )
+
+        tenant_id = data.get("tenant_id")
+        if tenant_id is None or callback.message is None:
+            await callback.answer()
+            return
+        from app.modules.catalog.service_storefront import StorefrontService
+
+        async with session_factory() as gate_session:
+            gate_ctx = await StorefrontService(gate_session).context(tenant_id)
+        if gate_ctx is None:
+            await callback.answer(_("Недоступно."))
+            return
+        await callback.answer(_("Пополнение баланса"))
+        rows = [
+            [
+                InlineKeyboardButton(text=str(amount), callback_data=f"sf:topupamt:{amount}")
+                for amount in (100, 500, 1000)
+            ],
+            [InlineKeyboardButton(text=_("Назад"), callback_data=_PROFILE)],
+        ]
+        await callback.message.edit_text(  # type: ignore[union-attr]
+            _("Выберите сумму пополнения:"),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+
+    async def _topup_customer(session: Any, tenant_id: Any, telegram_user_id: int) -> Any:
+        from uuid import uuid4 as _uuid4
+
+        from sqlalchemy import select as _select
+        from sqlalchemy.dialects.postgresql import insert as _insert
+
+        from app.modules.bot_manager.models import Customer as _Customer
+
+        await session.scalar(
+            _insert(_Customer)
+            .values(id=_uuid4(), tenant_id=tenant_id, telegram_user_id=telegram_user_id)
+            .on_conflict_do_nothing(constraint="uq_customers_tenant_id_telegram_user_id")
+            .returning(_Customer.id)
+        )
+        return await session.scalar(
+            _select(_Customer).where(
+                _Customer.tenant_id == tenant_id,
+                _Customer.telegram_user_id == telegram_user_id,
+            )
+        )
+
+    async def topup_amount(callback: CallbackQuery, **data: Any) -> None:
+        from app.modules.billing.providers.base import ProviderError
+        from app.modules.billing.topup import TopupService
+        from app.modules.logging.audit import SqlAuditLogger
+
+        tenant_id = data.get("tenant_id")
+        raw = (callback.data or "").removeprefix("sf:topupamt:")
+        if tenant_id is None or callback.message is None or not raw.isdigit():
+            await callback.answer()
+            return
+        await callback.answer()
+        try:
+            async with session_factory.begin() as session:
+                customer = await _topup_customer(session, tenant_id, callback.from_user.id)
+                service = TopupService(
+                    session,
+                    outbox=_outbox_for(session),
+                    audit=SqlAuditLogger(),
+                )
+                payment = await service.create_topup(tenant_id, customer.id, Decimal(raw))
+        except DomainError:
+            await callback.message.answer(_("Пополнение сейчас недоступно."))
+            return
+        except ProviderError:
+            await callback.message.answer(_("Платёжный провайдер недоступен, попробуйте позже."))
+            return
+        await callback.message.answer(
+            _("Инвойс создан. Оплатите по ссылке:\n{url}").format(url=payment.checkout_url),
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text=_("Проверить оплату"),
+                            callback_data=f"sf:topupchk:{payment.id.hex}",
+                        )
+                    ]
+                ]
+            ),
+        )
+
+    async def topup_check(callback: CallbackQuery, **data: Any) -> None:
+        from app.modules.billing.providers.base import ProviderError
+        from app.modules.billing.topup import PaymentSettingsService, TopupService, build_provider
+        from app.modules.logging.audit import SqlAuditLogger
+
+        tenant_id = data.get("tenant_id")
+        raw = (callback.data or "").removeprefix("sf:topupchk:")
+        if tenant_id is None or callback.message is None:
+            await callback.answer()
+            return
+        try:
+            payment_id = UUID(hex=raw)
+        except ValueError:
+            await callback.answer(_("Недоступно."))
+            return
+        await callback.answer()
+        async with session_factory.begin() as session:
+            service = TopupService(
+                session,
+                outbox=_outbox_for(session),
+                audit=SqlAuditLogger(),
+            )
+            payment = await service.get_payment(tenant_id, payment_id)
+            if payment is None:
+                await callback.message.answer(_("Платёж не найден."))
+                return
+            if payment.status == "PENDING" and payment.external_id is not None:
+                settings = await PaymentSettingsService(session).get(tenant_id)
+                if settings is not None:
+                    try:
+                        status = await build_provider(settings).get_status(payment.external_id)
+                    except ProviderError:
+                        status = "PENDING"
+                    if status == "PAID":
+                        await service.confirm_paid(payment.id)
+                        payment = await service.get_payment(tenant_id, payment_id)
+                    elif status in ("EXPIRED", "FAILED"):
+                        await service.mark_final(payment.id, status)
+                        payment = await service.get_payment(tenant_id, payment_id)
+        if payment is not None and payment.status == "PAID":
+            await callback.message.answer(_("Баланс пополнен!"))
+        elif payment is not None and payment.status in ("EXPIRED", "FAILED"):
+            await callback.message.answer(_("Инвойс истёк. Создайте новый."))
+        else:
+            await callback.message.answer(_("Ожидает оплаты…"))
+
+    router.callback_query.register(topup_menu, F.data == SF_TOPUP_CALLBACK)
+    router.callback_query.register(topup_amount, F.data.startswith("sf:topupamt:"))
+    router.callback_query.register(topup_check, F.data.startswith("sf:topupchk:"))
     router.callback_query.register(open_sections, F.data.startswith(SF_SECTIONS_PAGE_PREFIX))
     router.callback_query.register(buy_start, F.data.startswith(SF_BUY_PREFIX))
     router.callback_query.register(buy_quantity, F.data.startswith(SF_BUY_QTY_PREFIX))
