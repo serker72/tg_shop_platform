@@ -51,6 +51,8 @@ _log = structlog.get_logger(__name__)
 
 TOPUP_MIN_AMOUNT = Decimal("1.00")
 TOPUP_MAX_AMOUNT = Decimal("100000.00")
+#: WW7: the "waiting for a manual amount" state expires after 5 minutes.
+TOPUP_INPUT_TTL_SECONDS = 300
 
 
 def build_provider(
@@ -119,7 +121,11 @@ class TopupService:
         self._balances = BalanceService(session)
 
     async def create_topup(self, tenant_id: UUID, customer_id: UUID, amount: Decimal) -> Payment:
-        if not isinstance(amount, Decimal) or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
+        if (
+            not isinstance(amount, Decimal)
+            or not amount.is_finite()
+            or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT
+        ):
             raise ValidationError("Top-up amount out of range", code="invalid_amount")
         # D10: server-side storefront gate (tenant active + store open).
         if await StorefrontService(self._session).context(tenant_id) is None:
@@ -172,8 +178,12 @@ class TopupService:
     def _expected_total(self, payment: Payment) -> Decimal:
         return payment.amount + compute_fee(payment.amount, payment.fee_percent)
 
-    async def confirm_paid(self, payment_id: UUID, *, invoice: InvoiceInfo | None = None) -> bool:
-        """Idempotent credit in ONE transaction; invoice verification per D3/D5/D11."""
+    async def confirm_paid(self, payment_id: UUID, *, invoice: InvoiceInfo) -> bool:
+        """Idempotent credit in ONE transaction; invoice verification per D3/D5/D11.
+
+        ``invoice`` is mandatory (WW8): every production caller passes the
+        provider snapshot, so the verification can never be bypassed.
+        """
         payment = await self._session.scalar(
             select(Payment)
             .where(Payment.id == payment_id)
@@ -184,39 +194,37 @@ class TopupService:
             return False
         paid_late = (
             payment.status == "EXPIRED"
-            and invoice is not None
             and invoice.status == "PAID"
             and invoice.additional_status == "PaidLate"
         )
         if payment.status != "PENDING" and not paid_late:
             return False
-        if invoice is not None:
-            expected = self._expected_total(payment)
-            if invoice.amount != expected or invoice.currency != payment.currency:
-                _log.warning(
-                    "topup_invoice_mismatch",
-                    payment_id=str(payment.id),
-                    expected_amount=str(expected),
-                    invoice_amount=str(invoice.amount),
-                    expected_currency=payment.currency,
-                    invoice_currency=invoice.currency,
-                )
-                payment.raw_payload = invoice.raw
-                await self._session.commit()
-                return False
-            if invoice.additional_status == "PaidPartial" or (
-                invoice.paid_amount is not None and invoice.paid_amount != expected
-            ):
-                _log.warning(
-                    "topup_paid_partial",
-                    payment_id=str(payment.id),
-                    expected_amount=str(expected),
-                    paid_amount=str(invoice.paid_amount),
-                    additional_status=invoice.additional_status,
-                )
-                payment.raw_payload = invoice.raw
-                await self._session.commit()
-                return False
+        expected = self._expected_total(payment)
+        if invoice.amount != expected or invoice.currency != payment.currency:
+            _log.warning(
+                "topup_invoice_mismatch",
+                payment_id=str(payment.id),
+                expected_amount=str(expected),
+                invoice_amount=str(invoice.amount),
+                expected_currency=payment.currency,
+                invoice_currency=invoice.currency,
+            )
+            payment.raw_payload = invoice.raw
+            await self._session.commit()
+            return False
+        if invoice.additional_status == "PaidPartial" or (
+            invoice.paid_amount is not None and invoice.paid_amount != expected
+        ):
+            _log.warning(
+                "topup_paid_partial",
+                payment_id=str(payment.id),
+                expected_amount=str(expected),
+                paid_amount=str(invoice.paid_amount),
+                additional_status=invoice.additional_status,
+            )
+            payment.raw_payload = invoice.raw
+            await self._session.commit()
+            return False
         tenant_currency = await self._session.scalar(
             select(TenantSettings.currency).where(TenantSettings.tenant_id == payment.tenant_id)
         )
@@ -231,8 +239,7 @@ class TopupService:
         try:
             payment.status = "PAID"
             payment.paid_at = func.now()
-            if invoice is not None:
-                payment.raw_payload = invoice.raw
+            payment.raw_payload = invoice.raw
             await self._balances.append(
                 tenant_id=payment.tenant_id,
                 customer_id=payment.customer_id,

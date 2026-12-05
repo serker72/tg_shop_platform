@@ -28,6 +28,7 @@ from app.modules.billing.models import Balance, Payment
 from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
 from app.modules.bot_manager.models import Bot as ShopBot
 from app.modules.bot_manager.models import Customer
+from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
 
 BILLING_DLQ: Final = "billing.events.dlq"
@@ -56,6 +57,7 @@ async def _notify_customer(
     session_factory: async_sessionmaker[AsyncSession],
     payment: Payment,
     bot_factory: BotFactory,
+    settings: Any = None,
 ) -> None:
     async with session_factory() as session:
         customer = await session.scalar(select(Customer).where(Customer.id == payment.customer_id))
@@ -75,6 +77,16 @@ async def _notify_customer(
             .order_by(ShopBot.created_at.asc())
             .limit(1)
         )
+        # W3: honour the shop bot's proxy (pattern of mailings.process_mailing).
+        proxy_url: str | None = None
+        if (
+            bot_row is not None
+            and settings is not None
+            and settings.proxy.tenants_use_proxy
+            and bot_row.proxy_id is not None
+        ):
+            proxy = await ProxyRepository(session).get(bot_row.proxy_id)
+            proxy_url = proxy.url if proxy is not None else None
     if customer is None or bot_row is None:
         _log.info("billing_notify_skipped", payment_id=str(payment.id))
         return
@@ -85,7 +97,7 @@ async def _notify_customer(
         currency=payment.currency,
         balance=balance if balance is not None else payment.amount,
     )
-    bot = bot_factory(bot_row.encrypted_token, None)
+    bot = bot_factory(bot_row.encrypted_token, proxy_url)
     try:
         await bot.send_message(customer.telegram_user_id, text)
     finally:
@@ -99,6 +111,7 @@ def register_billing_consumer(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     bot_factory: BotFactory | None = None,
+    settings: Any = None,
 ) -> Callable[[dict[str, Any], RabbitMessage], Awaitable[None]]:
     """Explicit ``handle(body, message)`` signature (FastStream 0.7.8 DI rule).
 
@@ -139,7 +152,7 @@ def register_billing_consumer(
         )
         if payment is not None and payment.status == "PAID":
             try:
-                await _notify_customer(session_factory, payment, factory)
+                await _notify_customer(session_factory, payment, factory, settings)
             except Exception:  # noqa: BLE001 - D4: delivery must not requeue the event
                 _log.warning("billing_notify_failed", payment_id=str(payment_id))
 

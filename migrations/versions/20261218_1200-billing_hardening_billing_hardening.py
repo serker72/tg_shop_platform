@@ -32,7 +32,9 @@ def upgrade() -> None:
         "payments",
         sa.Column("raw_payload", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     )
-    op.execute("UPDATE payments SET external_id = '' WHERE external_id IS NULL")
+    # WW5: a per-row placeholder avoids UNIQUE(tenant, provider, external_id)
+    # collisions when several legacy rows had NULL external_id.
+    op.execute("UPDATE payments SET external_id = 'pending:' || id::text WHERE external_id IS NULL")
     op.alter_column(
         "payments",
         "external_id",

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Payment, TenantPaymentSettings
@@ -35,6 +35,9 @@ POLL_BATCH_LIMIT: Final = 100
 PENDING_TTL_HOURS: Final = 25
 #: consecutive ProviderRejectedError responses before a PENDING row fails.
 REJECTED_STREAK_LIMIT: Final = 5
+#: W4: EXPIRED rows are re-polled for PaidLate only within this window measured
+#: from ``updated_at`` (the EXPIRED transition); older rows retire from polling.
+EXPIRED_POLL_WINDOW_HOURS: Final = 25
 
 _log = structlog.get_logger(__name__)
 
@@ -63,6 +66,28 @@ async def poll_pending_payments(
     client: httpx.AsyncClient | None = None,
 ) -> int:
     """One pass over PENDING/EXPIRED btcpay payments; returns PAID confirms."""
+    now = datetime.now(UTC)
+    # W1: zombie placeholders (crash between tx1 and tx2) never reach the
+    # provider; fail them locally once the TTL passed.
+    async with session_factory() as session:
+        zombies = (
+            await session.scalars(
+                select(Payment).where(
+                    Payment.provider == "btcpay",
+                    Payment.status == "PENDING",
+                    Payment.external_id.like("pending:%"),
+                    Payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS),
+                )
+            )
+        ).all()
+    for zombie in zombies:
+        try:
+            async with session_factory() as session:
+                service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                if await service.mark_final(zombie.id, "FAILED"):
+                    _log.warning("invoice_poll_ttl_failed", payment_id=str(zombie.id))
+        except Exception:
+            _log.exception("invoice_poll_payment_failed", payment_id=str(zombie.id))
     async with session_factory() as session:
         rows = (
             await session.execute(
@@ -74,7 +99,11 @@ async def poll_pending_payments(
                 )
                 .where(
                     Payment.provider == "btcpay",
-                    Payment.status.in_(("PENDING", "EXPIRED")),
+                    or_(
+                        Payment.status == "PENDING",
+                        (Payment.status == "EXPIRED")
+                        & (Payment.updated_at >= now - timedelta(hours=EXPIRED_POLL_WINDOW_HOURS)),
+                    ),
                     ~Payment.external_id.like("pending:%"),
                 )
                 .order_by(func.random())
@@ -84,7 +113,6 @@ async def poll_pending_payments(
     _log.debug("invoice_poll_batch", candidates=len(rows))
     owns_client = client is None
     poll_client = client or httpx.AsyncClient(timeout=httpx.Timeout(10.0))
-    now = datetime.now(UTC)
     confirmed = 0
     try:
         for payment, settings in rows:
@@ -125,7 +153,10 @@ async def poll_pending_payments(
                     payment_id=str(payment.id),
                     error=str(exc),
                 )
-                await _note_rejected(session_factory, payment.id)
+                try:
+                    await _note_rejected(session_factory, payment.id)
+                except Exception:
+                    _log.exception("invoice_poll_note_rejected_failed", payment_id=str(payment.id))
             except Exception:
                 _log.exception("invoice_poll_payment_failed", payment_id=str(payment.id))
     finally:

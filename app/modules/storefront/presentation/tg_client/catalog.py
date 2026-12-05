@@ -1038,6 +1038,8 @@ def build_catalog_router(
         if gate_ctx is None:
             await callback.answer(_("Недоступно."))
             return
+        # Opening the menu cancels a pending manual-amount wait (WW7).
+        _topup_input.pop((data.get("bot_id"), callback.from_user.id), None)
         await callback.answer(_("Пополнение баланса"))
         rows = [
             [
@@ -1073,41 +1075,52 @@ def build_catalog_router(
             )
         )
 
-    _topup_input: set[tuple[Any, int]] = set()
+    # WW7: waiting-for-amount state with a TTL (monotonic timestamp per user).
+    _topup_input: dict[tuple[Any, int], float] = {}
 
-    async def _do_topup(tenant_id: Any, user_id: int, amount: Decimal, reply: Any) -> None:
+    async def _do_topup(
+        tenant_id: Any, user_id: int, amount: Decimal, reply: Any, *, bot_id: Any = None
+    ) -> None:
         from app.modules.billing.providers.base import ProviderError
         from app.modules.billing.topup import TopupService
         from app.modules.logging.audit import SqlAuditLogger
 
+        key = (bot_id, user_id, "topup")
+        if key in _IN_FLIGHT:
+            await reply.answer(_("Пополнение уже обрабатывается…"))
+            return
+        _IN_FLIGHT.add(key)
         try:
-            async with session_factory.begin() as session:
-                customer = await _topup_customer(session, tenant_id, user_id)
-                service = TopupService(
-                    session,
-                    outbox=_outbox_for(session),
-                    audit=SqlAuditLogger(),
-                )
-                payment = await service.create_topup(tenant_id, customer.id, amount)
-        except DomainError:
-            await reply.answer(_("Пополнение сейчас недоступно."))
-            return
-        except ProviderError:
-            await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
-            return
-        await reply.answer(
-            _("Инвойс создан. Оплатите по ссылке:\n{url}").format(url=payment.checkout_url),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text=_("Проверить оплату"),
-                            callback_data=f"sf:topupchk:{payment.id.hex}",
-                        )
+            try:
+                async with session_factory.begin() as session:
+                    customer = await _topup_customer(session, tenant_id, user_id)
+                    service = TopupService(
+                        session,
+                        outbox=_outbox_for(session),
+                        audit=SqlAuditLogger(),
+                    )
+                    payment = await service.create_topup(tenant_id, customer.id, amount)
+            except DomainError:
+                await reply.answer(_("Пополнение сейчас недоступно."))
+                return
+            except ProviderError:
+                await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
+                return
+            await reply.answer(
+                _("Инвойс создан. Оплатите по ссылке:\n{url}").format(url=payment.checkout_url),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text=_("Проверить оплату"),
+                                callback_data=f"sf:topupchk:{payment.id.hex}",
+                            )
+                        ]
                     ]
-                ]
-            ),
-        )
+                ),
+            )
+        finally:
+            _IN_FLIGHT.discard(key)
 
     async def topup_amount(callback: CallbackQuery, **data: Any) -> None:
         tenant_id = data.get("tenant_id")
@@ -1116,30 +1129,38 @@ def build_catalog_router(
         if tenant_id is None or callback.message is None or not raw.isdigit():
             await callback.answer()
             return
-        key = (bot_id, callback.from_user.id, "topup")
-        if key in _IN_FLIGHT:
-            await callback.answer(_("Пополнение уже обрабатывается…"))
-            return
-        _IN_FLIGHT.add(key)
-        try:
-            await callback.answer()
-            await _do_topup(tenant_id, callback.from_user.id, Decimal(raw), callback.message)
-        finally:
-            _IN_FLIGHT.discard(key)
+        await callback.answer()
+        await _do_topup(
+            tenant_id, callback.from_user.id, Decimal(raw), callback.message, bot_id=bot_id
+        )
 
     async def topup_input_prompt(callback: CallbackQuery, **data: Any) -> None:
         bot_id = data.get("bot_id")
         if bot_id is None or callback.message is None:
             await callback.answer()
             return
-        _topup_input.add((bot_id, callback.from_user.id))
+        from time import monotonic
+
+        _topup_input[(bot_id, callback.from_user.id)] = monotonic()
         await callback.answer()
         await callback.message.answer(_("Введите сумму пополнения сообщением (от 1 до 100000):"))
 
     def _awaiting_topup(message: Message, **data: Any) -> bool:
+        from time import monotonic
+
+        from app.modules.billing.topup import TOPUP_INPUT_TTL_SECONDS
+
         bot_id = data.get("bot_id")
         user = message.from_user
-        return bot_id is not None and user is not None and (bot_id, user.id) in _topup_input
+        if bot_id is None or user is None:
+            return False
+        started = _topup_input.get((bot_id, user.id))
+        if started is None:
+            return False
+        if monotonic() - started > TOPUP_INPUT_TTL_SECONDS:
+            _topup_input.pop((bot_id, user.id), None)
+            return False
+        return True
 
     async def topup_custom_amount(message: Message, **data: Any) -> None:
         from decimal import InvalidOperation
@@ -1150,16 +1171,17 @@ def build_catalog_router(
         bot_id = data.get("bot_id")
         if tenant_id is None or message.from_user is None:
             return
-        _topup_input.discard((bot_id, message.from_user.id))
+        _topup_input.pop((bot_id, message.from_user.id), None)
         try:
             amount = Decimal((message.text or "").strip().replace(",", "."))
         except InvalidOperation:
             await message.answer(_("Некорректная сумма."))
             return
-        if not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
+        # W2: NaN/Infinity pass Decimal() but must never reach the comparisons.
+        if not amount.is_finite() or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
             await message.answer(_("Сумма должна быть от 1 до 100000."))
             return
-        await _do_topup(tenant_id, message.from_user.id, amount, message)
+        await _do_topup(tenant_id, message.from_user.id, amount, message, bot_id=bot_id)
 
     async def topup_check(callback: CallbackQuery, **data: Any) -> None:
         from app.modules.billing.providers.base import ProviderError

@@ -55,6 +55,7 @@ class FakeProvider:
         self.amount_override: Decimal | None = None
         self.currency_override: str | None = None
         self.reject = False
+        self.paid_override: Decimal | None = None
         self.created: dict[str, tuple[Decimal, str]] = {}
 
     async def create_invoice(
@@ -74,7 +75,7 @@ class FakeProvider:
             amount=self.amount_override if self.amount_override is not None else amount,
             currency=self.currency_override or currency,
             additional_status=self.additional,
-            paid_amount=amount,
+            paid_amount=self.paid_override if self.paid_override is not None else amount,
             raw={"status": self.status, "amount": str(amount)},
         )
 
@@ -301,7 +302,9 @@ async def test_confirm_atomicity_broken_outbox(
     maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(maker)
-    payment = await _create(maker, seed, FakeProvider(), monkeypatch)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    invoice = await fake.get_invoice(payment.external_id)
 
     class BrokenOutbox:
         async def publish(self, *args: Any, **kwargs: Any) -> None:
@@ -310,7 +313,7 @@ async def test_confirm_atomicity_broken_outbox(
     async with maker() as session:
         service = TopupService(session, outbox=BrokenOutbox(), audit=SqlAuditLogger())
         with pytest.raises(RuntimeError):
-            await service.confirm_paid(payment.id)
+            await service.confirm_paid(payment.id, invoice=invoice)
     async with maker() as session:
         status = await session.scalar(select(Payment.status).where(Payment.id == payment.id))
         assert status == "PENDING"
@@ -323,13 +326,15 @@ async def test_expired_no_credit(
     clean_db: AsyncEngine,
 ) -> None:
     seed = await _seed(maker)
-    payment = await _create(maker, seed, FakeProvider(), monkeypatch)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    invoice = await fake.get_invoice(payment.external_id)
     outbox = build_outbox_broker(clean_db)
     async with maker() as session:
         service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
         assert await service.mark_final(payment.id, "EXPIRED") is True
         assert await service.mark_final(payment.id, "EXPIRED") is False
-        assert await service.confirm_paid(payment.id) is False
+        assert await service.confirm_paid(payment.id, invoice=invoice) is False
     async with maker() as session:
         assert (await session.scalar(select(func.count()).select_from(BalanceTransaction))) == 0
 
@@ -585,6 +590,244 @@ async def test_consumer_notifies_customer(
     assert sent and sent[0][0] == 91001
     assert "Баланс пополнен" in sent[0][1]
     assert "100.00" in sent[0][1]
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_zombie_placeholder_ttl_no_http(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+
+    def _no_http(settings: Any, **kw: Any) -> Any:
+        raise AssertionError("HTTP must not be called for a zombie placeholder")
+
+    monkeypatch.setattr(topup_module, "build_provider", _no_http)
+    async with maker() as session:
+        zombie = Payment(
+            tenant_id=seed.tenant_id,
+            customer_id=seed.customer_id,
+            provider="btcpay",
+            external_id=f"pending:{uuid4()}",
+            amount=Decimal("10.00"),
+            fee_percent=Decimal("0"),
+            currency="RUB",
+            status="PENDING",
+            created_at=datetime.now(UTC) - timedelta(hours=26),
+        )
+        session.add(zombie)
+        await session.commit()
+        zombie_id = zombie.id
+    outbox = build_outbox_broker(clean_db)
+    assert await poll_pending_payments(maker, outbox=outbox) == 0
+    async with maker() as session:
+        status = await session.scalar(select(Payment.status).where(Payment.id == zombie_id))
+        assert status == "FAILED"
+
+
+async def test_old_expired_retired_from_polling(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    outbox = build_outbox_broker(clean_db)
+    async with maker() as session:
+        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+        await service.mark_final(payment.id, "EXPIRED")
+        await session.execute(
+            update(Payment)
+            .where(Payment.id == payment.id)
+            .values(updated_at=datetime.now(UTC) - timedelta(hours=26))
+        )
+        await session.commit()
+    fake.additional = "PaidLate"
+    assert await poll_pending_payments(maker, outbox=outbox) == 0
+    async with maker() as session:
+        status = await session.scalar(select(Payment.status).where(Payment.id == payment.id))
+        assert status == "EXPIRED"
+
+
+async def test_expired_paid_late_via_poller(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    outbox = build_outbox_broker(clean_db)
+    async with maker() as session:
+        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+        await service.mark_final(payment.id, "EXPIRED")
+    fake.additional = "PaidLate"
+    assert await poll_pending_payments(maker, outbox=outbox) == 1
+    assert await poll_pending_payments(maker, outbox=outbox) == 0
+    async with maker() as session:
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_paid_amount_mismatch_without_partial(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    fake.paid_override = Decimal("50.00")
+    invoice = await fake.get_invoice(payment.external_id)
+    async with maker() as session:
+        service = TopupService(
+            session, outbox=build_outbox_broker(clean_db_bind(session)), audit=SqlAuditLogger()
+        )
+        assert await service.confirm_paid(payment.id, invoice=invoice) is False
+    async with maker() as session:
+        assert (await session.scalar(select(func.count()).select_from(BalanceTransaction))) == 0
+
+
+async def test_rejected_streak_reset_on_success(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    outbox = build_outbox_broker(clean_db)
+    fake.reject = True
+    await poll_pending_payments(maker, outbox=outbox)
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.raw_payload is not None
+        assert row.raw_payload["rejected_streak"] == 1
+    fake.reject = False
+    fake.status = "New"
+    await poll_pending_payments(maker, outbox=outbox)
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PENDING"
+        assert row.raw_payload is None or "rejected_streak" not in row.raw_payload
+
+
+async def test_notify_failure_only_logs(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    invoice = await fake.get_invoice(payment.external_id)
+    outbox = build_outbox_broker(clean_db)
+    async with maker() as session:
+        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+        assert await service.confirm_paid(payment.id, invoice=invoice) is True
+        session.add(
+            ShopBot(
+                tenant_id=seed.tenant_id,
+                telegram_bot_id=777002,
+                encrypted_token="123456:TEST-TOKEN",
+                token_hash=uuid4().hex,
+            )
+        )
+        await session.commit()
+
+    class BrokenBot:
+        session = SimpleNamespace(close=AsyncMock())
+
+        async def send_message(self, chat_id: int, text: str) -> None:
+            raise RuntimeError("telegram down")
+
+    handler = register_billing_consumer(
+        RabbitBroker(), session_factory=maker, bot_factory=lambda token, proxy: BrokenBot()
+    )
+    await handler({"payment_id": str(payment.id)}, cast("Any", SimpleNamespace(headers={})))
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID"
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_transient_republish_is_persistent() -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    class FailingFactory:
+        def __call__(self) -> Any:
+            raise SQLAlchemyError("db down")
+
+    broker = RabbitBroker()
+    broker.publish = AsyncMock()  # type: ignore[method-assign]
+    handler = register_billing_consumer(
+        broker, session_factory=cast("Any", FailingFactory()), bot_factory=lambda t, p: None
+    )
+    await handler({"payment_id": str(uuid4())}, cast("Any", SimpleNamespace(headers={})))
+    broker.publish.assert_awaited_once()
+    call_args = broker.publish.await_args
+    assert call_args is not None
+    assert call_args.kwargs["persist"] is True
+
+
+async def test_notify_uses_bot_proxy(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    from app.modules.bot_manager.models import Proxy
+
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    invoice = await fake.get_invoice(payment.external_id)
+    outbox = build_outbox_broker(clean_db)
+    async with maker() as session:
+        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+        assert await service.confirm_paid(payment.id, invoice=invoice) is True
+        proxy = Proxy(url="http://proxy:8080", url_hash=uuid4().hex, max_bindings=5)
+        session.add(proxy)
+        await session.flush()
+        session.add(
+            ShopBot(
+                tenant_id=seed.tenant_id,
+                telegram_bot_id=777003,
+                encrypted_token="123456:TEST-TOKEN",
+                token_hash=uuid4().hex,
+                proxy_id=proxy.id,
+            )
+        )
+        await session.commit()
+    captured: list[tuple[str, str | None]] = []
+
+    class FakeBot:
+        session = SimpleNamespace(close=AsyncMock())
+
+        async def send_message(self, chat_id: int, text: str) -> None:
+            return None
+
+    def factory(token: str, proxy_url: str | None) -> Any:
+        captured.append((token, proxy_url))
+        return FakeBot()
+
+    handler = register_billing_consumer(
+        RabbitBroker(),
+        session_factory=maker,
+        bot_factory=factory,
+        settings=SimpleNamespace(proxy=SimpleNamespace(tenants_use_proxy=True)),
+    )
+    await handler({"payment_id": str(payment.id)}, cast("Any", SimpleNamespace(headers={})))
+    assert captured and captured[0][1] == "http://proxy:8080"
     async with clean_db.begin() as conn:
         await conn.execute(
             outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))

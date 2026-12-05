@@ -249,10 +249,8 @@ async def test_topup_in_flight_guard(
         await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
     finally:
         storefront_catalog._IN_FLIGHT.discard((BOT_ID, USER.id, "topup"))
-    from aiogram.methods import AnswerCallbackQuery
-
-    answers = _only(bot, AnswerCallbackQuery)
-    assert answers and "уже обрабатывается" in (answers[-1].text or "")
+    sends = _only(bot, SendMessage)
+    assert sends and "уже обрабатывается" in sends[-1].text
     assert await session.scalar(select(Payment.id)) is None
 
 
@@ -267,3 +265,45 @@ async def test_topup_closed_store_menu(
 
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Недоступно."
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-5", "0"])
+async def test_manual_amount_non_finite_or_out_of_range(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    await _feed_text(dispatcher, bot, bad, seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and "от 1 до 100000" in sends[-1].text
+    assert await session.scalar(select(Payment.id)) is None
+
+
+async def test_manual_input_ttl_expires(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    monkeypatch.setattr(topup_module, "TOPUP_INPUT_TTL_SECONDS", 0)
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    await _feed_text(dispatcher, bot, "100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert not any("Инвойс создан" in s.text for s in sends)
+    assert await session.scalar(select(Payment.id)) is None
+
+
+async def test_manual_input_cancelled_by_menu(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
+    await _feed_text(dispatcher, bot, "100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert not any("Инвойс создан" in s.text for s in sends)
+    assert await session.scalar(select(Payment.id)) is None

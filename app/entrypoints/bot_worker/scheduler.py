@@ -149,7 +149,7 @@ async def scheduler_component(
         # Billing events (task-09): durable shared queue + DLQ, registered before
         # broker.start() and NOT gated by bot_runtime (same rule as mailings).
         await declare_billing_topology(broker)
-        register_billing_consumer(broker, session_factory=session_factory)
+        register_billing_consumer(broker, session_factory=session_factory, settings=settings)
         relay = SharedOutboxRelay(
             outbox_broker=outbox_broker,
             rabbit_broker=broker,
