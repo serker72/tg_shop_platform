@@ -1038,8 +1038,14 @@ def build_catalog_router(
         if gate_ctx is None:
             await callback.answer(_("Недоступно."))
             return
-        # Opening the menu cancels a pending manual-amount wait (WW7).
-        _topup_input.pop((data.get("bot_id"), callback.from_user.id), None)
+        # Opening the menu cancels a pending manual-amount wait (Redis marker).
+        if redis is not None:
+            customer_id = await _customer_id_of(tenant_id, callback.from_user.id)
+            if customer_id is not None:
+                try:
+                    await redis.delete(_input_key(data.get("bot_id"), customer_id))
+                except RedisError as error:
+                    _log.error("topup_input_redis_failed", error_type=type(error).__name__)
         await callback.answer(_("Пополнение баланса"))
         rows = [
             [
@@ -1075,8 +1081,23 @@ def build_catalog_router(
             )
         )
 
-    # WW7: waiting-for-amount state with a TTL (monotonic timestamp per user).
-    _topup_input: dict[tuple[Any, int], float] = {}
+    # Wave 3: the waiting-for-amount marker lives in Redis (cross-worker,
+    # one-shot GETDEL, TTL expiry) - pattern of purchase:confirm tokens.
+    def _input_key(bot_id: Any, customer_id: Any) -> str:
+        return f"topup:input:{bot_id}:{customer_id}"
+
+    async def _customer_id_of(tenant_id: Any, telegram_user_id: int) -> Any:
+        from sqlalchemy import select as _select
+
+        from app.modules.bot_manager.models import Customer as _Customer
+
+        async with session_factory() as session:
+            return await session.scalar(
+                _select(_Customer.id).where(
+                    _Customer.tenant_id == tenant_id,
+                    _Customer.telegram_user_id == telegram_user_id,
+                )
+            )
 
     async def _do_topup(
         tenant_id: Any, user_id: int, amount: Decimal, reply: Any, *, bot_id: Any = None
@@ -1135,32 +1156,43 @@ def build_catalog_router(
         )
 
     async def topup_input_prompt(callback: CallbackQuery, **data: Any) -> None:
-        bot_id = data.get("bot_id")
-        if bot_id is None or callback.message is None:
-            await callback.answer()
-            return
-        from time import monotonic
-
-        _topup_input[(bot_id, callback.from_user.id)] = monotonic()
-        await callback.answer()
-        await callback.message.answer(_("Введите сумму пополнения сообщением (от 1 до 100000):"))
-
-    def _awaiting_topup(message: Message, **data: Any) -> bool:
-        from time import monotonic
-
         from app.modules.billing.topup import TOPUP_INPUT_TTL_SECONDS
 
         bot_id = data.get("bot_id")
+        tenant_id = data.get("tenant_id")
+        if bot_id is None or tenant_id is None or callback.message is None:
+            await callback.answer()
+            return
+        if redis is None:
+            await callback.answer(_("Попробуйте позже."))
+            return
+        async with session_factory.begin() as session:
+            customer = await _topup_customer(session, tenant_id, callback.from_user.id)
+        try:
+            await redis.set(
+                _input_key(bot_id, customer.id), "1", nx=True, ex=TOPUP_INPUT_TTL_SECONDS
+            )
+        except RedisError as error:
+            _log.error("topup_input_redis_failed", error_type=type(error).__name__)
+            await callback.answer(_("Попробуйте позже."))
+            return
+        await callback.answer()
+        await callback.message.answer(_("Введите сумму пополнения сообщением (от 1 до 100000):"))
+
+    async def _awaiting_topup(message: Message, **data: Any) -> bool:
+        bot_id = data.get("bot_id")
+        tenant_id = data.get("tenant_id")
         user = message.from_user
-        if bot_id is None or user is None:
+        if bot_id is None or tenant_id is None or user is None or redis is None:
             return False
-        started = _topup_input.get((bot_id, user.id))
-        if started is None:
+        customer_id = await _customer_id_of(tenant_id, user.id)
+        if customer_id is None:
             return False
-        if monotonic() - started > TOPUP_INPUT_TTL_SECONDS:
-            _topup_input.pop((bot_id, user.id), None)
-            return False
-        return True
+        try:
+            return bool(await redis.exists(_input_key(bot_id, customer_id)))
+        except RedisError:
+            # Let the handler fail closed with a clear message.
+            return True
 
     async def topup_custom_amount(message: Message, **data: Any) -> None:
         from decimal import InvalidOperation
@@ -1169,9 +1201,19 @@ def build_catalog_router(
 
         tenant_id = data.get("tenant_id")
         bot_id = data.get("bot_id")
-        if tenant_id is None or message.from_user is None:
+        if tenant_id is None or message.from_user is None or redis is None:
             return
-        _topup_input.pop((bot_id, message.from_user.id), None)
+        customer_id = await _customer_id_of(tenant_id, message.from_user.id)
+        if customer_id is None:
+            return
+        try:
+            marker = await redis.getdel(_input_key(bot_id, customer_id))
+        except RedisError as error:
+            _log.error("topup_input_redis_failed", error_type=type(error).__name__)
+            await message.answer(_("Попробуйте позже."))
+            return
+        if marker is None:
+            return  # one-shot: another message already consumed the marker
         try:
             amount = Decimal((message.text or "").strip().replace(",", "."))
         except InvalidOperation:

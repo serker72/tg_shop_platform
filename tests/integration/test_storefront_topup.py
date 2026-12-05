@@ -20,7 +20,8 @@ import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
-from sqlalchemy import select
+from redis.exceptions import RedisError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing import topup as topup_module
@@ -100,11 +101,11 @@ async def _seed(session: AsyncSession, *, is_open: bool = True) -> SimpleNamespa
     return SimpleNamespace(tenant_id=tenant.id, customer_id=customer.id)
 
 
-def _dispatcher(session: AsyncSession) -> Dispatcher:
+def _dispatcher(session: AsyncSession, redis: Any = None) -> Dispatcher:
     dispatcher = Dispatcher(disable_fsm=True)
     factory = cast(Any, _Factory(session))
     dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
-    dispatcher.include_router(build_catalog_router(factory, None))
+    dispatcher.include_router(build_catalog_router(factory, None, redis=redis))
     return dispatcher
 
 
@@ -177,10 +178,12 @@ async def test_topup_pending_status(session: AsyncSession, monkeypatch: pytest.M
     assert await session.scalar(select(Balance.amount)) is None
 
 
-async def test_manual_amount_input(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_manual_amount_input(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and "Введите сумму" in sends[-1].text
@@ -192,11 +195,11 @@ async def test_manual_amount_input(session: AsyncSession, monkeypatch: pytest.Mo
 
 
 async def test_manual_amount_out_of_range(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, "999999", seed.tenant_id)
     sends = _only(bot, SendMessage)
@@ -269,11 +272,11 @@ async def test_topup_closed_store_menu(
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-5", "0"])
 async def test_manual_amount_non_finite_or_out_of_range(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, bad: str
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any, bad: str
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, bad, seed.tenant_id)
     sends = _only(bot, SendMessage)
@@ -282,13 +285,17 @@ async def test_manual_amount_non_finite_or_out_of_range(
 
 
 async def test_manual_input_ttl_expires(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    monkeypatch.setattr(topup_module, "TOPUP_INPUT_TTL_SECONDS", 0)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    key = f"topup:input:{BOT_ID}:{seed.customer_id}"
+    assert await redis_client.exists(key) == 1
+    ttl = await redis_client.ttl(key)
+    assert 0 < ttl <= 300
+    await redis_client.delete(key)  # simulate TTL expiry
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert not any("Инвойс создан" in s.text for s in sends)
@@ -296,14 +303,81 @@ async def test_manual_input_ttl_expires(
 
 
 async def test_manual_input_cancelled_by_menu(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+) -> None:
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    key = f"topup:input:{BOT_ID}:{seed.customer_id}"
+    assert await redis_client.exists(key) == 1
+    await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
+    assert await redis_client.exists(key) == 0
+    await _feed_text(dispatcher, bot, "100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert not any("Инвойс создан" in s.text for s in sends)
+    assert await session.scalar(select(Payment.id)) is None
+
+
+async def test_manual_input_one_shot_getdel(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+) -> None:
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    await _feed_text(dispatcher, bot, "100", seed.tenant_id)
+    await _feed_text(dispatcher, bot, "100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sum("Инвойс создан" in s.text for s in sends) == 1
+    assert await session.scalar(select(func.count()).select_from(Payment)) == 1
+
+
+class _BrokenRedis:
+    async def set(self, *args: Any, **kwargs: Any) -> Any:
+        raise RedisError("redis is down")
+
+    async def getdel(self, *args: Any, **kwargs: Any) -> Any:
+        raise RedisError("redis is down")
+
+    async def exists(self, *args: Any, **kwargs: Any) -> Any:
+        raise RedisError("redis is down")
+
+    async def delete(self, *args: Any, **kwargs: Any) -> Any:
+        raise RedisError("redis is down")
+
+
+class _BrokenGetdel(_BrokenRedis):
+    async def set(self, *args: Any, **kwargs: Any) -> Any:
+        return True
+
+    async def exists(self, *args: Any, **kwargs: Any) -> Any:
+        return 1
+
+
+async def test_redis_failure_on_prompt_is_fail_closed(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aiogram.methods import AnswerCallbackQuery
+
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session, _BrokenRedis()), _bot()
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Попробуйте позже."
+    sends = _only(bot, SendMessage)
+    assert not any("Введите сумму" in s.text for s in sends)
+
+
+async def test_redis_failure_on_amount_is_fail_closed(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session, _BrokenGetdel()), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
-    await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
     sends = _only(bot, SendMessage)
-    assert not any("Инвойс создан" in s.text for s in sends)
+    assert sends and sends[-1].text == "Попробуйте позже."
     assert await session.scalar(select(Payment.id)) is None

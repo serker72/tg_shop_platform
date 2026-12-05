@@ -72,12 +72,15 @@ async def poll_pending_payments(
     async with session_factory() as session:
         zombies = (
             await session.scalars(
-                select(Payment).where(
+                select(Payment)
+                .where(
                     Payment.provider == "btcpay",
                     Payment.status == "PENDING",
                     Payment.external_id.like("pending:%"),
                     Payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS),
                 )
+                .order_by(Payment.created_at.asc())
+                .limit(POLL_BATCH_LIMIT)
             )
         ).all()
     for zombie in zombies:

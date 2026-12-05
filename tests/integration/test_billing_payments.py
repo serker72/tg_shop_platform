@@ -629,6 +629,40 @@ async def test_zombie_placeholder_ttl_no_http(
         assert status == "FAILED"
 
 
+async def test_zombie_batch_is_limited(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    from app.modules.billing import tasks as billing_tasks
+
+    seed = await _seed(maker)
+    monkeypatch.setattr(billing_tasks, "POLL_BATCH_LIMIT", 2)
+    ids = []
+    async with maker() as session:
+        for i in range(3):
+            zombie = Payment(
+                tenant_id=seed.tenant_id,
+                customer_id=seed.customer_id,
+                provider="btcpay",
+                external_id=f"pending:{uuid4()}",
+                amount=Decimal("10.00"),
+                fee_percent=Decimal("0"),
+                currency="RUB",
+                status="PENDING",
+                created_at=datetime.now(UTC) - timedelta(hours=26 + i),
+            )
+            session.add(zombie)
+            await session.flush()
+            ids.append(zombie.id)
+        await session.commit()
+    outbox = build_outbox_broker(clean_db)
+    assert await poll_pending_payments(maker, outbox=outbox) == 0
+    async with maker() as session:
+        statuses = (await session.scalars(select(Payment.status).where(Payment.id.in_(ids)))).all()
+        assert sorted(statuses) == ["FAILED", "FAILED", "PENDING"]
+
+
 async def test_old_expired_retired_from_polling(
     maker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
