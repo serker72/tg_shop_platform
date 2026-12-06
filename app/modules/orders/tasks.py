@@ -1,18 +1,31 @@
-"""Periodic task ``orders.redeliver`` (task-10 §7 + fix-wave 1).
+"""Periodic task ``orders.redeliver`` (task-10 §7 + fix-waves 1-2).
 
 Scans PAID orders whose media delivery never completed (``delivered_at IS NULL``),
 older than the grace window (300 s against the UI-delivery race), under the attempt
-cap (10), batched ORDER BY created_at. Per order: resolve Customer/ShopBot FIRST
-(a skip never burns an attempt); the attempt counter is incremented atomically
+cap (10), ORDER BY created_at. Per order: resolve Customer/ShopBot FIRST (a skip
+never burns an attempt); the attempt counter is incremented atomically
 (``UPDATE ... +1 WHERE delivered_at IS NULL RETURNING``) exactly once per pass, at
 the first actual Telegram send. Permanent per-file failures (missing object,
 TelegramBadRequest) skip the file; when no transient failure remains the order is
 marked delivered with a final error log (it never reaches the cap). Transient
 failures retry on the next slot (at-least-once, the whole order is resent).
-RetryAfter is slept only up to REDELIVERY_RETRY_AFTER_MAX_SECONDS (mailings
-policy); the batch/threshold pair plus the pass budget keep the worst pass under
-the every(300) scheduler lock TTL of 600 s. The in-process ``_FILE_IDS`` cache of
-the storefront is deliberately NOT reused (cross-worker state rule).
+
+Pass budget (fix-2): the actual limiter is the hard wall-clock deadline
+(``REDELIVERY_PASS_BUDGET_SECONDS``), checked between orders AND before every
+storage.get / Telegram send / RetryAfter sleep inside the file loops; a multi-file
+order that crosses the deadline aborts as a transient failure (already-sent files
+stay sent). RetryAfter sleeps are additionally bounded by
+``REDELIVERY_RETRY_AFTER_MAX_SECONDS`` (mailings policy). Together they keep any
+pass under the every(300) scheduler lock TTL of 600 s; the batch size is only a
+throughput knob, not a budget proof.
+
+Anti-starvation (fix-2): an order that made no progress (no active Customer/Bot,
+or a transient abort before the first send) gets a Redis marker
+``order:redeliver:skip:<order_id>`` (SETNX EX 1800). The scan reads a wider window
+(``REDELIVERY_SCAN_WINDOW``) by created_at, filters marked orders and processes up
+to ``REDELIVERY_BATCH_LIMIT`` unmarked ones - a stuck head never starves the tail.
+Redis only (cross-worker); Redis errors fail open to the legacy behaviour.
+The in-process ``_FILE_IDS`` cache of the storefront is deliberately NOT reused.
 """
 
 from __future__ import annotations
@@ -28,6 +41,8 @@ import structlog
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import BufferedInputFile
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import Select, select, update
 
 from app.core.i18n import gettext as _
@@ -46,17 +61,24 @@ if TYPE_CHECKING:
     from app.core.config import Settings
 
 REDELIVER_TASK: Final = "orders.redeliver"
-#: fix-1: worst pass = batch x 3 RetryAfter attempts x threshold = 6*3*30 = 540 s,
-#: under the every(300) lock TTL (600 s); the pass budget bounds multi-file orders too.
+#: fix-2: throughput knob (orders processed per pass), NOT a budget proof - the
+#: hard deadline below is the actual limiter (see the module docstring).
 REDELIVERY_BATCH_LIMIT: Final = 6
+#: fix-2: wider created_at window read before filtering the Redis skip markers.
+REDELIVERY_SCAN_WINDOW: Final = 50
 REDELIVERY_MAX_ATTEMPTS: Final = 10
 #: Grace window against the race with the in-UI delivery of buy_confirm.
 REDELIVERY_GRACE_SECONDS: Final = 300
 #: fix-1: RetryAfter above this is a pass failure, never a sleep (mailings policy).
 REDELIVERY_RETRY_AFTER_MAX_SECONDS: Final = 30
-#: fix-1: hard wall-clock budget of one scan pass (deadline checks between orders
-#: and before every sleep) - keeps any pass under the 600 s scheduler lock TTL.
+#: fix-2: hard wall-clock budget of one scan pass, checked between orders AND
+#: before every storage.get / Telegram send / sleep inside the file loops; a
+#: multi-file order aborts as transient once it crosses the deadline. Keeps any
+#: pass under the every(300) scheduler lock TTL (600 s).
 REDELIVERY_PASS_BUDGET_SECONDS: Final = 540
+#: fix-2: anti-starvation marker of a no-progress order (Redis only, cross-worker).
+REDELIVERY_SKIP_MARKER_PREFIX: Final = "order:redeliver:skip:"
+REDELIVERY_SKIP_MARKER_TTL_SECONDS: Final = 1800
 #: Telegram caption limit is 1024 UTF-16 code units (not Python characters).
 CAPTION_MAX_CHARS: Final = 1024
 
@@ -81,7 +103,7 @@ def truncate_caption(text: str, limit: int = CAPTION_MAX_CHARS) -> str:
     return cut + "…"
 
 
-def redelivery_scan_stmt(now: datetime) -> Select[Any]:
+def redelivery_scan_stmt(now: datetime, limit: int = REDELIVERY_BATCH_LIMIT) -> Select[Any]:
     """The scan statement (unit-tested): PAID, undelivered, under cap, past grace."""
     return (
         select(Order)
@@ -92,8 +114,27 @@ def redelivery_scan_stmt(now: datetime) -> Select[Any]:
             Order.created_at < now - timedelta(seconds=REDELIVERY_GRACE_SECONDS),
         )
         .order_by(Order.created_at.asc())
-        .limit(REDELIVERY_BATCH_LIMIT)
+        .limit(limit)
     )
+
+
+async def _mark_skip(redis: Redis | None, order_id: UUID) -> None:
+    """fix-2: deprioritize a no-progress order for the marker TTL (fail open)."""
+    if redis is None:
+        return
+    try:
+        await redis.set(
+            f"{REDELIVERY_SKIP_MARKER_PREFIX}{order_id}",
+            "1",
+            nx=True,
+            ex=REDELIVERY_SKIP_MARKER_TTL_SECONDS,
+        )
+    except RedisError as error:
+        _log.warning(
+            "order_redelivery_skip_marker_failed",
+            order_id=str(order_id),
+            error_type=type(error).__name__,
+        )
 
 
 async def _increment_attempt(
@@ -122,19 +163,26 @@ async def _send_media(
 ) -> tuple[bool, list[str]]:
     """Send the units' media; returns (transient_failed, permanent_failed_keys).
 
-    StorageUnavailableError aborts the whole order for this pass (transient, no
-    increment when it happens before the first send). Permanent per-file errors
-    (StorageObjectNotFoundError / TelegramBadRequest) skip the file without a
-    retry. RetryAfter sleeps only within the threshold and the pass deadline.
+    fix-2: the deadline is checked before EVERY storage.get and Telegram send (and
+    at every file/attempt loop head); crossing it aborts the order as a transient
+    failure - already-sent files stay sent (at-least-once), the attempt is never
+    burned beyond the first send of the pass. StorageUnavailableError aborts the
+    whole order (transient, no increment before the first send). Permanent per-file
+    errors (StorageObjectNotFoundError / TelegramBadRequest) skip the file without
+    a retry. RetryAfter sleeps only within the threshold and the pass deadline.
     """
     transient = False
     permanent: list[str] = []
     for item in items:
+        if time.monotonic() >= deadline:
+            return True, permanent
         media = item.media if isinstance(item.media, dict) else {}
         files = media.get("files", [])
         if not isinstance(files, list):
             continue
         for ref in files:
+            if time.monotonic() >= deadline:
+                return True, permanent
             if not isinstance(ref, dict):
                 continue
             key = ref.get("key")
@@ -143,6 +191,8 @@ async def _send_media(
             kind = ref.get("kind", "photo")
             caption = truncate_caption(item.description) if item.description else None
             for attempt in range(3):
+                if time.monotonic() >= deadline:
+                    return True, permanent
                 try:
                     data = await storage.get(key)
                 except StorageUnavailableError as error:
@@ -160,6 +210,8 @@ async def _send_media(
                     )
                     permanent.append(key)
                     break
+                if time.monotonic() >= deadline:
+                    return True, permanent
                 try:
                     await on_first_send()
                     payload = BufferedInputFile(data, filename=key.rsplit("/", 1)[-1])
@@ -212,13 +264,15 @@ async def deliver_order(
     bot_factory: BotFactory,
     settings: Any = None,
     deadline: float | None = None,
+    redis: Redis | None = None,
 ) -> bool:
     """One redelivery pass for one order; ``True`` only when it gets delivered.
 
-    Customer/ShopBot are resolved FIRST - a skip burns no attempt. The attempt is
-    incremented atomically exactly once, at the first actual Telegram send. No
-    transient failure left -> delivered_at (+ final error log for permanently
-    broken files); a transient failure keeps delivered_at NULL for the next slot.
+    Customer/ShopBot are resolved FIRST - a skip burns no attempt and gets the
+    anti-starvation marker. The attempt is incremented atomically exactly once, at
+    the first actual Telegram send. No transient failure left -> delivered_at
+    (+ final error log for permanently broken files); a transient failure keeps
+    delivered_at NULL for the next slot (a zero-send abort also gets the marker).
     Already-delivered rows return ``False`` (the done-metric is not inflated).
     """
     if deadline is None:
@@ -259,7 +313,9 @@ async def deliver_order(
         ).all()
     if customer is None or bot_row is None:
         # fix-1: a skip (no customer / no active bot) never burns an attempt.
+        # fix-2: mark it so a stuck head never starves the tail.
         _log.warning("order_redelivery_skipped", order_id=str(order_id))
+        await _mark_skip(redis, order_id)
         return False
     attempts: int | None = None
 
@@ -304,6 +360,10 @@ async def deliver_order(
                 pass  # the goods are delivered; the notice is best effort
             return True
         _log.warning("order_redelivery_attempt_failed", order_id=str(order_id), attempts=attempts)
+        if attempts is None:
+            # fix-2: a transient abort before the first send made no progress -
+            # deprioritize it exactly like a skip so the tail keeps moving.
+            await _mark_skip(redis, order_id)
         if attempts is not None and attempts >= REDELIVERY_MAX_ATTEMPTS:
             _log.error("order_redelivery_attempts_exhausted", order_id=str(order_id))
         return False
@@ -319,13 +379,35 @@ async def redeliver_orders(
     storage: StorageService,
     settings: Any = None,
     bot_factory: BotFactory | None = None,
+    redis: Redis | None = None,
 ) -> int:
-    """One scan pass over undelivered PAID orders; returns the delivered count."""
+    """One scan pass over undelivered PAID orders; returns the delivered count.
+
+    fix-2: reads a wider created_at window, filters the Redis skip markers and
+    processes up to REDELIVERY_BATCH_LIMIT unmarked orders (anti-starvation).
+    """
     factory = bot_factory or _default_bot_factory
     now = datetime.now(UTC)
     deadline = time.monotonic() + REDELIVERY_PASS_BUDGET_SECONDS
     async with session_factory() as session:
-        orders = list((await session.scalars(redelivery_scan_stmt(now))).all())
+        candidates = list(
+            (await session.scalars(redelivery_scan_stmt(now, limit=REDELIVERY_SCAN_WINDOW))).all()
+        )
+    orders: list[Order] = []
+    for candidate in candidates:
+        if len(orders) >= REDELIVERY_BATCH_LIMIT:
+            break
+        if redis is not None:
+            try:
+                if await redis.exists(f"{REDELIVERY_SKIP_MARKER_PREFIX}{candidate.id}"):
+                    continue
+            except RedisError as error:
+                _log.warning(
+                    "order_redelivery_skip_marker_failed",
+                    order_id=str(candidate.id),
+                    error_type=type(error).__name__,
+                )
+        orders.append(candidate)
     delivered = 0
     for order in orders:
         if time.monotonic() >= deadline:
@@ -339,6 +421,7 @@ async def redeliver_orders(
                 bot_factory=factory,
                 settings=settings,
                 deadline=deadline,
+                redis=redis,
             ):
                 delivered += 1
         except Exception:
@@ -353,6 +436,7 @@ def register_orders_tasks(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageService,
+    redis: Redis,
 ) -> Any:
     """Register ``orders.redeliver`` (Schedule.every) + competing-consumer subscriber.
 
@@ -375,7 +459,9 @@ def register_orders_tasks(
 
     async def handle_redeliver(body: dict[str, Any]) -> None:
         try:
-            delivered = await redeliver_orders(session_factory, storage=storage, settings=settings)
+            delivered = await redeliver_orders(
+                session_factory, storage=storage, settings=settings, redis=redis
+            )
         except Exception:
             # REJECT_ON_ERROR: no redelivery loop; the next slot repeats the
             # idempotent scan (delivered_at guards the double send).

@@ -125,6 +125,7 @@ async def scheduler_component(
         settings=settings,
         session_factory=session_factory,
         storage=await ctx.container.get(StorageService),
+        redis=redis,
     )
     stats = SchedulerStats()
     ctx.metrics.registry.register(SchedulerCollector(stats, registry.names))

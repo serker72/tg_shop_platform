@@ -322,33 +322,36 @@ async def test_already_delivered_deliver_order_returns_false(session: AsyncSessi
 
 
 async def test_concurrent_deliver_order_increments_atomically(clean_db: AsyncEngine) -> None:
-    """fix-1: two concurrent passes -> UPDATE...+1 RETURNING, no lost update (=2)."""
+    """fix-2: the barrier sits in storage.get - BEFORE _increment_attempt.
+
+    Both passes sync at the barrier, then race the atomic UPDATE...+1 RETURNING:
+    a lost update would give 1, the atomic increment gives exactly 2.
+    """
     engine = clean_db
     async with AsyncSession(engine, expire_on_commit=False) as session:
         seed = await _seed_order(session)
         await session.commit()
     barrier = asyncio.Barrier(2)
 
-    class _BarrierBot:
-        def __init__(self) -> None:
-            self.session = SimpleNamespace(close=AsyncMock())
+    class _BarrierStorage:
+        async def get(self, _key: str) -> bytes:
+            await barrier.wait()  # both passes sync BEFORE the increment
+            return b"image-bytes"
 
-        async def send_photo(self, *_a: Any, **_k: Any) -> Any:
-            await barrier.wait()  # both passes increment before either finishes
-            return SimpleNamespace(photo=[SimpleNamespace(file_id="F")])
-
-        async def send_message(self, *_a: Any, **_k: Any) -> Any:
-            return SimpleNamespace()
-
-    storage = AsyncMock()
-    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     await asyncio.gather(
         orders_tasks.deliver_order(
-            factory, seed.order_id, storage=storage, bot_factory=lambda _t, _p: _BarrierBot()
+            factory,
+            seed.order_id,
+            storage=cast(Any, _BarrierStorage()),
+            bot_factory=lambda _t, _p: bot,
         ),
         orders_tasks.deliver_order(
-            factory, seed.order_id, storage=storage, bot_factory=lambda _t, _p: _BarrierBot()
+            factory,
+            seed.order_id,
+            storage=cast(Any, _BarrierStorage()),
+            bot_factory=lambda _t, _p: bot,
         ),
     )
     async with AsyncSession(engine) as session:
@@ -356,6 +359,58 @@ async def test_concurrent_deliver_order_increments_atomically(clean_db: AsyncEng
     assert order is not None
     assert order.delivery_attempts == 2
     assert order.delivered_at is not None
+
+
+async def test_skip_marker_lets_tail_advance(session: AsyncSession, redis_client: Any) -> None:
+    """fix-2: a stuck head (inactive bots) is marked and never starves the tail."""
+    skipped = [await _seed_order(session, bot_active=False, age_seconds=700 + i) for i in range(6)]
+    tail = await _seed_order(session, age_seconds=600)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    factory = cast(Any, _Factory(session))
+    # pass 1: the batch fills with the 6 unmarked head orders -> all skip + mark
+    assert (
+        await orders_tasks.redeliver_orders(
+            factory, storage=storage, bot_factory=lambda _t, _p: bot, redis=redis_client
+        )
+        == 0
+    )
+    for seed in skipped:
+        assert await redis_client.exists(f"order:redeliver:skip:{seed.order_id}") == 1
+        order = await session.get(Order, seed.order_id)
+        assert order is not None
+        assert order.delivery_attempts == 0
+    # pass 2: the marked head is filtered -> the tail order is delivered
+    assert (
+        await orders_tasks.redeliver_orders(
+            factory, storage=storage, bot_factory=lambda _t, _p: bot, redis=redis_client
+        )
+        == 1
+    )
+    order = await session.get(Order, tail.order_id)
+    assert order is not None
+    assert order.delivered_at is not None
+
+
+async def test_zero_send_transient_gets_skip_marker(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """fix-2: a transient abort before the first send is deprioritized like a skip."""
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.side_effect = StorageUnavailableError("down")
+    await orders_tasks.redeliver_orders(
+        cast(Any, _Factory(session)),
+        storage=storage,
+        bot_factory=lambda _t, _p: _fake_bot(),
+        redis=redis_client,
+    )
+    assert await redis_client.exists(f"order:redeliver:skip:{seed.order_id}") == 1
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 0
+    assert order.delivered_at is None
 
 
 def _alembic(url: str, cmd: Any, target: str) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -182,14 +183,69 @@ def test_redelivery_scan_filters_grace_cap_and_limit() -> None:
     assert orders_tasks.REDELIVERY_BATCH_LIMIT == 6
 
 
-def test_redelivery_retry_after_budget_fits_lock_ttl() -> None:
-    """fix-1: worst pass (batch x 3 attempts x threshold) fits the every(300) TTL 600 s."""
+def test_redelivery_budget_constants() -> None:
+    """fix-2: bounded sleep + hard pass budget stay under the every(300) TTL (600 s)."""
     assert orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS == 30
-    worst = (
-        orders_tasks.REDELIVERY_BATCH_LIMIT * 3 * orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS
-    )
-    assert worst <= 600
     assert orders_tasks.REDELIVERY_PASS_BUDGET_SECONDS <= 600
+    assert orders_tasks.REDELIVERY_SCAN_WINDOW >= orders_tasks.REDELIVERY_BATCH_LIMIT
+    assert orders_tasks.REDELIVERY_SKIP_MARKER_TTL_SECONDS == 1800
+
+
+async def test_send_media_deadline_aborts_multifile_order_as_transient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fix-2: the real limiter is the deadline inside the file loop (not batch*3*threshold).
+
+    The first file crosses the deadline; the order aborts as transient before the
+    second file's storage.get, and the attempt is burned exactly once.
+    """
+    clock = {"now": 1000.0}
+    monkeypatch.setattr("app.modules.orders.tasks.time.monotonic", lambda: clock["now"])
+    burns: list[int] = []
+
+    async def on_first_send() -> None:
+        burns.append(1)
+
+    storage = AsyncMock()
+    storage.get.return_value = b"x"
+    bot = AsyncMock()
+
+    async def _send(*_a: Any, **_k: Any) -> Any:
+        clock["now"] = 2000.0  # the first send crosses the deadline
+        return SimpleNamespace(photo=[SimpleNamespace(file_id="F")])
+
+    bot.send_photo.side_effect = _send
+    items = [
+        SimpleNamespace(
+            media={"files": [{"key": f"k{i}", "kind": "photo"} for i in range(5)]},
+            description=None,
+        )
+    ]
+    transient, permanent = await orders_tasks._send_media(
+        bot, 1, items, storage, on_first_send=on_first_send, deadline=1500.0
+    )
+    assert transient is True
+    assert permanent == []
+    assert burns == [1]  # exactly one increment, never repeated
+    assert bot.send_photo.await_count == 1
+    assert storage.get.await_count == 1  # aborted before the second file's get
+
+
+async def test_send_media_past_deadline_aborts_before_any_send() -> None:
+    burns: list[int] = []
+
+    async def on_first_send() -> None:
+        burns.append(1)
+
+    storage = AsyncMock()
+    bot = AsyncMock()
+    items = [SimpleNamespace(media={"files": [{"key": "k", "kind": "photo"}]}, description=None)]
+    transient, _permanent = await orders_tasks._send_media(
+        bot, 1, items, storage, on_first_send=on_first_send, deadline=time.monotonic() - 1
+    )
+    assert transient is True
+    assert burns == []
+    storage.get.assert_not_awaited()
 
 
 def test_truncate_caption_counts_utf16_units_and_keeps_surrogate_pairs() -> None:
