@@ -16,6 +16,7 @@ pays an order and never delivers goods.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -36,9 +37,11 @@ from app.modules.billing.providers.base import (
     InvoiceInfo,
     PaymentProvider,
     ProviderError,
+    ProviderRejectedError,
     compute_fee,
 )
 from app.modules.billing.providers.btcpay import BTCPayProvider
+from app.modules.billing.providers.cryptobot import CryptoBotProvider
 from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
 from app.modules.catalog.service_storefront import StorefrontService
@@ -58,27 +61,47 @@ TOPUP_INPUT_TTL_SECONDS = 300
 def build_provider(
     settings: TenantPaymentSettings, *, client: httpx.AsyncClient | None = None
 ) -> PaymentProvider:
-    """Factory seam: tests monkeypatch this (real BTCPay calls are forbidden)."""
-    return BTCPayProvider(
-        url=settings.url, store_id=settings.store_id, api_key=settings.api_key, client=client
-    )
+    """Factory seam: tests monkeypatch this (real provider calls are forbidden)."""
+    if settings.provider == "btcpay":
+        return BTCPayProvider(
+            url=settings.url, store_id=settings.store_id, api_key=settings.api_key, client=client
+        )
+    if settings.provider == "cryptobot":
+        return CryptoBotProvider(url=settings.url, api_key=settings.api_key, client=client)
+    # binance adapter lands in task-01b; unknown providers never reach HTTP.
+    raise ProviderRejectedError(f"Provider not supported: {settings.provider}")
 
 
 class PaymentSettingsService:
-    """Per-tenant BTCPay settings; secrets are EncryptedString columns."""
+    """Per-tenant provider settings; secrets are EncryptedString columns."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def get(self, tenant_id: UUID) -> TenantPaymentSettings | None:
+    async def get(self, tenant_id: UUID, provider: str = "btcpay") -> TenantPaymentSettings | None:
         return await self._session.scalar(
             select(TenantPaymentSettings).where(
                 TenantPaymentSettings.tenant_id == tenant_id,
-                TenantPaymentSettings.provider == "btcpay",
+                TenantPaymentSettings.provider == provider,
             )
         )
 
-    async def upsert(self, tenant_id: UUID, **fields: Any) -> TenantPaymentSettings:
+    async def list_enabled(self, tenant_id: UUID) -> Sequence[TenantPaymentSettings]:
+        """Enabled gateways of the tenant (client gateway-choice step, task-01a)."""
+        return (
+            await self._session.scalars(
+                select(TenantPaymentSettings)
+                .where(
+                    TenantPaymentSettings.tenant_id == tenant_id,
+                    TenantPaymentSettings.is_enabled.is_(True),
+                )
+                .order_by(TenantPaymentSettings.provider)
+            )
+        ).all()
+
+    async def upsert(
+        self, tenant_id: UUID, provider: str = "btcpay", **fields: Any
+    ) -> TenantPaymentSettings:
         # D14: validate BEFORE mutating the managed entity.
         if "fee_percent" in fields:
             fee = Decimal(str(fields["fee_percent"]))
@@ -88,9 +111,9 @@ class PaymentSettingsService:
         for key in ("url", "store_id", "api_key", "webhook_secret"):
             if key in fields and fields[key] is not None:
                 fields[key] = str(fields[key]).strip()
-        row = await self.get(tenant_id)
+        row = await self.get(tenant_id, provider)
         if row is None:
-            row = TenantPaymentSettings(tenant_id=tenant_id, provider="btcpay")
+            row = TenantPaymentSettings(tenant_id=tenant_id, provider=provider)
             for name, value in fields.items():
                 setattr(row, name, value)
             self._session.add(row)
@@ -102,7 +125,7 @@ class PaymentSettingsService:
         except IntegrityError:
             # Concurrent insert won the UNIQUE slot: retry as an update.
             await self._session.rollback()
-            row = await self.get(tenant_id)
+            row = await self.get(tenant_id, provider)
             if row is None:
                 raise
             for name, value in fields.items():
@@ -120,7 +143,9 @@ class TopupService:
         self._audit = audit
         self._balances = BalanceService(session)
 
-    async def create_topup(self, tenant_id: UUID, customer_id: UUID, amount: Decimal) -> Payment:
+    async def create_topup(
+        self, tenant_id: UUID, customer_id: UUID, amount: Decimal, *, provider: str = "btcpay"
+    ) -> Payment:
         if (
             not isinstance(amount, Decimal)
             or not amount.is_finite()
@@ -130,7 +155,7 @@ class TopupService:
         # D10: server-side storefront gate (tenant active + store open).
         if await StorefrontService(self._session).context(tenant_id) is None:
             raise DomainError("Store is closed", code="store_closed")
-        settings = await PaymentSettingsService(self._session).get(tenant_id)
+        settings = await PaymentSettingsService(self._session).get(tenant_id, provider)
         if settings is None or not settings.is_enabled:
             raise DomainError("Top-up is disabled", code="topup_disabled")
         currency = await self._session.scalar(
@@ -144,7 +169,7 @@ class TopupService:
             id=payment_id,
             tenant_id=tenant_id,
             customer_id=customer_id,
-            provider="btcpay",
+            provider=provider,
             external_id=f"pending:{payment_id}",
             amount=amount,
             fee_percent=settings.fee_percent,

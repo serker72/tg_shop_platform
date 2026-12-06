@@ -65,7 +65,7 @@ async def poll_pending_payments(
     outbox: Any,
     client: httpx.AsyncClient | None = None,
 ) -> int:
-    """One pass over PENDING/EXPIRED btcpay payments; returns PAID confirms."""
+    """One pass over PENDING/EXPIRED payments of ALL providers; returns PAID confirms."""
     now = datetime.now(UTC)
     # W1: zombie placeholders (crash between tx1 and tx2) never reach the
     # provider; fail them locally once the TTL passed.
@@ -74,7 +74,6 @@ async def poll_pending_payments(
             await session.scalars(
                 select(Payment)
                 .where(
-                    Payment.provider == "btcpay",
                     Payment.status == "PENDING",
                     Payment.external_id.like("pending:%"),
                     Payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS),
@@ -101,7 +100,6 @@ async def poll_pending_payments(
                     & (TenantPaymentSettings.provider == Payment.provider),
                 )
                 .where(
-                    Payment.provider == "btcpay",
                     or_(
                         Payment.status == "PENDING",
                         (Payment.status == "EXPIRED")

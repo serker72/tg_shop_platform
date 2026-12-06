@@ -1,14 +1,15 @@
-"""BTCPay settings dialog in the shop card (task-09, accounting.manage).
+"""Billing settings dialog in the shop card (task-09 + task-01a, accounting.manage).
 
-Every getter/handler re-checks ``accounting.manage`` on the server (forged
-callbacks reach hidden buttons). Secrets are shown masked and never stored in
-FSM/dialog data beyond the single input message; the DB column is encrypted.
+Provider switch btcpay/cryptobot (task-01a). Every getter/handler re-checks
+``accounting.manage`` on the server (forged callbacks reach hidden buttons).
+Secrets are shown masked and never stored in FSM/dialog data beyond the single
+input message; the DB column is encrypted.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -21,12 +22,16 @@ from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
 from app.modules.billing.presentation.tg_master.states import BillingSG
+from app.modules.billing.providers.cryptobot import DEFAULT_BASE_URL
 from app.modules.billing.topup import PaymentSettingsService
 from app.modules.iam.permissions import ACCOUNTING_MANAGE
 from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
 from app.shared_kernel.presentation.tg_master.common import resolve
 
 _log = structlog.get_logger(__name__)
+
+_PROVIDERS: Final = ("btcpay", "cryptobot")
+_PROVIDER_LABELS: Final = {"btcpay": "BTCPay", "cryptobot": "CryptoBot"}
 
 
 def _tenant_id(manager: DialogManager) -> UUID | None:
@@ -46,25 +51,62 @@ def _allowed(manager: DialogManager, tenant_id: UUID | None) -> bool:
     return snapshot.decide(ACCOUNTING_MANAGE, tenant_id).allowed and in_scope(snapshot, tenant_id)
 
 
+def _provider(manager: DialogManager) -> str:
+    """Selected provider tab; only the display choice lives in dialog data."""
+    value = manager.dialog_data.get("billing_provider", "btcpay")
+    return value if value in _PROVIDERS else "btcpay"
+
+
+def _missing_text(provider: str) -> str:
+    if provider == "btcpay":
+        return _("BTCPay не настроен: заполните URL, Store ID и API-ключ.")
+    return _("CryptoBot не настроен: заполните API-токен.")
+
+
 async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     tenant_id = _tenant_id(dialog_manager)
-    if not _allowed(dialog_manager, tenant_id):
-        return {"text": _("Недостаточно прав для этого действия."), "can_edit": False, "toggle": ""}
-    service = await resolve(dialog_manager, PaymentSettingsService)
-    row = await service.get(tenant_id) if tenant_id is not None else None
-    if row is None:
+    can_edit = _allowed(dialog_manager, tenant_id)
+    provider = _provider(dialog_manager)
+    switch = {
+        "btcpay_label": "BTCPay ✓" if provider == "btcpay" else "BTCPay",
+        "cryptobot_label": "CryptoBot ✓" if provider == "cryptobot" else "CryptoBot",
+        "btcpay_fields": can_edit and provider == "btcpay",
+        "key_label": _("API-ключ") if provider == "btcpay" else _("API-токен"),
+    }
+    if not can_edit:
         return {
-            "text": _("BTCPay не настроен. Заполните URL, Store ID и API-ключ."),
-            "can_edit": True,
-            "toggle": _("Включить"),
+            "text": _("Недостаточно прав для этого действия."),
+            "can_edit": False,
+            "toggle": "",
+            **switch,
         }
+    label = _PROVIDER_LABELS[provider]
+    service = await resolve(dialog_manager, PaymentSettingsService)
+    row = await service.get(tenant_id, provider) if tenant_id is not None else None
+    if row is None:
+        text = (
+            _("BTCPay не настроен. Заполните URL, Store ID и API-ключ.")
+            if provider == "btcpay"
+            else _("CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet).")
+        )
+        return {"text": text, "can_edit": True, "toggle": _("Включить"), **switch}
     lines = [
-        _("BTCPay: {state}").format(state=_("включён") if row.is_enabled else _("выключен")),
-        f"URL: {row.url or '—'}",
-        f"Store ID: {row.store_id or '—'}",
-        f"API key: {'••••' if row.api_key else '—'}",
-        _("Комиссия: {fee}%").format(fee=row.fee_percent),
+        _("{provider}: {state}").format(
+            provider=label, state=_("включён") if row.is_enabled else _("выключен")
+        ),
     ]
+    if provider == "btcpay":
+        lines += [
+            f"URL: {row.url or '—'}",
+            f"Store ID: {row.store_id or '—'}",
+            f"API key: {'••••' if row.api_key else '—'}",
+        ]
+    else:
+        lines += [
+            f"URL: {row.url or DEFAULT_BASE_URL}",
+            f"API token: {'••••' if row.api_key else '—'}",
+        ]
+    lines.append(_("Комиссия: {fee}%").format(fee=row.fee_percent))
     notice = dialog_manager.dialog_data.pop("billing_error", None)
     if notice:
         lines.append(str(notice))
@@ -72,6 +114,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         "text": "\n".join(lines),
         "can_edit": True,
         "toggle": _("Выключить") if row.is_enabled else _("Включить"),
+        **switch,
     }
 
 
@@ -86,8 +129,23 @@ async def _save(manager: DialogManager, **fields: Any) -> None:
     if not _allowed(manager, tenant_id) or tenant_id is None:
         return
     service = await resolve(manager, PaymentSettingsService)
-    await service.upsert(tenant_id, **fields)
+    await service.upsert(tenant_id, provider=_provider(manager), **fields)
     await manager.switch_to(BillingSG.menu)
+
+
+async def _switch_provider(manager: DialogManager, provider: str) -> None:
+    if not _allowed(manager, _tenant_id(manager)):
+        return
+    manager.dialog_data["billing_provider"] = provider
+    manager.dialog_data.pop("billing_error", None)
+
+
+async def on_provider_btcpay(callback: Any, widget: Any, manager: DialogManager) -> None:
+    await _switch_provider(manager, "btcpay")
+
+
+async def on_provider_cryptobot(callback: Any, widget: Any, manager: DialogManager) -> None:
+    await _switch_provider(manager, "cryptobot")
 
 
 async def on_url(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -128,20 +186,23 @@ async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
     tenant_id = _tenant_id(manager)
     if not _allowed(manager, tenant_id) or tenant_id is None:
         return
+    provider = _provider(manager)
     service = await resolve(manager, PaymentSettingsService)
-    row = await service.get(tenant_id)
+    row = await service.get(tenant_id, provider)
     if row is None:
-        manager.dialog_data["billing_error"] = _(
-            "BTCPay не настроен: заполните URL, Store ID и API-ключ."
-        )
+        manager.dialog_data["billing_error"] = _missing_text(provider)
         return
-    if not row.is_enabled and (not row.url or not row.store_id or not row.api_key):
-        manager.dialog_data["billing_error"] = _(
-            "BTCPay не настроен: заполните URL, Store ID и API-ключ."
+    if not row.is_enabled:
+        incomplete = (
+            (not row.url or not row.store_id or not row.api_key)
+            if provider == "btcpay"
+            else (not row.api_key)  # cryptobot: url is optional (production default)
         )
-        return
+        if incomplete:
+            manager.dialog_data["billing_error"] = _missing_text(provider)
+            return
     manager.dialog_data.pop("billing_error", None)
-    await service.upsert(tenant_id, is_enabled=not row.is_enabled)
+    await service.upsert(tenant_id, provider=provider, is_enabled=not row.is_enabled)
 
 
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
@@ -161,21 +222,33 @@ def billing_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Column(
+                Button(
+                    Format("{btcpay_label}"),
+                    id="b_prov_btcpay",
+                    on_click=on_provider_btcpay,
+                    when="can_edit",
+                ),
+                Button(
+                    Format("{cryptobot_label}"),
+                    id="b_prov_cryptobot",
+                    on_click=on_provider_cryptobot,
+                    when="can_edit",
+                ),
                 SwitchTo(Format(_("URL")), id="b_url", state=BillingSG.url_input, when="can_edit"),
                 SwitchTo(
                     Format(_("Store ID")),
                     id="b_store",
                     state=BillingSG.store_input,
-                    when="can_edit",
+                    when="btcpay_fields",
                 ),
                 SwitchTo(
-                    Format(_("API-ключ")), id="b_key", state=BillingSG.key_input, when="can_edit"
+                    Format("{key_label}"), id="b_key", state=BillingSG.key_input, when="can_edit"
                 ),
                 SwitchTo(
                     Format(_("Webhook secret")),
                     id="b_secret",
                     state=BillingSG.secret_input,
-                    when="can_edit",
+                    when="btcpay_fields",
                 ),
                 SwitchTo(
                     Format(_("Комиссия %")), id="b_fee", state=BillingSG.fee_input, when="can_edit"

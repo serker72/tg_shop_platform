@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-06 15:05+0300\n"
+"POT-Creation-Date: 2026-12-06 17:22+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -47,14 +47,19 @@ msgstr ""
 msgid "API-ключ"
 msgstr ""
 
+msgid "API-токен"
+msgstr ""
+
 msgid "BTCPay не настроен. Заполните URL, Store ID и API-ключ."
 msgstr ""
 
 msgid "BTCPay не настроен: заполните URL, Store ID и API-ключ."
 msgstr ""
 
-#, python-brace-format
-msgid "BTCPay: {state}"
+msgid "CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet)."
+msgstr ""
+
+msgid "CryptoBot не настроен: заполните API-токен."
 msgstr ""
 
 msgid "Master"
@@ -92,6 +97,10 @@ msgid "Username"
 msgstr "Username"
 
 msgid "Webhook secret"
+msgstr ""
+
+#, python-brace-format
+msgid "{provider}: {state}"
 msgstr ""
 
 #, python-brace-format
@@ -376,6 +385,9 @@ msgid "Выберите право."
 msgstr ""
 
 msgid "Выберите раздел"
+msgstr ""
+
+msgid "Выберите способ пополнения:"
 msgstr ""
 
 msgid "Выберите сумму пополнения:"
@@ -2235,5 +2247,8 @@ msgstr ""
 #~ msgstr ""
 
 #~ msgid "Пополнение баланса будет доступно в следующей версии."
+#~ msgstr ""
+
+#~ msgid "BTCPay: {state}"
 #~ msgstr ""
 
