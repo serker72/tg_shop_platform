@@ -19,7 +19,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 from aiogram import Bot, F, Router
@@ -76,6 +76,7 @@ from app.modules.storefront.presentation.tg_client.router import (
 )
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 from app.shared_kernel.domain.storage import StorageError, StorageService
+from app.shared_kernel.infrastructure.redis_scripts import compare_and_delete
 from app.shared_kernel.presentation.pager import pager_state
 
 __all__ = ["build_catalog_router"]
@@ -1232,8 +1233,11 @@ def build_catalog_router(
 
         async with session_factory() as settings_session:
             gateways = await PaymentSettingsService(settings_session).list_enabled(tenant_id)
+        # fix-1 TP7: only supported providers get a button (binance lands in
+        # task-01b); list_enabled semantics stay unchanged.
+        supported = [row for row in gateways if row.provider in _TOPUP_PROVIDERS]
         await callback.answer(_("Пополнение баланса"))
-        if len(gateways) > 1:
+        if len(supported) > 1:
             # task-01a: gateway choice step before the amount (one gateway skips it).
             rows = [
                 [
@@ -1242,7 +1246,7 @@ def build_catalog_router(
                         callback_data=f"sf:topupgw:{row.provider}",
                     )
                 ]
-                for row in gateways
+                for row in supported
             ]
             rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=_PROFILE)])
             await callback.message.edit_text(  # type: ignore[union-attr]
@@ -1252,7 +1256,7 @@ def build_catalog_router(
             return
         # No enabled gateway: keep the legacy amount screen; create_topup
         # rejects server-side (topup_disabled) - hiding alone is never trusted.
-        provider = gateways[0].provider if gateways else "btcpay"
+        provider = supported[0].provider if supported else "btcpay"
         await callback.message.edit_text(  # type: ignore[union-attr]
             _("Выберите сумму пополнения:"),
             reply_markup=_topup_amount_markup(provider, multi=False),
@@ -1363,17 +1367,21 @@ def build_catalog_router(
             return
         _IN_FLIGHT.add(key)
         redis_key: str | None = None
+        redis_token: str | None = None
         try:
             try:
                 async with session_factory.begin() as session:
                     customer = await _topup_customer(session, tenant_id, user_id)
                 # task-01a: cross-worker in-flight guard (bot_worker scale=2):
                 # Redis SETNX + TTL, fail-closed on RedisError (purchase pattern).
+                # redis=None happens only in unit contexts; the production
+                # bot_worker wiring always passes redis (cross-worker guard).
                 if redis is not None:
                     candidate = f"topup:inflight:{bot_id}:{customer.id}"
+                    redis_token = uuid4().hex
                     try:
                         acquired = await redis.set(
-                            candidate, "1", nx=True, ex=_TOPUP_INFLIGHT_TTL_SECONDS
+                            candidate, redis_token, nx=True, ex=_TOPUP_INFLIGHT_TTL_SECONDS
                         )
                     except RedisError as error:
                         _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
@@ -1412,9 +1420,11 @@ def build_catalog_router(
                 ),
             )
         finally:
-            if redis is not None and redis_key is not None:
+            if redis is not None and redis_key is not None and redis_token is not None:
                 try:
-                    await redis.delete(redis_key)
+                    # fix-1 TP1: ownership-checked release - a lock re-taken by
+                    # another worker after TTL expiry is never deleted.
+                    await compare_and_delete(redis, redis_key, redis_token)
                 except RedisError as error:
                     _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
             _IN_FLIGHT.discard(key)
@@ -1469,9 +1479,9 @@ def build_catalog_router(
         async with session_factory.begin() as session:
             customer = await _topup_customer(session, tenant_id, callback.from_user.id)
         try:
-            await redis.set(
-                _input_key(bot_id, customer.id), provider, nx=True, ex=TOPUP_INPUT_TTL_SECONDS
-            )
+            # fix-1 TP2: plain SET - the last explicit provider choice wins
+            # and the TTL is refreshed even while a marker is alive.
+            await redis.set(_input_key(bot_id, customer.id), provider, ex=TOPUP_INPUT_TTL_SECONDS)
         except RedisError as error:
             _log.error("topup_input_redis_failed", error_type=type(error).__name__)
             await callback.answer(_("Попробуйте позже."))

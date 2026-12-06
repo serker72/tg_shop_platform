@@ -87,7 +87,11 @@ async def poll_pending_payments(
             async with session_factory() as session:
                 service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
                 if await service.mark_final(zombie.id, "FAILED"):
-                    _log.warning("invoice_poll_ttl_failed", payment_id=str(zombie.id))
+                    _log.warning(
+                        "invoice_poll_ttl_failed",
+                        payment_id=str(zombie.id),
+                        provider=str(zombie.provider),
+                    )
         except Exception:
             _log.exception("invoice_poll_payment_failed", payment_id=str(zombie.id))
     async with session_factory() as session:
@@ -124,7 +128,11 @@ async def poll_pending_payments(
                     async with session_factory() as session:
                         service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
                         if await service.mark_final(payment.id, "FAILED"):
-                            _log.warning("invoice_poll_ttl_failed", payment_id=str(payment.id))
+                            _log.warning(
+                                "invoice_poll_ttl_failed",
+                                payment_id=str(payment.id),
+                                provider=str(payment.provider),
+                            )
                     continue
                 invoice = await topup_module.build_provider(
                     settings, client=poll_client
@@ -152,14 +160,23 @@ async def poll_pending_payments(
                 _log.warning(
                     "invoice_poll_provider_rejected",
                     payment_id=str(payment.id),
+                    provider=str(payment.provider),
                     error=str(exc),
                 )
                 try:
                     await _note_rejected(session_factory, payment.id)
                 except Exception:
-                    _log.exception("invoice_poll_note_rejected_failed", payment_id=str(payment.id))
+                    _log.exception(
+                        "invoice_poll_note_rejected_failed",
+                        payment_id=str(payment.id),
+                        provider=str(payment.provider),
+                    )
             except Exception:
-                _log.exception("invoice_poll_payment_failed", payment_id=str(payment.id))
+                _log.exception(
+                    "invoice_poll_payment_failed",
+                    payment_id=str(payment.id),
+                    provider=str(payment.provider),
+                )
     finally:
         if owns_client:
             await poll_client.aclose()

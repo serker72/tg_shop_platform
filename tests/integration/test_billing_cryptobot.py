@@ -26,7 +26,7 @@ from app.modules.billing.topup import PaymentSettingsService, TopupService
 from app.modules.bot_manager.models import Customer
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
-from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 
 pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
@@ -36,6 +36,8 @@ class FakeCryptoProvider:
     def __init__(self, status: str = "paid") -> None:
         self.status = status
         self.created: dict[str, tuple[Decimal, str]] = {}
+        self.amount_override: Decimal | None = None
+        self.currency_override: str | None = None
 
     async def create_invoice(
         self, amount: Decimal, currency: str, *, payment_id: str
@@ -51,8 +53,8 @@ class FakeCryptoProvider:
         normalized = {"active": "PENDING", "paid": "PAID", "expired": "EXPIRED"}[self.status]
         return InvoiceInfo(
             status=normalized,
-            amount=amount,
-            currency=currency,
+            amount=self.amount_override if self.amount_override is not None else amount,
+            currency=self.currency_override or currency,
             paid_amount=None,
             raw={
                 "status": self.status,
@@ -326,3 +328,81 @@ async def test_settings_service_provider_isolation(
         await service.upsert(seed.tenant_id, "cryptobot", is_enabled=False)
         enabled = await service.list_enabled(seed.tenant_id)
         assert [row.provider for row in enabled] == ["btcpay"]
+
+
+async def test_expired_paid_exact_match_auto_credit(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """B1-A (fix-1 TP6): cryptobot EXPIRED + paid + exact match -> EXPIRED->PAID."""
+    seed = await _seed(maker)
+    fake = FakeCryptoProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    async with maker() as session:
+        service = TopupService(
+            session, outbox=build_outbox_broker(clean_db), audit=SqlAuditLogger()
+        )
+        assert await service.mark_final(payment.id, "EXPIRED")
+    assert await poll_pending_payments(maker, outbox=build_outbox_broker(clean_db)) == 1
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID" and row.paid_at is not None
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        ledger = (
+            await session.scalars(
+                select(BalanceTransaction).where(
+                    BalanceTransaction.reference == f"payment:{payment.id}"
+                )
+            )
+        ).all()
+        assert len(ledger) == 1 and ledger[0].amount == Decimal("100.00")
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_expired_paid_mismatch_no_credit(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """B1-A mismatch: warning + raw snapshot for manual review, never credits."""
+    seed = await _seed(maker)
+    fake = FakeCryptoProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    async with maker() as session:
+        service = TopupService(
+            session, outbox=build_outbox_broker(clean_db), audit=SqlAuditLogger()
+        )
+        assert await service.mark_final(payment.id, "EXPIRED")
+    fake.amount_override = Decimal("1.00")
+    assert await poll_pending_payments(maker, outbox=build_outbox_broker(clean_db)) == 0
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "EXPIRED"
+        assert row.raw_payload is not None and row.raw_payload["status"] == "paid"
+        assert await session.scalar(select(func.count()).select_from(BalanceTransaction)) == 0
+        assert await session.scalar(select(Balance.amount)) is None
+
+
+async def test_upsert_cryptobot_url_allowlist(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """fix-1 TP3: https + official hosts only; btcpay URLs stay unrestricted."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        service = PaymentSettingsService(session)
+        for bad in ("http://pay.crypt.bot/api", "https://evil.example/api"):
+            with pytest.raises(ValidationError) as exc:
+                await service.upsert(seed.tenant_id, "cryptobot", url=bad)
+            assert exc.value.code == "invalid_url"
+        row = await service.upsert(
+            seed.tenant_id, "cryptobot", url="https://testnet-pay.crypt.bot/api"
+        )
+        assert row.url == "https://testnet-pay.crypt.bot/api"
+        row = await service.upsert(
+            seed.tenant_id, "btcpay", url="http://any.example", store_id="s", api_key="k"
+        )
+        assert row.url == "http://any.example"

@@ -26,6 +26,7 @@ from app.modules.billing.providers.cryptobot import DEFAULT_BASE_URL
 from app.modules.billing.topup import PaymentSettingsService
 from app.modules.iam.permissions import ACCOUNTING_MANAGE
 from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
+from app.shared_kernel.domain.exceptions import ValidationError
 from app.shared_kernel.presentation.tg_master.common import resolve
 
 _log = structlog.get_logger(__name__)
@@ -129,7 +130,11 @@ async def _save(manager: DialogManager, **fields: Any) -> None:
     if not _allowed(manager, tenant_id) or tenant_id is None:
         return
     service = await resolve(manager, PaymentSettingsService)
-    await service.upsert(tenant_id, provider=_provider(manager), **fields)
+    try:
+        await service.upsert(tenant_id, provider=_provider(manager), **fields)
+    except ValidationError as error:
+        # fix-1 TP3: a rejected CryptoBot URL surfaces as a readable menu notice.
+        manager.dialog_data["billing_error"] = str(error)
     await manager.switch_to(BillingSG.menu)
 
 

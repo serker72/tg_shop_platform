@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
+from urllib.parse import urlparse
 
 import httpx
 import structlog
@@ -31,6 +32,8 @@ _log = structlog.get_logger(__name__)
 #: Production base URL; a tenant may point ``settings.url`` to the testnet.
 DEFAULT_BASE_URL: Final = "https://pay.crypt.bot/api"
 TESTNET_BASE_URL: Final = "https://testnet-pay.crypt.bot/api"
+#: fix-1 TP3: only the official Crypto Pay hosts over https are accepted.
+ALLOWED_HOSTS: Final = frozenset({"pay.crypt.bot", "testnet-pay.crypt.bot"})
 #: Crypto assets accepted for a fiat invoice (conversion is done by the API).
 ACCEPTED_ASSETS: Final = "USDT,TON,BTC,ETH,LTC,BNB,TRX,USDC"
 #: 45 minutes per the task-01 spec (API allows up to 31 days).
@@ -42,6 +45,12 @@ STATUS_MAP: Final[dict[str, str]] = {
     "expired": "EXPIRED",
 }
 _TIMEOUT: Final = httpx.Timeout(10.0)
+
+
+def is_allowed_url(url: str) -> bool:
+    """https + official-host allowlist (SSRF hardening, fix-1 TP3)."""
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and (parsed.hostname or "") in ALLOWED_HOSTS
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -64,6 +73,11 @@ class CryptoBotProvider:
         api_key: str,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        # Defense in depth: the settings service validates too (fix-1 TP3).
+        if url and not is_allowed_url(url):
+            raise ProviderRejectedError(
+                "CryptoBot URL must be https on pay.crypt.bot or testnet-pay.crypt.bot"
+            )
         self._base = (url or DEFAULT_BASE_URL).rstrip("/")
         self._api_key = api_key
         self._client = client
@@ -80,6 +94,10 @@ class CryptoBotProvider:
             )
         except httpx.TimeoutException as exc:
             raise ProviderUnavailableError("CryptoBot timeout") from exc
+        except httpx.InvalidURL as exc:
+            # InvalidURL is NOT an HTTPError (httpx 0.29): a bad URL is a
+            # permanent rejection, the payment must not hang PENDING (fix-1 TP4).
+            raise ProviderRejectedError("CryptoBot invalid URL") from exc
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError("CryptoBot transport error") from exc
         finally:
@@ -102,16 +120,19 @@ class CryptoBotProvider:
                 return result
             raise ProviderUnavailableError("CryptoBot unexpected payload")
         # ok:false envelope: API error codes mirror HTTP semantics (401 bad
-        # token -> permanent; 5xx/429 -> transient). Never echo the body.
-        error = data.get("error")
-        raw_code = error.get("code") if isinstance(error, dict) else None
-        try:
-            code = int(str(raw_code))
-        except (TypeError, ValueError):
-            code = 0
-        if code == 429 or code >= 500:
-            raise ProviderUnavailableError(f"CryptoBot API {code}")
-        raise ProviderRejectedError(f"CryptoBot API {code}")
+        # token -> permanent; 5xx/429 -> transient). A malformed envelope
+        # (no error / non-numeric code / no ok at all) is transient (D6, fix-1 TP5).
+        if data.get("ok") is False:
+            error = data.get("error")
+            raw_code = error.get("code") if isinstance(error, dict) else None
+            try:
+                code = int(str(raw_code))
+            except (TypeError, ValueError) as exc:
+                raise ProviderUnavailableError("CryptoBot malformed error envelope") from exc
+            if code == 429 or code >= 500:
+                raise ProviderUnavailableError(f"CryptoBot API {code}")
+            raise ProviderRejectedError(f"CryptoBot API {code}")
+        raise ProviderUnavailableError("CryptoBot unexpected payload")
 
     async def create_invoice(
         self, amount: Decimal, currency: str, *, payment_id: str
@@ -162,6 +183,8 @@ class CryptoBotProvider:
             status=normalized,
             amount=_decimal(invoice.get("amount")),
             currency=str(fiat) if fiat is not None else None,
+            # Crypto Pay has no additionalStatus: the EXPIRED+paid late-credit
+            # policy (B1-A, exact match only) lives in TopupService.confirm_paid.
             additional_status=None,
             # paid_amount is the CRYPTO amount: it must never be compared to
             # the fiat total; paid_asset/paid_amount/paid_fiat_rate stay in raw.

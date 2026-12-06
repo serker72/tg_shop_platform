@@ -5,9 +5,11 @@ Policies (approved):
   PENDING row with a unique ``pending:<uuid>`` external_id placeholder, then
   HTTP, then a short tx stores the real invoice id. HTTP failure -> FAILED.
 - D3: before crediting, the invoice snapshot must match amount+fee and currency.
-- D5: EXPIRED -> PAID is allowed only for additionalStatus=PaidLate with a
+- D5: EXPIRED -> PAID for BTCPay requires additionalStatus=PaidLate with a
   matching amount; PaidPartial / paidAmount mismatch never credits (manual
-  ADJUSTMENT by an admin).
+  ADJUSTMENT by an admin). B1-A (task-01a fix-1, approved): cryptobot has no
+  additionalStatus - EXPIRED + paid credits only on EXACT amount+currency
+  match; a mismatch logs ``topup_cryptobot_paid_late_mismatch`` (manual review).
 - D11: tenant currency drift blocks the credit (warning ``topup_currency_drift``).
 Confirmation is ONE transaction: PAID + paid_at + ledger DEPOSIT
 (``payment:<id>``) + balance + outbox billing.events + audit. A top-up never
@@ -41,7 +43,7 @@ from app.modules.billing.providers.base import (
     compute_fee,
 )
 from app.modules.billing.providers.btcpay import BTCPayProvider
-from app.modules.billing.providers.cryptobot import CryptoBotProvider
+from app.modules.billing.providers.cryptobot import CryptoBotProvider, is_allowed_url
 from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
 from app.modules.catalog.service_storefront import StorefrontService
@@ -111,6 +113,13 @@ class PaymentSettingsService:
         for key in ("url", "store_id", "api_key", "webhook_secret"):
             if key in fields and fields[key] is not None:
                 fields[key] = str(fields[key]).strip()
+        # fix-1 TP3: cryptobot URL allowlist (btcpay URLs stay unrestricted).
+        if provider == "cryptobot" and fields.get("url") and not is_allowed_url(str(fields["url"])):
+            raise ValidationError(
+                "CryptoBot URL must be https://pay.crypt.bot/api "
+                "or https://testnet-pay.crypt.bot/api",
+                code="invalid_url",
+            )
         row = await self.get(tenant_id, provider)
         if row is None:
             row = TenantPaymentSettings(tenant_id=tenant_id, provider=provider)
@@ -184,7 +193,8 @@ class TopupService:
             )
         except ProviderError as exc:
             payment.status = "FAILED"
-            payment.raw_payload = {"error": type(exc).__name__}
+            # fix-1 TP8: sanitized provider message (class + HTTP/API code).
+            payment.raw_payload = {"error": str(exc)}
             await self._session.commit()
             raise
         payment.external_id = invoice.external_id
@@ -204,7 +214,7 @@ class TopupService:
         return payment.amount + compute_fee(payment.amount, payment.fee_percent)
 
     async def confirm_paid(self, payment_id: UUID, *, invoice: InvoiceInfo) -> bool:
-        """Idempotent credit in ONE transaction; invoice verification per D3/D5/D11.
+        """Idempotent credit in ONE transaction; verification per D3/D5/B1-A/D11.
 
         ``invoice`` is mandatory (WW8): every production caller passes the
         provider snapshot, so the verification can never be bypassed.
@@ -217,14 +227,39 @@ class TopupService:
         )
         if payment is None:
             return False
+        expected = self._expected_total(payment)
+        # B1-A (approved, fix-1 TP6): cryptobot has no additionalStatus - a
+        # paid invoice over an EXPIRED payment credits only on EXACT match.
+        cryptobot_late = (
+            payment.provider == "cryptobot"
+            and payment.status == "EXPIRED"
+            and invoice.status == "PAID"
+        )
         paid_late = (
             payment.status == "EXPIRED"
             and invoice.status == "PAID"
-            and invoice.additional_status == "PaidLate"
+            and (
+                invoice.additional_status == "PaidLate"  # D5A: BTCPay-only signal
+                or (
+                    cryptobot_late
+                    and invoice.amount == expected
+                    and invoice.currency == payment.currency
+                )
+            )
         )
         if payment.status != "PENDING" and not paid_late:
+            if cryptobot_late:
+                _log.warning(
+                    "topup_cryptobot_paid_late_mismatch",
+                    payment_id=str(payment.id),
+                    expected_amount=str(expected),
+                    invoice_amount=str(invoice.amount),
+                    expected_currency=payment.currency,
+                    invoice_currency=invoice.currency,
+                )
+                payment.raw_payload = invoice.raw
+                await self._session.commit()
             return False
-        expected = self._expected_total(payment)
         if invoice.amount != expected or invoice.currency != payment.currency:
             _log.warning(
                 "topup_invoice_mismatch",

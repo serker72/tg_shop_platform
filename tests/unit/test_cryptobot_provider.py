@@ -24,7 +24,9 @@ from app.modules.billing.providers.cryptobot import (
     DEFAULT_BASE_URL,
     INVOICE_EXPIRES_SECONDS,
     STATUS_MAP,
+    TESTNET_BASE_URL,
     CryptoBotProvider,
+    is_allowed_url,
 )
 from app.modules.billing.topup import build_provider
 
@@ -237,3 +239,50 @@ def test_callback_contract_fits_64_bytes() -> None:
     assert len(f"sf:topupchk:cryptobot:{uuid4().hex}".encode()) == 54
     assert len(b"sf:topupinput:cryptobot") <= 64
     assert len(b"sf:topupgw:cryptobot") <= 64
+
+
+async def test_invalid_url_is_permanent() -> None:
+    """fix-1 TP4: httpx.InvalidURL is not an HTTPError - permanent rejection."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.InvalidURL("bad url")
+
+    with pytest.raises(ProviderRejectedError):
+        await _provider(handler).get_invoice("111")
+    with pytest.raises(ProviderRejectedError):
+        await _provider(handler).create_invoice(Decimal("1"), "RUB", payment_id="p")
+
+
+@pytest.mark.parametrize("payload", [{"ok": False}, {"ok": False, "error": {"code": "abc"}}, {}])
+async def test_malformed_envelope_is_transient(payload: dict[str, Any]) -> None:
+    """fix-1 TP5: ok:false without error / non-numeric code / no ok -> transient."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(handler).get_invoice("111")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://pay.crypt.bot/api",
+        "https://evil.example/api",
+        "https://pay.crypt.bot.evil.io/api",
+        "https://user@pay.crypt.bot.evil.io/api",
+    ],
+)
+def test_provider_url_allowlist_rejects(url: str) -> None:
+    """fix-1 TP3: defense in depth inside the adapter constructor."""
+    with pytest.raises(ProviderRejectedError):
+        CryptoBotProvider(url=url, api_key="k")
+
+
+def test_provider_url_allowlist_accepts() -> None:
+    assert is_allowed_url("https://pay.crypt.bot/api")
+    assert is_allowed_url(TESTNET_BASE_URL)
+    assert not is_allowed_url("http://pay.crypt.bot/api")
+    assert not is_allowed_url("https://evil.example/api")
+    CryptoBotProvider(url=TESTNET_BASE_URL, api_key="k")
+    CryptoBotProvider(api_key="k")  # default production URL
