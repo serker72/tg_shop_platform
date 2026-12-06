@@ -593,6 +593,19 @@ class BillingSettings(BaseSettings):
     )
 
 
+class OrdersSettings(BaseSettings):
+    """Order redelivery scan (task-10 §7), no env prefix.
+
+    ``ORDERS_REDELIVERY_POLL_SECONDS`` - period of ``orders.redeliver``.
+    """
+
+    model_config = _base_config("")
+
+    redelivery_poll_seconds: int = Field(
+        default=300, ge=5, validation_alias="ORDERS_REDELIVERY_POLL_SECONDS"
+    )
+
+
 # ``Settings`` field name -> nested section class.
 _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "postgres": PostgresSettings,
@@ -610,6 +623,7 @@ _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "mailing": MailingSettings,
     "telegram": TelegramSettings,
     "billing": BillingSettings,
+    "orders": OrdersSettings,
 }
 
 
@@ -643,6 +657,7 @@ class Settings(BaseSettings):
     mailing: MailingSettings = Field(default_factory=MailingSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     billing: BillingSettings = Field(default_factory=BillingSettings)
+    orders: OrdersSettings = Field(default_factory=OrdersSettings)
 
     @field_validator("default_timezone")
     @classmethod

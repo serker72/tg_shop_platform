@@ -11,11 +11,13 @@ many orders (``is_unlimited`` is a snapshot column, approved mechanics).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -47,6 +49,12 @@ class Order(BusinessEntity, Base):
         CheckConstraint("total_amount >= 0", name="total_amount_non_negative"),
         CheckConstraint("currency IN ('RUB', 'USD', 'EUR')", name="currency"),
         CheckConstraint("status IN ('PAID')", name="status"),
+        # task-10 §7: the redelivery scan (delivered_at IS NULL), ordered by created_at.
+        Index(
+            "ix_orders_redelivery_scan",
+            "created_at",
+            postgresql_where=text("delivered_at IS NULL"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -76,6 +84,11 @@ class Order(BusinessEntity, Base):
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     status: Mapped[str] = mapped_column(
         Text, nullable=False, default="PAID", server_default=text("'PAID'")
+    )
+    #: task-10 §7: NULL until the media of all units reached the customer.
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
     )
 
 

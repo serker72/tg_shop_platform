@@ -41,6 +41,7 @@ from app.modules.bot_manager.tasks import register_proxy_tasks
 from app.modules.bot_manager.worker import BotWorker
 from app.modules.mailings.metrics import MailingsMetrics
 from app.modules.mailings.publisher import MAILING_QUEUE
+from app.modules.orders.tasks import register_orders_tasks
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE, SharedOutboxRelay
 
@@ -116,6 +117,14 @@ async def scheduler_component(
     outbox_broker = await ctx.container.get(OutboxBroker)
     register_billing_tasks(
         registry, broker, settings=settings, session_factory=session_factory, outbox=outbox_broker
+    )
+    # task-10 §7: redelivery of paid-but-undelivered orders (same rules as billing).
+    register_orders_tasks(
+        registry,
+        broker,
+        settings=settings,
+        session_factory=session_factory,
+        storage=await ctx.container.get(StorageService),
     )
     stats = SchedulerStats()
     ctx.metrics.registry.register(SchedulerCollector(stats, registry.names))

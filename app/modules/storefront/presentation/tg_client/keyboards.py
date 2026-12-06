@@ -21,6 +21,7 @@ __all__ = [
     "SF_BUY_PREFIX",
     "SF_BUY_QTY_PREFIX",
     "SF_CATEGORY_PREFIX",
+    "SF_MAILING_PRODUCT_PREFIX",
     "SF_PRODUCT_PREFIX",
     "SF_SECTIONS_CALLBACK",
     "SF_SECTIONS_PAGE_PREFIX",
@@ -64,6 +65,9 @@ SF_CATEGORY_PREFIX: Final = "sf:c:"
 SF_SUBCATEGORY_PREFIX: Final = "sf:sub:"
 #: Callback-data prefix of a product card (``sf:p:<placement_hex>``).
 SF_PRODUCT_PREFIX: Final = "sf:p:"
+#: Callback-data prefix of the mailing product entry (``sf:mp:<product_hex>``, task-10):
+#: resolves the FIRST live placement at press time (sort_order, created_at, id).
+SF_MAILING_PRODUCT_PREFIX: Final = "sf:mp:"
 #: Callback-data prefix of the buy entry (``sf:buy:<placement_hex>``) - task-08.
 SF_BUY_PREFIX: Final = "sf:buy:"
 #: Callback-data prefix of the quantity choice (``sf:buyq:<placement_hex>:<qty>``).

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -35,7 +36,8 @@ from aiogram.types import (
 from aiogram.utils.i18n import I18n
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import DEFAULT_LOCALE
@@ -50,12 +52,14 @@ from app.modules.catalog.service_storefront import (
 )
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.ports import ActivityLogger
+from app.modules.orders.models import Order
 from app.modules.orders.service import PURCHASE_MAX_QUANTITY, PurchaseResult, PurchaseService
 from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_BUY_OK_PREFIX,
     SF_BUY_PREFIX,
     SF_BUY_QTY_PREFIX,
     SF_CATEGORY_PREFIX,
+    SF_MAILING_PRODUCT_PREFIX,
     SF_PRODUCT_PREFIX,
     SF_SECTION_PREFIX,
     SF_SECTIONS_CALLBACK,
@@ -89,6 +93,9 @@ _IN_FLIGHT: set[tuple[Any, ...]] = set()
 
 #: TTL of the one-shot Redis confirmation token (review A1/B1, decision 1A).
 _CONFIRM_TTL_SECONDS = 60
+
+#: TTL of the F7 navigation hash ``sf:nav:<bot_id>:<customer_id>`` (task-10 §6).
+_NAV_TTL_SECONDS = 3600
 
 
 def _confirm_key(bot_id: UUID, customer_id: UUID, placement_id: UUID, quantity: int) -> str:
@@ -240,7 +247,7 @@ def _card_text(card: ProductCard, *, limit: int = TEXT_MAX_CHARS) -> str:
     return f"{head}\n{tail}"
 
 
-def _card_markup(card: ProductCard) -> InlineKeyboardMarkup:
+def _card_markup(card: ProductCard, back_data: str | None = None) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if card.available > 0:
         rows.append(
@@ -255,7 +262,7 @@ def _card_markup(card: ProductCard) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(
                 text=_("Назад"),
-                callback_data=f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
+                callback_data=back_data or f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
             )
         ]
     )
@@ -318,6 +325,44 @@ def build_catalog_router(
         async with session_factory() as session:
             return await StorefrontService(session).list_sections(tenant_id, locale, page=page)
 
+    async def _nav_update(
+        bot_id: UUID,
+        tenant_id: UUID,
+        telegram_user_id: int,
+        *,
+        level: str,
+        current: str | None,
+        parent: str | None = None,
+        fallback: str | None = None,
+    ) -> str | None:
+        """F7 (task-10 §6): Redis back-pointers carrying the parent's current page.
+
+        Every screen stores its FULL callback with the server-clamped page in
+        ``cur:<level>`` of the hash ``sf:nav:<bot_id>:<customer_id>`` (TTL 3600 s,
+        refreshed on each render/pagination). Entering a child reads the parent's
+        ``cur:`` entry as the back target - last-path-wins for the M2M level.
+        Redis down / expired key / unknown customer -> the legacy fallback
+        (root / page 1); navigation never breaks. Cross-worker: Redis only.
+        """
+        if redis is None:
+            return fallback
+        try:
+            customer_id = await _customer_id_of(tenant_id, telegram_user_id)
+            if customer_id is None:
+                return fallback
+            key = f"sf:nav:{bot_id}:{customer_id}"
+            back: str | None = None
+            if parent is not None:
+                raw = await redis.hget(key, f"cur:{parent}")
+                back = raw.decode() if isinstance(raw, bytes) else raw
+            if current is not None:
+                await redis.hset(key, f"cur:{level}", current)
+                await redis.expire(key, _NAV_TTL_SECONDS)
+            return back or fallback
+        except RedisError as error:
+            _log.warning("storefront_nav_redis_failed", error_type=type(error).__name__)
+            return fallback
+
     async def catalog_command(
         message: Message,
         bot_id: UUID,
@@ -332,6 +377,14 @@ def build_catalog_router(
             client_locale, client_language_context, user.language_code if user else None
         )
         result = await _sections(tenant_id, locale, 1)
+        if result is not None and user is not None:
+            await _nav_update(
+                bot_id,
+                tenant_id,
+                user.id,
+                level="sections",
+                current=f"{SF_SECTIONS_PAGE_PREFIX}{result.page}",
+            )
         with _locale_ctx(i18n, locale):
             if result is None:
                 await message.answer(_("Магазин закрыт."))
@@ -358,6 +411,14 @@ def build_catalog_router(
         )
         page = _parse_page((callback.data or "").removeprefix(SF_SECTIONS_PAGE_PREFIX))
         result = await _sections(tenant_id, locale, page)
+        if result is not None:
+            await _nav_update(
+                bot_id,
+                tenant_id,
+                callback.from_user.id,
+                level="sections",
+                current=f"{SF_SECTIONS_PAGE_PREFIX}{result.page}",
+            )
         await _show_list(
             callback,
             locale,
@@ -388,6 +449,20 @@ def build_catalog_router(
                 result = await StorefrontService(session).list_categories(
                     tenant_id, section_id, locale, page=page
                 )
+        back = SF_SECTIONS_CALLBACK
+        if result is not None and parsed is not None:
+            back = (
+                await _nav_update(
+                    bot_id,
+                    tenant_id,
+                    callback.from_user.id,
+                    level="categories",
+                    current=f"{SF_SECTION_PREFIX}{parsed[0].hex}:{result.page}",
+                    parent="sections",
+                    fallback=SF_SECTIONS_CALLBACK,
+                )
+                or SF_SECTIONS_CALLBACK
+            )
         await _show_list(
             callback,
             locale,
@@ -395,7 +470,7 @@ def build_catalog_router(
             title=_("Категории"),
             item_prefix=SF_CATEGORY_PREFIX,
             pager_prefix=f"{SF_SECTION_PREFIX}{parsed[0].hex}:" if parsed else SF_SECTION_PREFIX,
-            back_data=SF_SECTIONS_CALLBACK,
+            back_data=back,
         )
 
     async def open_subcategories(
@@ -419,6 +494,20 @@ def build_catalog_router(
                 result = await StorefrontService(session).list_subcategories(
                     tenant_id, category_id, locale, page=page
                 )
+        back = SF_SECTIONS_CALLBACK
+        if result is not None and parsed is not None:
+            back = (
+                await _nav_update(
+                    bot_id,
+                    tenant_id,
+                    callback.from_user.id,
+                    level="subcategories",
+                    current=f"{SF_CATEGORY_PREFIX}{parsed[0].hex}:{result.page}",
+                    parent="categories",
+                    fallback=SF_SECTIONS_CALLBACK,
+                )
+                or SF_SECTIONS_CALLBACK
+            )
         await _show_list(
             callback,
             locale,
@@ -426,7 +515,7 @@ def build_catalog_router(
             title=_("Подкатегории"),
             item_prefix=SF_SUBCATEGORY_PREFIX,
             pager_prefix=f"{SF_CATEGORY_PREFIX}{parsed[0].hex}:" if parsed else SF_CATEGORY_PREFIX,
-            back_data=SF_SECTIONS_CALLBACK,
+            back_data=back,
         )
 
     async def open_products(
@@ -450,6 +539,20 @@ def build_catalog_router(
                 result = await StorefrontService(session).list_products(
                     tenant_id, subcategory_id, locale, page=page
                 )
+        back = SF_SECTIONS_CALLBACK
+        if result is not None and parsed is not None:
+            back = (
+                await _nav_update(
+                    bot_id,
+                    tenant_id,
+                    callback.from_user.id,
+                    level="products",
+                    current=f"{SF_SUBCATEGORY_PREFIX}{parsed[0].hex}:{result.page}",
+                    parent="subcategories",
+                    fallback=SF_SECTIONS_CALLBACK,
+                )
+                or SF_SECTIONS_CALLBACK
+            )
         await _show_list(
             callback,
             locale,
@@ -459,7 +562,7 @@ def build_catalog_router(
             pager_prefix=(
                 f"{SF_SUBCATEGORY_PREFIX}{parsed[0].hex}:" if parsed else SF_SUBCATEGORY_PREFIX
             ),
-            back_data=SF_SECTIONS_CALLBACK,
+            back_data=back,
             item_suffix="",
         )
 
@@ -550,7 +653,58 @@ def build_catalog_router(
                 await _answer(callback, _("Недоступно."))
                 return
             await _answer(callback)
-            await _send_card(callback, bot, bot_id, card, _card_text(card), _card_markup(card))
+            back = await _nav_update(
+                bot_id,
+                tenant_id,
+                callback.from_user.id,
+                level="card",
+                current=None,
+                parent="products",
+                fallback=f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
+            )
+            await _send_card(
+                callback, bot, bot_id, card, _card_text(card), _card_markup(card, back_data=back)
+            )
+
+    async def open_mailing_product(
+        callback: CallbackQuery,
+        bot: Bot,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """task-10 p.2: ``sf:mp:<product_hex>`` mailing entry - first live placement wins."""
+        if event_chat is None or event_chat.type != "private":
+            return
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        product_id = _parse_uuid((callback.data or "").removeprefix(SF_MAILING_PRODUCT_PREFIX))
+        card: ProductCard | None = None
+        if product_id is not None:
+            async with session_factory() as session:
+                card = await StorefrontService(session).get_card_by_product(
+                    tenant_id, product_id, locale
+                )
+        with _locale_ctx(i18n, locale):
+            if card is None:
+                await _answer(callback, _("Недоступно."))
+                return
+            await _answer(callback)
+            back = await _nav_update(
+                bot_id,
+                tenant_id,
+                callback.from_user.id,
+                level="card",
+                current=None,
+                parent="products",
+                fallback=f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
+            )
+            await _send_card(
+                callback, bot, bot_id, card, _card_text(card), _card_markup(card, back_data=back)
+            )
 
     async def buy_start(
         callback: CallbackQuery,
@@ -979,6 +1133,21 @@ def build_catalog_router(
                     return
                 # Delivery first: the success screen only after the goods are sent.
                 delivered = await _deliver_items(callback, bot, bot_id, result)
+                if delivered:
+                    # task-10 §7: mark the order delivered (short tx after the purchase commit).
+                    try:
+                        async with session_factory.begin() as mark_session:
+                            await mark_session.execute(
+                                update(Order)
+                                .where(Order.id == result.order.id)
+                                .values(delivered_at=datetime.now(UTC))
+                            )
+                    except SQLAlchemyError as error:
+                        _log.warning(
+                            "purchase_delivered_mark_failed",
+                            order_id=str(result.order.id),
+                            error_type=type(error).__name__,
+                        )
                 await _answer(callback)
                 markup = InlineKeyboardMarkup(
                     inline_keyboard=[
@@ -1303,6 +1472,9 @@ def build_catalog_router(
     router.callback_query.register(buy_quantity, F.data.startswith(SF_BUY_QTY_PREFIX))
     router.callback_query.register(buy_confirm, F.data.startswith(SF_BUY_OK_PREFIX))
     router.callback_query.register(open_card, F.data.startswith(SF_PRODUCT_PREFIX))
+    router.callback_query.register(
+        open_mailing_product, F.data.startswith(SF_MAILING_PRODUCT_PREFIX)
+    )
     router.callback_query.register(open_products, F.data.startswith(SF_SUBCATEGORY_PREFIX))
     router.callback_query.register(open_categories, F.data.startswith(SF_SECTION_PREFIX))
     router.callback_query.register(open_subcategories, F.data.startswith(SF_CATEGORY_PREFIX))

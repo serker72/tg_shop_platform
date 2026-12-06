@@ -239,6 +239,22 @@ async def test_finite_purchase_flow_with_media_delivery(
     assert sold == 2
 
 
+async def test_purchase_success_marks_order_delivered(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """task-10 §7: a successful UI delivery sets orders.delivered_at."""
+    seed = await _seed(session)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Покупка выполнена!" in edits[-1].text
+    assert await session.scalar(select(Order.delivered_at)) is not None
+
+
 async def test_insufficient_funds_offers_topup(session: AsyncSession, redis_client: Any) -> None:
     seed = await _seed(session, credit="0")
     dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
@@ -341,6 +357,8 @@ async def test_delivery_storage_failure_keeps_payment_and_warns(
     # the money moved and the order exists despite the delivery failure
     assert await session.scalar(select(func.count()).select_from(Order)) == 1
     assert await session.scalar(select(Balance.amount)) == Decimal("90.00")
+    # task-10 §7: the final delivery failure leaves delivered_at NULL for the scan.
+    assert await session.scalar(select(Order.delivered_at)) is None
 
 
 async def test_delivery_retry_after_is_slept_and_retried(

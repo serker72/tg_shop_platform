@@ -56,6 +56,7 @@ from app.modules.mailings.models import (
 )
 from app.modules.mailings.publisher import MAILING_QUEUE
 from app.modules.mailings.repository import MailingRepository
+from app.modules.mailings.service import catalog_button_target_exists
 from app.shared_kernel.domain.storage import StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
 
@@ -149,14 +150,64 @@ class MailingRateLimiter:
             await asyncio.sleep(min(delay, self._window) + 0.005)
 
 
-def mailing_keyboard(snapshot: Sequence[dict[str, Any]]) -> InlineKeyboardMarkup | None:
-    """Only ``link`` buttons reach a real mailing; other types are UI stubs (II)."""
-    rows = [
-        [InlineKeyboardButton(text=entry["label"], url=entry["target_value"])]
-        for entry in snapshot
-        if entry.get("button_type") == "link"
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+#: task-10 p.2: catalog buttons reuse the storefront ``sf:`` callback contract.
+_CATALOG_CALLBACKS: Final[dict[str, str]] = {
+    "category": "sf:c:{hex}:1",
+    "subcategory": "sf:sub:{hex}:1",
+    "product": "sf:mp:{hex}",
+}
+
+
+async def mailing_keyboard(
+    snapshot: Sequence[dict[str, Any]],
+    *,
+    target_exists: Callable[[str, str], Awaitable[bool]] | None = None,
+    mailing_id: UUID | None = None,
+) -> tuple[InlineKeyboardMarkup | None, int]:
+    """Delivery keyboard from the snapshot; returns (markup, skipped_invalid_count).
+
+    ``link`` stays a URL button; catalog types become ``sf:`` callbacks after a live
+    tenant-scoped revalidation (task-10 p.2/p.4). An invalid catalog target is skipped
+    with a warning - the mailing never fails; ``contest`` stays a IV stub dropped
+    silently as before. Every callback_data is <= 64 bytes by construction.
+    """
+    rows: list[list[InlineKeyboardButton]] = []
+    skipped = 0
+    for entry in snapshot:
+        button_type = str(entry.get("button_type", ""))
+        if button_type == "link":
+            rows.append([InlineKeyboardButton(text=entry["label"], url=entry["target_value"])])
+            continue
+        template = _CATALOG_CALLBACKS.get(button_type)
+        if template is None:
+            continue
+        target = str(entry.get("target_value", ""))
+        try:
+            target_hex = UUID(target).hex
+        except ValueError:
+            target_hex = ""
+        valid = (
+            bool(target_hex)
+            and target_exists is not None
+            and await target_exists(button_type, target)
+        )
+        if not valid:
+            skipped += 1
+            _log.warning(
+                "mailing_button_skipped",
+                mailing_id=str(mailing_id) if mailing_id is not None else None,
+                button_type=button_type,
+                target_value=target,
+            )
+            continue
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=entry["label"], callback_data=template.format(hex=target_hex)
+                )
+            ]
+        )
+    return (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None), skipped
 
 
 def _extract_file_id(message: Message, media_type: str) -> str | None:
@@ -173,7 +224,8 @@ def _extract_file_id(message: Message, media_type: str) -> str | None:
 
 
 BotFactory = Callable[[str, str | None], Any]
-ReportSender = Callable[[Settings, int, Mailing, str], Awaitable[None]]
+#: (settings, creator_tg_id, mailing, locale, skipped_buttons) - extended by task-10 p.4.
+ReportSender = Callable[..., Awaitable[None]]
 
 
 def _default_bot_factory(token: str, proxy_url: str | None) -> Bot:
@@ -274,7 +326,11 @@ async def send_to_customer(
 
 
 async def _send_report(
-    settings: Settings, telegram_user_id: int, mailing: Mailing, locale: str
+    settings: Settings,
+    telegram_user_id: int,
+    mailing: Mailing,
+    locale: str,
+    skipped_buttons: int = 0,
 ) -> None:
     """T4-a / R6-a: direct send via a dedicated Master Bot session, creator locale."""
     token = settings.telegram.master_bot_token
@@ -300,6 +356,10 @@ async def _send_report(
         failed=mailing.failed_count,
         total=mailing.total_recipients,
     )
+    if skipped_buttons:
+        text += " " + translation.gettext("Пропущено невалидных кнопок: {count}.").format(
+            count=skipped_buttons
+        )
     bot = Bot(token.get_secret_value(), session=build_bot_session(proxy_url))
     try:
         await bot.send_message(telegram_user_id, text)
@@ -313,6 +373,7 @@ async def _notify_creator(
     *,
     settings: Settings,
     report_sender: ReportSender | None,
+    skipped_buttons: int = 0,
 ) -> None:
     row = (
         await session.execute(
@@ -325,7 +386,9 @@ async def _notify_creator(
         return
     creator_tg_id, locale = row[0], row[1] or DEFAULT_LOCALE
     try:
-        await (report_sender or _send_report)(settings, creator_tg_id, mailing, locale)
+        await (report_sender or _send_report)(
+            settings, creator_tg_id, mailing, locale, skipped_buttons
+        )
     except Exception as exc:
         _log.warning("mailing_report_failed", mailing_id=str(mailing.id), error=type(exc).__name__)
 
@@ -377,7 +440,15 @@ async def process_mailing(
     # storage.get is outside the send loop; StorageUnavailableError -> transient policy.
     media_bytes = await storage.get(mailing.media_ref) if mailing.media_ref else None
     media_filename = mailing.media_ref.rsplit("/", 1)[-1] if mailing.media_ref else "file"
-    keyboard = mailing_keyboard(mailing.buttons_snapshot)
+
+    async def _target_exists(button_type: str, target_value: str) -> bool:
+        return await catalog_button_target_exists(
+            session, mailing.tenant_id, button_type, target_value
+        )
+
+    keyboard, skipped_buttons = await mailing_keyboard(
+        mailing.buttons_snapshot, target_exists=_target_exists, mailing_id=mailing.id
+    )
     bot = bot_factory(bot_row.encrypted_token, proxy_url)
     fatal = False
     last_beat = time.monotonic()
@@ -450,7 +521,13 @@ async def process_mailing(
         failed=counts.get(DELIVERY_STATUS_FAILED, 0),
     )
     _apply_counts(mailing, status, counts)
-    await _notify_creator(session, mailing, settings=settings, report_sender=report_sender)
+    await _notify_creator(
+        session,
+        mailing,
+        settings=settings,
+        report_sender=report_sender,
+        skipped_buttons=skipped_buttons,
+    )
     return status
 
 

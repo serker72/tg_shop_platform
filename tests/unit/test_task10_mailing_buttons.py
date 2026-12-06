@@ -1,0 +1,182 @@
+"""Unit tests of task-10: catalog button validation, delivery keyboard, redelivery scan."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.dialects import postgresql
+from structlog.testing import capture_logs
+
+from app.entrypoints.bot_worker import mailings as worker
+from app.modules.mailings import service as svc
+from app.modules.orders import tasks as orders_tasks
+from app.shared_kernel.domain.exceptions import ValidationError
+
+pytestmark = pytest.mark.req("R-III.1")
+
+
+class _FakeScopedRepo:
+    """Emulates the scoped live read of BaseRepository.list_by_ids (tenant + tombstone)."""
+
+    rows: list[Any] = []
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    async def list_by_ids(self, scope: Any, ids: Any) -> list[Any]:
+        return [
+            row
+            for row in type(self).rows
+            if row.tenant_id == scope.tenant_id and row.id in ids and not row.is_deleted
+        ]
+
+
+@pytest.fixture
+def fake_repo(monkeypatch: pytest.MonkeyPatch) -> type[_FakeScopedRepo]:
+    repo_cls = type("BoundFakeRepo", (_FakeScopedRepo,), {"rows": []})
+    for button_type in ("category", "subcategory", "product"):
+        monkeypatch.setitem(svc._CATALOG_REPOSITORIES, button_type, repo_cls)
+    return repo_cls
+
+
+def _row(tenant_id: Any, **kw: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=kw.get("id", uuid4()),
+        tenant_id=tenant_id,
+        is_active=kw.get("is_active", True),
+        is_deleted=kw.get("is_deleted", False),
+        name_i18n={"ru": "Товар"},
+    )
+
+
+async def test_validate_catalog_target_accepts_live_own_row(
+    fake_repo: type[_FakeScopedRepo],
+) -> None:
+    tenant_id = uuid4()
+    row = _row(tenant_id)
+    fake_repo.rows = [row]
+    value = await svc.validate_button_target(AsyncMock(), tenant_id, "product", str(row.id))
+    assert value == str(row.id)
+
+
+async def test_validate_catalog_target_rejects_foreign_tenant(
+    fake_repo: type[_FakeScopedRepo],
+) -> None:
+    row = _row(uuid4())
+    fake_repo.rows = [row]
+    with pytest.raises(ValidationError) as exc:
+        await svc.validate_button_target(AsyncMock(), uuid4(), "category", str(row.id))
+    assert exc.value.code == "invalid_button_target"
+
+
+async def test_validate_catalog_target_rejects_deleted_and_inactive(
+    fake_repo: type[_FakeScopedRepo],
+) -> None:
+    tenant_id = uuid4()
+    deleted = _row(tenant_id, is_deleted=True)
+    inactive = _row(tenant_id, is_active=False)
+    fake_repo.rows = [deleted, inactive]
+    for row in (deleted, inactive):
+        with pytest.raises(ValidationError) as exc:
+            await svc.validate_button_target(AsyncMock(), tenant_id, "subcategory", str(row.id))
+        assert exc.value.code == "invalid_button_target"
+
+
+async def test_validate_catalog_target_rejects_non_uuid(
+    fake_repo: type[_FakeScopedRepo],
+) -> None:
+    with pytest.raises(ValidationError) as exc:
+        await svc.validate_button_target(AsyncMock(), uuid4(), "product", "42")
+    assert exc.value.code == "invalid_button_target"
+
+
+async def test_validate_link_and_contest_unchanged() -> None:
+    session, tenant_id = AsyncMock(), uuid4()
+    assert (
+        await svc.validate_button_target(session, tenant_id, "link", "https://x.example")
+        == "https://x.example"
+    )
+    with pytest.raises(ValidationError) as exc:
+        await svc.validate_button_target(session, tenant_id, "link", "ftp://x")
+    assert exc.value.code == "invalid_button_url"
+    # contest stays a IV stub: any non-empty value passes.
+    assert await svc.validate_button_target(session, tenant_id, "contest", "soon") == "soon"
+
+
+async def test_keyboard_builds_catalog_callbacks_within_64_bytes() -> None:
+    pid, cid, sid = uuid4(), uuid4(), uuid4()
+    snapshot = [
+        {"label": "L", "button_type": "link", "target_value": "https://x"},
+        {"label": "C", "button_type": "category", "target_value": str(cid)},
+        {"label": "S", "button_type": "subcategory", "target_value": str(sid)},
+        {"label": "P", "button_type": "product", "target_value": str(pid)},
+    ]
+
+    async def exists(_t: str, _v: str) -> bool:
+        return True
+
+    keyboard, skipped = await worker.mailing_keyboard(snapshot, target_exists=exists)
+    assert skipped == 0
+    assert keyboard is not None
+    datas = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+        if button.callback_data
+    ]
+    assert datas == [f"sf:c:{cid.hex}:1", f"sf:sub:{sid.hex}:1", f"sf:mp:{pid.hex}"]
+    assert all(len(data.encode()) <= 64 for data in datas)
+    assert keyboard.inline_keyboard[0][0].url == "https://x"
+
+
+async def test_keyboard_skips_invalid_targets_with_warning() -> None:
+    snapshot = [
+        {"label": "bad", "button_type": "product", "target_value": str(uuid4())},
+        {"label": "notuuid", "button_type": "category", "target_value": "42"},
+        {"label": "contest", "button_type": "contest", "target_value": "x"},
+        {"label": "ok", "button_type": "link", "target_value": "https://x"},
+    ]
+
+    async def exists(_t: str, _v: str) -> bool:
+        return False
+
+    with capture_logs() as logs:
+        keyboard, skipped = await worker.mailing_keyboard(snapshot, target_exists=exists)
+    assert skipped == 2  # contest is a silent stub, not an invalid target
+    assert keyboard is not None
+    assert len(keyboard.inline_keyboard) == 1
+    warnings = [entry for entry in logs if entry["event"] == "mailing_button_skipped"]
+    assert len(warnings) == 2
+
+
+async def test_keyboard_without_resolver_skips_catalog_buttons() -> None:
+    keyboard, skipped = await worker.mailing_keyboard(
+        [{"label": "P", "button_type": "product", "target_value": str(uuid4())}]
+    )
+    assert keyboard is None
+    assert skipped == 1
+
+
+def test_redelivery_scan_filters_grace_cap_and_limit() -> None:
+    now = datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC)
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    sql = str(
+        orders_tasks.redelivery_scan_stmt(now).compile(
+            dialect=dialect, compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "orders.status = 'PAID'" in sql
+    assert "orders.delivered_at IS NULL" in sql
+    assert f"orders.delivery_attempts < {orders_tasks.REDELIVERY_MAX_ATTEMPTS}" in sql
+    # grace window: now - 300 seconds
+    assert "2026-12-19 11:55:00" in sql
+    assert "ORDER BY orders.created_at ASC" in sql
+    assert f"LIMIT {orders_tasks.REDELIVERY_BATCH_LIMIT}" in sql
+    assert orders_tasks.REDELIVERY_MAX_ATTEMPTS == 10
+    assert orders_tasks.REDELIVERY_GRACE_SECONDS == 300
+    assert orders_tasks.REDELIVERY_BATCH_LIMIT == 100

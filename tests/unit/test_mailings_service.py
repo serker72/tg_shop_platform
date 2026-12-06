@@ -72,11 +72,12 @@ async def test_create_button_validates_link_url_and_checks_right(env: SimpleName
 
 
 async def test_create_button_stub_type_is_allowed(env: SimpleNamespace) -> None:
+    """contest stays a IV stub; catalog types are validated against entities (task-10)."""
     env.repo.add_button.side_effect = lambda button: button
     button = await env.service.create_button(
-        ACTOR, env.tenant.id, label="Каталог", button_type="category", target_value="42"
+        ACTOR, env.tenant.id, label="Конкурс", button_type="contest", target_value="42"
     )
-    assert button.button_type == "category" and button.target_value == "42"
+    assert button.button_type == "contest" and button.target_value == "42"
 
 
 async def test_create_mailing_requires_own_tenant_bot(env: SimpleNamespace) -> None:

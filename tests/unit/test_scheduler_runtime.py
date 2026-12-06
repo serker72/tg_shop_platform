@@ -150,6 +150,7 @@ def _settings() -> Any:
         observability=SimpleNamespace(heartbeat_ttl_seconds=30),
         proxy=SimpleNamespace(proxy_quarantine_days=7),
         billing=SimpleNamespace(invoice_poll_seconds=60),
+        orders=SimpleNamespace(redelivery_poll_seconds=300),
     )
 
 

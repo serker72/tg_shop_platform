@@ -19,9 +19,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.i18n import DEFAULT_LOCALE
 from app.modules.bot_manager.models import Bot
 from app.modules.bot_manager.repository import BotRepository
-from app.modules.iam.models import Tenant, User
+from app.modules.catalog.repository import (
+    CategoryRepository,
+    ProductRepository,
+    SubcategoryRepository,
+)
+from app.modules.iam.models import Language, Tenant, TenantSettings, User
 from app.modules.iam.permissions import MAILINGS_MANAGE
 from app.modules.mailings.models import (
     BUTTON_TYPE_LINK,
@@ -39,7 +45,9 @@ from app.shared_kernel.domain.exceptions import (
     EntityNotFoundError,
     ValidationError,
 )
+from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.domain.tenant import TenantScope
 
 #: Telegram server-side upload limits (photo 10 MB, other media 50 MB).
 PHOTO_MAX_BYTES: Final = 10 * 1024 * 1024
@@ -50,6 +58,13 @@ CAPTION_MAX_CHARS: Final = 1024
 #: Button label limit (Telegram inline button text, bytes) and target length (F15).
 LABEL_MAX_BYTES: Final = 64
 TARGET_MAX_CHARS: Final = 2048
+#: Catalog button types resolved against real entities (task-10); ``contest`` stays a IV stub.
+CATALOG_BUTTON_TYPES: Final[tuple[str, ...]] = ("category", "subcategory", "product")
+_CATALOG_REPOSITORIES: dict[str, Any] = {
+    "category": CategoryRepository,
+    "subcategory": SubcategoryRepository,
+    "product": ProductRepository,
+}
 
 _log = structlog.get_logger(__name__)
 
@@ -68,8 +83,9 @@ def button_snapshot(button: MailingButton) -> dict[str, Any]:
     }
 
 
-def validate_button_target(button_type: str, target_value: str) -> str:
-    """``link`` - strict http/https URL; other types - non-empty ID stubs (III-IV)."""
+def validate_button_target_format(button_type: str, target_value: str) -> str:
+    """Format-only checks: ``link`` - strict http/https URL; catalog types - UUID;
+    ``contest`` - a non-empty stub (IV)."""
     value = target_value.strip()
     if not value:
         raise ValidationError("Button target is empty", code="invalid_button_target")
@@ -87,6 +103,77 @@ def validate_button_target(button_type: str, target_value: str) -> str:
             raise ValidationError(
                 "Link button needs an http(s) URL", code="invalid_button_url"
             ) from None
+    if button_type in CATALOG_BUTTON_TYPES:
+        try:
+            UUID(value)
+        except ValueError:
+            raise ValidationError(
+                "Button target must be a catalog entity UUID", code="invalid_button_target"
+            ) from None
+    return value
+
+
+async def _catalog_button_row(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> Any:
+    """Live tenant-scoped catalog row of a button target; ``None`` when invalid.
+
+    Scoped read through the catalog repository (tenant filter in SQL, tombstones
+    excluded); an inactive row counts as unavailable (task-10 p.1/p.4).
+    """
+    if button_type not in CATALOG_BUTTON_TYPES:
+        return None
+    try:
+        target_id = UUID(target_value.strip())
+    except ValueError:
+        return None
+    repo = _CATALOG_REPOSITORIES[button_type](session)
+    rows = await repo.list_by_ids(TenantScope(tenant_id), [target_id])
+    row = rows[0] if rows else None
+    if row is None or not row.is_active or row.is_deleted:
+        return None
+    return row
+
+
+async def catalog_button_target_exists(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> bool:
+    """Delivery-time revalidation of a snapshot button (task-10 p.4)."""
+    return await _catalog_button_row(session, tenant_id, button_type, target_value) is not None
+
+
+async def resolve_catalog_button_name(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> str | None:
+    """Localized entity name for the Master Bot preview (shop default language)."""
+    row = await _catalog_button_row(session, tenant_id, button_type, target_value)
+    if row is None:
+        return None
+    default = await session.scalar(
+        select(TenantSettings.default_language_code).where(TenantSettings.tenant_id == tenant_id)
+    )
+    if default is None:
+        default = await session.scalar(
+            select(Language.code).where(
+                Language.is_default.is_(True),
+                Language.is_active.is_(True),
+                Language.is_deleted.is_(False),
+            )
+        )
+    lang = default or DEFAULT_LOCALE
+    return get_localized(row.name_i18n, lang, lang) or "—"
+
+
+async def validate_button_target(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> str:
+    """Format + live scoped existence check for catalog targets (task-10 p.1)."""
+    value = validate_button_target_format(button_type, target_value)
+    if button_type in CATALOG_BUTTON_TYPES:
+        if await _catalog_button_row(session, tenant_id, button_type, value) is None:
+            raise ValidationError(
+                "Button target does not exist in this shop", code="invalid_button_target"
+            )
     return value
 
 
@@ -98,7 +185,9 @@ def _validate_text(text: str, media_type: str) -> None:
         raise ValidationError("Mailing text is too long", code="invalid_mailing_text")
 
 
-def _validate_button_fields(label: str, button_type: str, target_value: str) -> tuple[str, str]:
+async def _validate_button_fields(
+    session: AsyncSession, tenant_id: UUID, label: str, button_type: str, target_value: str
+) -> tuple[str, str]:
     label = label.strip()
     if not label:
         raise ValidationError("Button label is empty", code="invalid_button_label")
@@ -106,7 +195,7 @@ def _validate_button_fields(label: str, button_type: str, target_value: str) -> 
         raise ValidationError("Button label is too long", code="invalid_button_label")
     if button_type not in MAILING_BUTTON_TYPES:
         raise ValidationError("Unknown button type", code="invalid_button_type")
-    return label, validate_button_target(button_type, target_value)
+    return label, await validate_button_target(session, tenant_id, button_type, target_value)
 
 
 class MailingService:
@@ -155,7 +244,9 @@ class MailingService:
         self, actor: int, tenant_id: UUID, *, label: str, button_type: str, target_value: str
     ) -> MailingButton:
         await self._require(actor, tenant_id, write=True)
-        label, target = _validate_button_fields(label, button_type, target_value)
+        label, target = await _validate_button_fields(
+            self.session, tenant_id, label, button_type, target_value
+        )
         async with self._transaction():
             return await self.repo.add_button(
                 MailingButton(
@@ -181,7 +272,9 @@ class MailingService:
         button = await self.repo.get_button(tenant_id, button_id)
         if button is None:
             raise EntityNotFoundError("Button not found", code="mailing_button_not_found")
-        label, target = _validate_button_fields(label, button_type, target_value)
+        label, target = await _validate_button_fields(
+            self.session, tenant_id, label, button_type, target_value
+        )
         async with self._transaction():
             button.label = label
             button.button_type = button_type
@@ -428,4 +521,14 @@ class MailingService:
             return mailing
 
 
-__all__ = ["MEDIA_MAX_BYTES", "PHOTO_MAX_BYTES", "MailingService", "button_snapshot"]
+__all__ = [
+    "CATALOG_BUTTON_TYPES",
+    "MEDIA_MAX_BYTES",
+    "PHOTO_MAX_BYTES",
+    "MailingService",
+    "button_snapshot",
+    "catalog_button_target_exists",
+    "resolve_catalog_button_name",
+    "validate_button_target",
+    "validate_button_target_format",
+]

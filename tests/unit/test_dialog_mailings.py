@@ -505,8 +505,9 @@ async def test_download_media_prechecks_bot_api_20mb_limit() -> None:
 
 
 async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
+    """task-10: only contest keeps the stub alert; catalog previews resolve names."""
     tenant = _tenant("Shop", "shop")
-    stub = _button("Каталог", "category", "42")
+    stub = _button("Конкурс", "contest", "42")
     service = _service(tenant.id, buttons=[stub], bots=[_bot_row()])
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9003)
@@ -515,7 +516,7 @@ async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     await env.press("Без медиа")
-    await env.press("Каталог · category · доступно позже")
+    await env.press("Конкурс · contest · доступно позже")
     await env.press("Далее")
     await env.press("Sender @sender_bot")
     before = env.text()

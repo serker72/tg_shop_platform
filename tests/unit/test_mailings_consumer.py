@@ -263,13 +263,15 @@ async def test_large_retry_after_raises_transient_without_sleep(
     sleep.assert_not_awaited()
 
 
-async def test_keyboard_contains_only_link_buttons() -> None:
-    keyboard = worker.mailing_keyboard(
+async def test_keyboard_link_only_and_invalid_catalog_skipped() -> None:
+    """task-10: a non-UUID catalog target is skipped; link buttons are unchanged."""
+    keyboard, skipped = await worker.mailing_keyboard(
         [
             {"label": "Shop", "button_type": "link", "target_value": "https://x"},
             {"label": "Cat", "button_type": "category", "target_value": "1"},
         ]
     )
     assert keyboard is not None
+    assert skipped == 1
     assert len(keyboard.inline_keyboard) == 1
     assert keyboard.inline_keyboard[0][0].url == "https://x"

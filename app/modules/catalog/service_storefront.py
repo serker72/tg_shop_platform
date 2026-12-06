@@ -397,3 +397,31 @@ class StorefrontService:
             available=available,
             media_key=key if isinstance(key, str) and key else None,
         )
+
+    async def get_card_by_product(
+        self, tenant_id: UUID, product_id: UUID, lang: str
+    ) -> ProductCard | None:
+        """Card of the FIRST live placement of a product (task-10 ``sf:mp:`` entry).
+
+        The placement is resolved at press time in the ``list_products`` order
+        (sort_order, created_at, id); no live placement -> ``None`` («Недоступно»).
+        """
+        ctx = await self.context(tenant_id)
+        if ctx is None:
+            return None
+        placement_id = await self._session.scalar(
+            select(ProductPlacement.id)
+            .join(Product, Product.id == ProductPlacement.product_id)
+            .join(Subcategory, Subcategory.id == ProductPlacement.subcategory_id)
+            .where(
+                *_live(ProductPlacement, tenant_id),
+                *_live(Product, tenant_id),
+                *_live(Subcategory, tenant_id),
+                ProductPlacement.product_id == product_id,
+            )
+            .order_by(ProductPlacement.sort_order, ProductPlacement.created_at, ProductPlacement.id)
+            .limit(1)
+        )
+        if placement_id is None:
+            return None
+        return await self.get_card(tenant_id, placement_id, lang)

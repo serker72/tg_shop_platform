@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-05 22:08+0300\n"
+"POT-Creation-Date: 2026-12-06 15:05+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -204,6 +204,9 @@ msgid "В разделе есть категории — сначала пере
 msgstr ""
 
 msgid "В список"
+msgstr ""
+
+msgid "Ваш заказ доставлен."
 msgstr ""
 
 msgid ""
@@ -606,7 +609,17 @@ msgstr ""
 msgid "Категория: {name}"
 msgstr ""
 
+#, python-brace-format
+msgid "Кнопка ведёт в {name}"
+msgstr ""
+
+msgid "Кнопка ведёт на несуществующий объект каталога."
+msgstr ""
+
 msgid "Кнопка не найдена."
+msgstr ""
+
+msgid "Кнопка недоступна."
 msgstr ""
 
 msgid "Кнопка обновлена."
@@ -754,6 +767,9 @@ msgid "Назад"
 msgstr ""
 
 msgid "Название должно содержать от 1 до 128 символов."
+msgstr ""
+
+msgid "Название кнопки пустое или слишком длинное."
 msgstr ""
 
 msgid "Название не должно быть пустым."
@@ -1321,6 +1337,10 @@ msgid "Прокси: {proxy}"
 msgstr ""
 
 msgid "Пропустить"
+msgstr ""
+
+#, python-brace-format
+msgid "Пропущено невалидных кнопок: {count}."
 msgstr ""
 
 msgid "Профиль"

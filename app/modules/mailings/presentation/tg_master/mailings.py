@@ -33,6 +33,7 @@ from aiogram_dialog.api.entities import ShowMode
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, ListGroup, Row, SwitchTo
 from aiogram_dialog.widgets.text import Format
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import gettext as _
 from app.modules.iam.presentation.tg_master.common import load_tenant
@@ -42,7 +43,12 @@ from app.modules.mailings.models import (
     MAILING_STATUS_QUEUED,
 )
 from app.modules.mailings.presentation.tg_master.states import MailingsSG
-from app.modules.mailings.service import MEDIA_MAX_BYTES, PHOTO_MAX_BYTES, MailingService
+from app.modules.mailings.service import (
+    MEDIA_MAX_BYTES,
+    PHOTO_MAX_BYTES,
+    MailingService,
+    resolve_catalog_button_name,
+)
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, StorageError
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.presentation.pager import pager_row, pager_state
@@ -146,6 +152,10 @@ def _error(error: DomainError) -> str:
         "invalid_media": _("Нужно фото, видео, GIF или файл."),
         "media_lost": _("Медиа потеряно, загрузите снова."),
         "invalid_media_type": _("Неизвестный тип медиа."),
+        "invalid_button_target": _("Кнопка ведёт на несуществующий объект каталога."),
+        "invalid_button_url": _("URL кнопки недействителен — замените URL кнопки."),
+        "invalid_button_label": _("Название кнопки пустое или слишком длинное."),
+        "invalid_button_type": _("Неизвестный тип кнопки."),
         "media_too_large": _("Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."),
         "tenant_not_found": _("Магазин не найден."),
         "tenant_inactive": _("Магазин доступен только для просмотра."),
@@ -663,6 +673,27 @@ def _preview_keyboard(snapshot: list[dict[str, Any]]) -> InlineKeyboardMarkup | 
         target = entry["target_value"].encode()[:budget].decode(errors="ignore")
         rows.append([InlineKeyboardButton(text=entry["label"], callback_data=prefix + target)])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def preview_catalog_button(callback: CallbackQuery, dialog_manager: DialogManager) -> None:
+    """task-10 p.3: catalog preview buttons resolve the live target name (tenant-scoped).
+
+    Registered for ``preview_btn:category|subcategory|product:``; the alert shows
+    «Кнопка ведёт в <название>» (shop default language). ``contest`` keeps the stub.
+    """
+    rest = (callback.data or "").removeprefix("preview_btn:")
+    button_type, _sep, target = rest.partition(":")
+    try:
+        tenant_id = _tenant(dialog_manager)
+    except EntityNotFoundError:
+        await callback.answer(_("Магазин не найден."), show_alert=True)
+        return
+    session = await resolve(dialog_manager, AsyncSession)
+    name = await resolve_catalog_button_name(session, tenant_id, button_type, target)
+    if name is None:
+        await callback.answer(_("Кнопка недоступна."), show_alert=True)
+        return
+    await callback.answer(_("Кнопка ведёт в {name}").format(name=name[:150]), show_alert=True)
 
 
 async def _preview_media(manager: DialogManager, mailing: Any) -> bytes | None:

@@ -53,6 +53,7 @@ from app.modules.mailings.presentation.tg_master import (
     buttons_dialog,
     mailings_dialog,
 )
+from app.modules.mailings.presentation.tg_master.mailings import preview_catalog_button
 from app.modules.system.presentation.tg_master import SettingsSG, settings_dialog
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     register_menu_opener,
@@ -215,5 +216,12 @@ def build_menu_router() -> Router:
     router.include_router(catalog_dialog())
     router.include_router(items_dialog())
     router.include_router(billing_dialog())
+    # task-10 p.3: catalog preview buttons resolve the target name; contest keeps the stub.
+    router.callback_query.register(
+        preview_catalog_button,
+        F.data.startswith(
+            ("preview_btn:category:", "preview_btn:subcategory:", "preview_btn:product:")
+        ),
+    )
     router.callback_query.register(_preview_stub, F.data.startswith("preview_btn:"))
     return router
