@@ -1,0 +1,148 @@
+"""Platform Binance settings dialog - SUPERUSER ONLY (task-01b, decision 4a).
+
+Every getter/handler re-checks ``is_superuser`` on the server (the system
+settings pattern). Secrets are masked, the input message is deleted, the DB
+columns are EncryptedString; nothing secret enters FSM/dialog data or logs.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import structlog
+from aiogram.enums import ParseMode
+from aiogram.types import Message
+from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.widgets.input import TextInput
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, SwitchTo
+from aiogram_dialog.widgets.text import Format
+
+from app.core.i18n import gettext as _
+from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+from app.modules.billing.topup import BinancePlatformService
+from app.modules.iam.presentation.tg_master.common import snapshot_of
+from app.shared_kernel.presentation.tg_master.common import resolve
+
+_log = structlog.get_logger(__name__)
+
+
+def _allowed(manager: DialogManager) -> bool:
+    """Server-side superuser gate on EVERY action (decision 6a pattern)."""
+    return bool(snapshot_of(manager).is_superuser)
+
+
+async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {
+            "text": _("Недостаточно прав для этого действия."),
+            "can_edit": False,
+            "toggle": "",
+        }
+    service = await resolve(dialog_manager, BinancePlatformService)
+    row = await service.get()
+    if row is None:
+        return {
+            "text": _("Binance (платформа) не настроен. Заполните API key и API secret."),
+            "can_edit": True,
+            "toggle": _("Включить"),
+        }
+    lines = [
+        _("Binance (платформа): {state}").format(
+            state=_("включён") if row.is_enabled else _("выключен")
+        ),
+        f"API key: {'••••' if row.api_key else '—'}",
+        f"API secret: {'••••' if row.api_secret else '—'}",
+    ]
+    notice = dialog_manager.dialog_data.pop("binance_error", None)
+    if notice:
+        lines.append(str(notice))
+    return {
+        "text": "\n".join(lines),
+        "can_edit": True,
+        "toggle": _("Выключить") if row.is_enabled else _("Включить"),
+    }
+
+
+async def input_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _("Недостаточно прав для этого действия.")}
+    return {"text": _("Введите значение сообщением:")}
+
+
+async def _save(manager: DialogManager, **fields: Any) -> None:
+    if not _allowed(manager):
+        return
+    service = await resolve(manager, BinancePlatformService)
+    await service.upsert(**fields)
+    await manager.switch_to(BinancePlatformSG.menu)
+
+
+async def on_key(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, api_key=value.strip())
+    try:
+        await message.delete()  # the secret message must not stay in the chat
+    except Exception as error:  # noqa: BLE001 - deletion is best-effort
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+
+
+async def on_secret(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _save(manager, api_secret=value.strip())
+    try:
+        await message.delete()
+    except Exception as error:  # noqa: BLE001
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+
+
+async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    service = await resolve(manager, BinancePlatformService)
+    row = await service.get()
+    if row is None or (not row.is_enabled and (not row.api_key or not row.api_secret)):
+        manager.dialog_data["binance_error"] = _(
+            "Binance не настроен: заполните API key и API secret."
+        )
+        return
+    manager.dialog_data.pop("binance_error", None)
+    await service.upsert(is_enabled=not row.is_enabled)
+
+
+def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
+    return Window(
+        Format("{text}"),
+        TextInput(id=widget_id, type_factory=str, on_success=on_success),
+        SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu),
+        state=state,
+        parse_mode=ParseMode.HTML,
+        getter=input_getter,
+    )
+
+
+def binance_platform_dialog() -> Dialog:
+    """New Dialog instance (a dialog router can be included only once)."""
+    return Dialog(
+        Window(
+            Format("{text}"),
+            Column(
+                SwitchTo(
+                    Format(_("API key")),
+                    id="bp_key",
+                    state=BinancePlatformSG.key_input,
+                    when="can_edit",
+                ),
+                SwitchTo(
+                    Format(_("API secret")),
+                    id="bp_secret",
+                    state=BinancePlatformSG.secret_input,
+                    when="can_edit",
+                ),
+                Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
+            ),
+            Cancel(Format(_("Закрыть"))),
+            state=BinancePlatformSG.menu,
+            parse_mode=ParseMode.HTML,
+            getter=menu_getter,
+        ),
+        _input_window(BinancePlatformSG.key_input, "bp_key_in", on_key),
+        _input_window(BinancePlatformSG.secret_input, "bp_secret_in", on_secret),
+    )

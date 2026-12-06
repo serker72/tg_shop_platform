@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-06 17:22+0300\n"
+"POT-Creation-Date: 2026-12-06 18:50+0300\n"
 "PO-Revision-Date: 2026-11-15 20:44+0300\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -44,6 +44,12 @@ msgstr ""
 msgid "7 д"
 msgstr ""
 
+msgid "API key"
+msgstr ""
+
+msgid "API secret"
+msgstr ""
+
 msgid "API-ключ"
 msgstr ""
 
@@ -54,6 +60,25 @@ msgid "BTCPay не настроен. Заполните URL, Store ID и API-к�
 msgstr ""
 
 msgid "BTCPay не настроен: заполните URL, Store ID и API-ключ."
+msgstr ""
+
+msgid "Binance (платформа)"
+msgstr ""
+
+msgid "Binance (платформа) не настроен. Заполните API key и API secret."
+msgstr ""
+
+#, python-brace-format
+msgid "Binance (платформа): {state}"
+msgstr ""
+
+msgid "Binance не настроен. Сохраните комиссию и включите шлюз."
+msgstr ""
+
+msgid "Binance не настроен: заполните API key и API secret."
+msgstr ""
+
+msgid "Binance: сохраните комиссию, затем включите шлюз."
 msgstr ""
 
 msgid "CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet)."
@@ -67,6 +92,10 @@ msgstr ""
 
 msgid "Master Bot"
 msgstr "Master Bot"
+
+#, python-brace-format
+msgid "Memo (обязательно): {memo}\n"
+msgstr ""
 
 #, python-brace-format
 msgid "Slug: {slug}"
@@ -243,6 +272,9 @@ msgstr ""
 msgid "Введите slug: латиница в нижнем регистре, цифры и дефисы, до 64 символов"
 msgstr ""
 
+msgid "Введите txid (хеш транзакции) сообщением:"
+msgstr ""
+
 #, python-brace-format
 msgid "Введите {field}"
 msgstr ""
@@ -316,6 +348,9 @@ msgstr ""
 msgid "Введите три цены через пробел: RUB USD EUR."
 msgstr ""
 
+msgid "Ввести txid"
+msgstr ""
+
 msgid "Ввести сумму"
 msgstr ""
 
@@ -364,6 +399,9 @@ msgid "Выберите магазин."
 msgstr ""
 
 msgid "Выберите модуль."
+msgstr ""
+
+msgid "Выберите монету пополнения:"
 msgstr ""
 
 msgid "Выберите назначение прокси."
@@ -487,6 +525,9 @@ msgstr ""
 msgid "Действующие:"
 msgstr ""
 
+msgid "Депозит отклонён Binance."
+msgstr ""
+
 msgid "Добавить персональное право"
 msgstr ""
 
@@ -546,6 +587,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Закреплена: {f}"
+msgstr ""
+
+msgid "Закрыть"
 msgstr ""
 
 msgid "Запретить"
@@ -626,6 +670,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Категория: {name}"
+msgstr ""
+
+msgid "Ключи Binance — в платформенных настройках (суперадмин)."
 msgstr ""
 
 #, python-brace-format
@@ -927,6 +974,9 @@ msgid ""
 "символов."
 msgstr ""
 
+msgid "Некорректный txid."
+msgstr ""
+
 msgid "Некорректный срок действия."
 msgstr ""
 
@@ -1158,6 +1208,15 @@ msgstr ""
 msgid ""
 "Партиции user_activity старше {n} мес. будут удалены безвозвратно. "
 "Продолжить?"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Переведите РОВНО {amount} {coin} (сеть {network}) на адрес:\n"
+"{address}\n"
+"{memo_line}⚠️ Учитывайте комиссию на стороне отправителя: зачисление "
+"только при ТОЧНОМ совпадении суммы. Срок действия котировки — {minutes} "
+"мин."
 msgstr ""
 
 msgid "Переименовать"
@@ -1596,6 +1655,9 @@ msgstr ""
 msgid "Сумма должна быть от 1 до 100000."
 msgstr ""
 
+msgid "Сумма, монета или адрес не совпадают с платежом."
+msgstr ""
+
 msgid "Суперпользователь"
 msgstr ""
 
@@ -1678,6 +1740,12 @@ msgid "Товары"
 msgstr ""
 
 msgid "Токен принадлежит другому боту."
+msgstr ""
+
+msgid "Транзакция найдена, ожидает подтверждений…"
+msgstr ""
+
+msgid "Транзакция пока не найдена, попробуйте позже."
 msgstr ""
 
 msgid "Уведомления"
@@ -1823,6 +1891,9 @@ msgid "Этот slug роли уже занят."
 msgstr ""
 
 msgid "Этот slug уже занят (в том числе удалённым магазином)."
+msgstr ""
+
+msgid "Этот txid уже использован."
 msgstr ""
 
 msgid "Язык"

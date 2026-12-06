@@ -185,6 +185,8 @@ async def _start(message: Message, dialog_manager: DialogManager) -> None:
 
 
 async def _outside_secret_input(message: Message, **data: Any) -> bool:
+    from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+
     # The intent middleware loads the context before filters run; the manager is
     # injected later, and aiogram's raw FSM state is not the dialog state.
     context = data.get(CONTEXT_KEY)
@@ -195,10 +197,14 @@ async def _outside_secret_input(message: Message, **data: Any) -> bool:
         MailingsSG.create_media,
         BillingSG.key_input,
         BillingSG.secret_input,
+        BinancePlatformSG.key_input,
+        BinancePlatformSG.secret_input,
     )
 
 
 def build_menu_router() -> Router:
+    from app.modules.billing.presentation.tg_master.platform import binance_platform_dialog
+
     router = Router(name="master_bot.menu")
     router.message.register(_start, CommandStart(), _outside_secret_input)
     router.include_router(build_main_menu_dialog())
@@ -216,6 +222,7 @@ def build_menu_router() -> Router:
     router.include_router(catalog_dialog())
     router.include_router(items_dialog())
     router.include_router(billing_dialog())
+    router.include_router(binance_platform_dialog())
     # task-10 p.3: catalog preview buttons resolve the target name; contest keeps the stub.
     router.callback_query.register(
         preview_catalog_button,

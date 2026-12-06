@@ -20,7 +20,12 @@ from sqlalchemy import func, or_, select
 from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Payment, TenantPaymentSettings
 from app.modules.billing.providers.base import ProviderRejectedError
-from app.modules.billing.topup import TopupService
+from app.modules.billing.topup import (
+    BINANCE_QUOTE_TTL_MINUTES,
+    BinancePlatformService,
+    BinanceTopupService,
+    TopupService,
+)
 from app.modules.logging.audit import SqlAuditLogger
 
 if TYPE_CHECKING:
@@ -67,6 +72,33 @@ async def poll_pending_payments(
 ) -> int:
     """One pass over PENDING/EXPIRED payments of ALL providers; returns PAID confirms."""
     now = datetime.now(UTC)
+    # task-01b: binance PENDING without a txid expires with the QUOTE TTL
+    # (60 min), not the 25h invoice TTL; the row retires to EXPIRED locally.
+    async with session_factory() as session:
+        stale_quotes = (
+            await session.scalars(
+                select(Payment)
+                .where(
+                    Payment.provider == "binance",
+                    Payment.status == "PENDING",
+                    Payment.external_id.like("pending:%"),
+                    Payment.created_at < now - timedelta(minutes=BINANCE_QUOTE_TTL_MINUTES),
+                )
+                .limit(POLL_BATCH_LIMIT)
+            )
+        ).all()
+    for stale in stale_quotes:
+        try:
+            async with session_factory() as session:
+                service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                if await service.mark_final(stale.id, "EXPIRED"):
+                    _log.warning(
+                        "invoice_poll_quote_expired",
+                        payment_id=str(stale.id),
+                        provider="binance",
+                    )
+        except Exception:
+            _log.exception("invoice_poll_payment_failed", payment_id=str(stale.id))
     # W1: zombie placeholders (crash between tx1 and tx2) never reach the
     # provider; fail them locally once the TTL passed.
     async with session_factory() as session:
@@ -74,6 +106,7 @@ async def poll_pending_payments(
             await session.scalars(
                 select(Payment)
                 .where(
+                    Payment.provider != "binance",
                     Payment.status == "PENDING",
                     Payment.external_id.like("pending:%"),
                     Payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS),
@@ -107,6 +140,7 @@ async def poll_pending_payments(
                     or_(
                         Payment.status == "PENDING",
                         (Payment.status == "EXPIRED")
+                        & (Payment.provider != "binance")
                         & (Payment.updated_at >= now - timedelta(hours=EXPIRED_POLL_WINDOW_HOURS)),
                     ),
                     ~Payment.external_id.like("pending:%"),
@@ -116,6 +150,8 @@ async def poll_pending_payments(
             )
         ).all()
     _log.debug("invoice_poll_batch", candidates=len(rows))
+    async with session_factory() as session:
+        platform = await BinancePlatformService(session).get()
     owns_client = client is None
     poll_client = client or httpx.AsyncClient(timeout=httpx.Timeout(10.0))
     confirmed = 0
@@ -135,12 +171,18 @@ async def poll_pending_payments(
                             )
                     continue
                 invoice = await topup_module.build_provider(
-                    settings, client=poll_client
+                    settings, client=poll_client, platform=platform
                 ).get_invoice(payment.external_id)
                 async with session_factory() as session:
                     service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
                     if invoice.status == "PAID":
-                        if await service.confirm_paid(payment.id, invoice=invoice):
+                        if payment.provider == "binance":
+                            binance = BinanceTopupService(
+                                session, outbox=outbox, audit=SqlAuditLogger()
+                            )
+                            if await binance.confirm_deposit(payment.id, record=invoice.raw):
+                                confirmed += 1
+                        elif await service.confirm_paid(payment.id, invoice=invoice):
                             confirmed += 1
                     elif payment.status == "PENDING":
                         if invoice.status in ("EXPIRED", "FAILED"):

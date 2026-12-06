@@ -102,9 +102,40 @@ _NAV_TTL_SECONDS = 3600
 #: TTL of the cross-worker top-up in-flight guard (task-01a, Redis SETNX).
 _TOPUP_INFLIGHT_TTL_SECONDS = 120
 
-#: Top-up gateways offered to the customer (binance lands in task-01b).
-_TOPUP_PROVIDERS = ("btcpay", "cryptobot")
-_TOPUP_GATEWAY_LABELS = {"btcpay": "BTCPay", "cryptobot": "CryptoBot"}
+#: Top-up gateways offered to the customer (task-01a/b).
+_TOPUP_PROVIDERS = ("btcpay", "cryptobot", "binance")
+_TOPUP_GATEWAY_LABELS = {"btcpay": "BTCPay", "cryptobot": "CryptoBot", "binance": "Binance"}
+#: Display names of the deposit networks offered per coin (task-01b).
+_BINANCE_NETWORK_LABELS = {
+    "BTC": "BTC",
+    "ETH": "ERC20",
+    "TRX": "TRC20",
+    "USDT": "TRC20",
+    "ZEC": "ZEC",
+    "XLM": "Stellar",
+    "ADA": "Cardano",
+}
+
+
+def _binance_requisites_text(payment: Any) -> str:
+    """Requisites screen (task-01b): exact amount + sender-fee WARNING + memo."""
+    from app.modules.billing.topup import BINANCE_QUOTE_TTL_MINUTES
+
+    raw = payment.raw_payload or {}
+    memo = str(raw.get("memo") or "")
+    memo_line = _("Memo (обязательно): {memo}\n").format(memo=memo) if memo else ""
+    return _(
+        "Переведите РОВНО {amount} {coin} (сеть {network}) на адрес:\n{address}\n{memo_line}"
+        "⚠️ Учитывайте комиссию на стороне отправителя: зачисление только при ТОЧНОМ "
+        "совпадении суммы. Срок действия котировки — {minutes} мин."
+    ).format(
+        amount=payment.crypto_amount,
+        coin=payment.coin,
+        network=_BINANCE_NETWORK_LABELS.get(str(raw.get("network")), raw.get("network")),
+        address=raw.get("address"),
+        memo_line=memo_line,
+        minutes=BINANCE_QUOTE_TTL_MINUTES,
+    )
 
 
 def _confirm_key(bot_id: UUID, customer_id: UUID, placement_id: UUID, quantity: int) -> str:
@@ -1447,6 +1478,9 @@ def build_catalog_router(
             await callback.answer()
             return
         await callback.answer()
+        if provider == "binance":
+            await _binance_coin_screen(callback.message, amount_raw)
+            return
         await _do_topup(
             tenant_id,
             callback.from_user.id,
@@ -1455,6 +1489,233 @@ def build_catalog_router(
             bot_id=bot_id,
             provider=provider,
         )
+
+    def _binance_coin_screen(message: Any, amount_raw: str) -> Any:
+        from app.modules.billing.providers.binance import SUPPORTED_COINS
+
+        rows = [
+            [
+                InlineKeyboardButton(
+                    text=f"{coin} ({_BINANCE_NETWORK_LABELS[coin]})",
+                    callback_data=f"sf:topupcoin:{coin}:{amount_raw}",
+                )
+            ]
+            for coin in SUPPORTED_COINS
+        ]
+        rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=SF_TOPUP_CALLBACK)])
+        return message.answer(
+            _("Выберите монету пополнения:"),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+
+    async def topup_coin(callback: CallbackQuery, **data: Any) -> None:
+        from decimal import InvalidOperation
+
+        from app.modules.billing.providers.base import ProviderError
+        from app.modules.billing.providers.binance import SUPPORTED_COINS
+        from app.modules.billing.topup import (
+            TOPUP_MAX_AMOUNT,
+            TOPUP_MIN_AMOUNT,
+            BinancePlatformService,
+            BinanceTopupService,
+            PaymentSettingsService,
+            build_provider,
+        )
+        from app.modules.logging.audit import SqlAuditLogger
+
+        tenant_id = data.get("tenant_id")
+        bot_id = data.get("bot_id")
+        raw = (callback.data or "").removeprefix("sf:topupcoin:")
+        coin, _sep, amount_raw = raw.partition(":")
+        try:
+            amount = Decimal(amount_raw)
+        except InvalidOperation:
+            await callback.answer()
+            return
+        if (
+            tenant_id is None
+            or callback.message is None
+            or coin not in SUPPORTED_COINS
+            or not amount.is_finite()
+            or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT
+        ):
+            await callback.answer()
+            return
+        await callback.answer()
+        key = (bot_id, callback.from_user.id, "topup")
+        if key in _IN_FLIGHT:
+            await callback.message.answer(_("Пополнение уже обрабатывается…"))
+            return
+        _IN_FLIGHT.add(key)
+        redis_key: str | None = None
+        redis_token: str | None = None
+        try:
+            try:
+                async with session_factory.begin() as session:
+                    customer = await _topup_customer(session, tenant_id, callback.from_user.id)
+                if redis is not None:
+                    candidate = f"topup:inflight:{bot_id}:{customer.id}"
+                    redis_token = uuid4().hex
+                    try:
+                        acquired = await redis.set(
+                            candidate, redis_token, nx=True, ex=_TOPUP_INFLIGHT_TTL_SECONDS
+                        )
+                    except RedisError as error:
+                        _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
+                        await callback.message.answer(_("Попробуйте позже."))
+                        return
+                    if not acquired:
+                        await callback.message.answer(_("Пополнение уже обрабатывается…"))
+                        return
+                    redis_key = candidate
+                async with session_factory.begin() as session:
+                    platform = await BinancePlatformService(session).get()
+                    settings = await PaymentSettingsService(session).get(tenant_id, "binance")
+                    if settings is None:
+                        await callback.message.answer(_("Пополнение сейчас недоступно."))
+                        return
+                    provider = build_provider(settings, platform=platform)
+                    service = BinanceTopupService(
+                        session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                    )
+                    payment = await service.create_deposit(
+                        tenant_id, customer.id, amount, coin, provider=provider
+                    )
+            except DomainError:
+                await callback.message.answer(_("Пополнение сейчас недоступно."))
+                return
+            except ProviderError:
+                await callback.message.answer(_("Не удалось создать инвойс, попробуйте позже."))
+                return
+            await callback.message.answer(
+                _binance_requisites_text(payment),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text=_("Ввести txid"),
+                                callback_data=f"sf:topuptxid:{payment.id.hex}",
+                            )
+                        ]
+                    ]
+                ),
+            )
+        finally:
+            if redis is not None and redis_key is not None and redis_token is not None:
+                try:
+                    await compare_and_delete(redis, redis_key, redis_token)
+                except RedisError as error:
+                    _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
+            _IN_FLIGHT.discard(key)
+
+    async def topup_txid_prompt(callback: CallbackQuery, **data: Any) -> None:
+        from app.modules.billing.topup import BINANCE_TXID_INPUT_TTL_SECONDS, TopupService
+        from app.modules.logging.audit import SqlAuditLogger
+
+        tenant_id = data.get("tenant_id")
+        bot_id = data.get("bot_id")
+        raw = (callback.data or "").removeprefix("sf:topuptxid:")
+        if tenant_id is None or bot_id is None or callback.message is None or redis is None:
+            await callback.answer()
+            return
+        try:
+            payment_id = UUID(hex=raw)
+        except ValueError:
+            await callback.answer(_("Недоступно."))
+            return
+        async with session_factory.begin() as session:
+            customer = await _topup_customer(session, tenant_id, callback.from_user.id)
+            service = TopupService(session, outbox=_outbox_for(session), audit=SqlAuditLogger())
+            payment = await service.get_payment(tenant_id, payment_id, customer.id)
+        if payment is None or payment.provider != "binance" or payment.status != "PENDING":
+            await callback.answer(_("Недоступно."))
+            return
+        try:
+            await redis.set(
+                f"topup:txid:{bot_id}:{customer.id}",
+                payment.id.hex,
+                ex=BINANCE_TXID_INPUT_TTL_SECONDS,
+            )
+        except RedisError as error:
+            _log.error("topup_txid_redis_failed", error_type=type(error).__name__)
+            await callback.answer(_("Попробуйте позже."))
+            return
+        await callback.answer()
+        await callback.message.answer(_("Введите txid (хеш транзакции) сообщением:"))
+
+    async def _awaiting_txid(message: Message, **data: Any) -> bool:
+        bot_id = data.get("bot_id")
+        tenant_id = data.get("tenant_id")
+        user = message.from_user
+        if bot_id is None or tenant_id is None or user is None or redis is None:
+            return False
+        customer_id = await _customer_id_of(tenant_id, user.id)
+        if customer_id is None:
+            return False
+        try:
+            return bool(await redis.exists(f"topup:txid:{bot_id}:{customer_id}"))
+        except RedisError:
+            return True
+
+    async def topup_txid_input(message: Message, **data: Any) -> None:
+        from app.modules.billing.providers.base import ProviderError
+        from app.modules.billing.topup import (
+            BinancePlatformService,
+            BinanceTopupService,
+            PaymentSettingsService,
+            build_provider,
+        )
+        from app.modules.logging.audit import SqlAuditLogger
+
+        tenant_id = data.get("tenant_id")
+        bot_id = data.get("bot_id")
+        if tenant_id is None or message.from_user is None or redis is None:
+            return
+        customer_id = await _customer_id_of(tenant_id, message.from_user.id)
+        if customer_id is None:
+            return
+        try:
+            marker = await redis.getdel(f"topup:txid:{bot_id}:{customer_id}")
+        except RedisError as error:
+            _log.error("topup_txid_redis_failed", error_type=type(error).__name__)
+            await message.answer(_("Попробуйте позже."))
+            return
+        if marker is None:
+            return
+        raw = marker.decode() if isinstance(marker, bytes) else str(marker)
+        try:
+            payment_id = UUID(hex=raw)
+        except ValueError:
+            return
+        try:
+            async with session_factory.begin() as session:
+                platform = await BinancePlatformService(session).get()
+                settings = await PaymentSettingsService(session).get(tenant_id, "binance")
+                if settings is None:
+                    await message.answer(_("Пополнение сейчас недоступно."))
+                    return
+                provider = build_provider(settings, platform=platform)
+                service = BinanceTopupService(
+                    session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                )
+                result = await service.submit_txid(
+                    tenant_id, customer_id, payment_id, (message.text or ""), provider=provider
+                )
+        except ProviderError:
+            await message.answer(_("Попробуйте позже."))
+            return
+        texts = {
+            "paid": _("Баланс пополнен!"),
+            "pending": _("Транзакция найдена, ожидает подтверждений…"),
+            "already_used": _("Этот txid уже использован."),
+            "mismatch": _("Сумма, монета или адрес не совпадают с платежом."),
+            "not_found_tx": _("Транзакция пока не найдена, попробуйте позже."),
+            "failed": _("Депозит отклонён Binance."),
+            "expired": _("Инвойс истёк. Создайте новый."),
+            "not_found": _("Платёж не найден."),
+            "invalid": _("Некорректный txid."),
+        }
+        await message.answer(texts.get(result, _("Попробуйте позже.")))
 
     async def topup_input_prompt(callback: CallbackQuery, **data: Any) -> None:
         from app.modules.billing.topup import TOPUP_INPUT_TTL_SECONDS
@@ -1535,6 +1796,9 @@ def build_catalog_router(
         if not amount.is_finite() or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
             await message.answer(_("Сумма должна быть от 1 до 100000."))
             return
+        if provider == "binance":
+            await _binance_coin_screen(message, format(amount, "f"))
+            return
         await _do_topup(
             tenant_id, message.from_user.id, amount, message, bot_id=bot_id, provider=provider
         )
@@ -1597,13 +1861,31 @@ def build_catalog_router(
             ):
                 settings = await PaymentSettingsService(session).get(tenant_id, payment.provider)
                 if settings is not None:
+                    from app.modules.billing.topup import (
+                        BinancePlatformService,
+                        BinanceTopupService,
+                    )
+
                     try:
-                        invoice = await build_provider(settings).get_invoice(payment.external_id)
+                        platform = (
+                            await BinancePlatformService(session).get()
+                            if payment.provider == "binance"
+                            else None
+                        )
+                        invoice = await build_provider(settings, platform=platform).get_invoice(
+                            payment.external_id
+                        )
                     except ProviderError:
                         invoice = None
                     if invoice is not None:
                         if invoice.status == "PAID":
-                            await service.confirm_paid(payment.id, invoice=invoice)
+                            if payment.provider == "binance":
+                                binance = BinanceTopupService(
+                                    session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                                )
+                                await binance.confirm_deposit(payment.id, record=invoice.raw)
+                            else:
+                                await service.confirm_paid(payment.id, invoice=invoice)
                         elif invoice.status in ("EXPIRED", "FAILED"):
                             await service.mark_final(payment.id, invoice.status, raw=invoice.raw)
                         payment = await service.get_payment(
@@ -1619,8 +1901,11 @@ def build_catalog_router(
     router.callback_query.register(topup_menu, F.data == SF_TOPUP_CALLBACK)
     router.callback_query.register(topup_gateway, F.data.startswith("sf:topupgw:"))
     router.callback_query.register(topup_amount, F.data.startswith("sf:topupamt:"))
+    router.callback_query.register(topup_coin, F.data.startswith("sf:topupcoin:"))
+    router.callback_query.register(topup_txid_prompt, F.data.startswith("sf:topuptxid:"))
     router.callback_query.register(topup_check, F.data.startswith("sf:topupchk:"))
     router.callback_query.register(topup_input_prompt, F.data.startswith("sf:topupinput"))
+    router.message.register(topup_txid_input, F.chat.type == "private", _awaiting_txid)
     router.message.register(topup_custom_amount, F.chat.type == "private", _awaiting_topup)
     router.callback_query.register(open_sections, F.data.startswith(SF_SECTIONS_PAGE_PREFIX))
     router.callback_query.register(buy_start, F.data.startswith(SF_BUY_PREFIX))

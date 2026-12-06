@@ -6,7 +6,7 @@ from dishka import Provider, Scope, provide
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.service import BalanceService
-from app.modules.billing.topup import PaymentSettingsService
+from app.modules.billing.topup import BinancePlatformService, PaymentSettingsService
 
 
 class BillingProvider(Provider):
@@ -19,6 +19,10 @@ class BillingProvider(Provider):
     @provide(scope=Scope.REQUEST)
     def provide_payment_settings_service(self, session: AsyncSession) -> PaymentSettingsService:
         return PaymentSettingsService(session)
+
+    @provide(scope=Scope.REQUEST)
+    def provide_binance_platform_service(self, session: AsyncSession) -> BinancePlatformService:
+        return BinancePlatformService(session)
 
 
 __all__ = ["BillingProvider"]

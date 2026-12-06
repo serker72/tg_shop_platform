@@ -31,8 +31,8 @@ from app.shared_kernel.presentation.tg_master.common import resolve
 
 _log = structlog.get_logger(__name__)
 
-_PROVIDERS: Final = ("btcpay", "cryptobot")
-_PROVIDER_LABELS: Final = {"btcpay": "BTCPay", "cryptobot": "CryptoBot"}
+_PROVIDERS: Final = ("btcpay", "cryptobot", "binance")
+_PROVIDER_LABELS: Final = {"btcpay": "BTCPay", "cryptobot": "CryptoBot", "binance": "Binance"}
 
 
 def _tenant_id(manager: DialogManager) -> UUID | None:
@@ -61,6 +61,8 @@ def _provider(manager: DialogManager) -> str:
 def _missing_text(provider: str) -> str:
     if provider == "btcpay":
         return _("BTCPay не настроен: заполните URL, Store ID и API-ключ.")
+    if provider == "binance":
+        return _("Binance: сохраните комиссию, затем включите шлюз.")
     return _("CryptoBot не настроен: заполните API-токен.")
 
 
@@ -71,7 +73,9 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     switch = {
         "btcpay_label": "BTCPay ✓" if provider == "btcpay" else "BTCPay",
         "cryptobot_label": "CryptoBot ✓" if provider == "cryptobot" else "CryptoBot",
+        "binance_label": "Binance ✓" if provider == "binance" else "Binance",
         "btcpay_fields": can_edit and provider == "btcpay",
+        "cred_fields": can_edit and provider in ("btcpay", "cryptobot"),
         "key_label": _("API-ключ") if provider == "btcpay" else _("API-токен"),
     }
     if not can_edit:
@@ -85,12 +89,14 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     service = await resolve(dialog_manager, PaymentSettingsService)
     row = await service.get(tenant_id, provider) if tenant_id is not None else None
     if row is None:
-        text = (
-            _("BTCPay не настроен. Заполните URL, Store ID и API-ключ.")
-            if provider == "btcpay"
-            else _("CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet).")
-        )
-        return {"text": text, "can_edit": True, "toggle": _("Включить"), **switch}
+        texts = {
+            "btcpay": _("BTCPay не настроен. Заполните URL, Store ID и API-ключ."),
+            "cryptobot": _(
+                "CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet)."
+            ),
+            "binance": _("Binance не настроен. Сохраните комиссию и включите шлюз."),
+        }
+        return {"text": texts[provider], "can_edit": True, "toggle": _("Включить"), **switch}
     lines = [
         _("{provider}: {state}").format(
             provider=label, state=_("включён") if row.is_enabled else _("выключен")
@@ -102,11 +108,13 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             f"Store ID: {row.store_id or '—'}",
             f"API key: {'••••' if row.api_key else '—'}",
         ]
-    else:
+    elif provider == "cryptobot":
         lines += [
             f"URL: {row.url or DEFAULT_BASE_URL}",
             f"API token: {'••••' if row.api_key else '—'}",
         ]
+    else:
+        lines.append(_("Ключи Binance — в платформенных настройках (суперадмин)."))
     lines.append(_("Комиссия: {fee}%").format(fee=row.fee_percent))
     notice = dialog_manager.dialog_data.pop("billing_error", None)
     if notice:
@@ -151,6 +159,10 @@ async def on_provider_btcpay(callback: Any, widget: Any, manager: DialogManager)
 
 async def on_provider_cryptobot(callback: Any, widget: Any, manager: DialogManager) -> None:
     await _switch_provider(manager, "cryptobot")
+
+
+async def on_provider_binance(callback: Any, widget: Any, manager: DialogManager) -> None:
+    await _switch_provider(manager, "binance")
 
 
 async def on_url(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -202,6 +214,8 @@ async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
             (not row.url or not row.store_id or not row.api_key)
             if provider == "btcpay"
             else (not row.api_key)  # cryptobot: url is optional (production default)
+            if provider == "cryptobot"
+            else False  # binance: per-tenant row is only is_enabled + fee
         )
         if incomplete:
             manager.dialog_data["billing_error"] = _missing_text(provider)
@@ -239,7 +253,15 @@ def billing_dialog() -> Dialog:
                     on_click=on_provider_cryptobot,
                     when="can_edit",
                 ),
-                SwitchTo(Format(_("URL")), id="b_url", state=BillingSG.url_input, when="can_edit"),
+                Button(
+                    Format("{binance_label}"),
+                    id="b_prov_binance",
+                    on_click=on_provider_binance,
+                    when="can_edit",
+                ),
+                SwitchTo(
+                    Format(_("URL")), id="b_url", state=BillingSG.url_input, when="cred_fields"
+                ),
                 SwitchTo(
                     Format(_("Store ID")),
                     id="b_store",
@@ -247,7 +269,7 @@ def billing_dialog() -> Dialog:
                     when="btcpay_fields",
                 ),
                 SwitchTo(
-                    Format("{key_label}"), id="b_key", state=BillingSG.key_input, when="can_edit"
+                    Format("{key_label}"), id="b_key", state=BillingSG.key_input, when="cred_fields"
                 ),
                 SwitchTo(
                     Format(_("Webhook secret")),

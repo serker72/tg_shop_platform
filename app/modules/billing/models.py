@@ -48,6 +48,7 @@ __all__ = [
     "BalanceTransaction",
     "PAYMENT_STATUSES",
     "Payment",
+    "PlatformPaymentSettings",
     "TenantPaymentSettings",
     "ledger_reference",
 ]
@@ -169,6 +170,23 @@ class Payment(BusinessEntity, Base):
         CheckConstraint("fee_percent >= 0 AND fee_percent <= 100", name="fee_percent_range"),
         CheckConstraint("currency IN ('RUB', 'USD', 'EUR')", name="currency"),
         CheckConstraint("status IN ('PENDING', 'PAID', 'EXPIRED', 'FAILED')", name="status"),
+        # task-01b (decision 3a): GLOBAL txid claim - one deposit txid can never
+        # credit two tenants (the per-tenant UNIQUE above is not enough).
+        Index(
+            "uq_payments_binance_txid",
+            "provider",
+            "external_id",
+            unique=True,
+            postgresql_where=text("provider = 'binance'"),
+        ),
+        # Unique crypto-amount tail among PENDING rows of the same coin.
+        Index(
+            "uq_payments_binance_pending_tail",
+            "coin",
+            "crypto_amount",
+            unique=True,
+            postgresql_where=text("provider = 'binance' AND status = 'PENDING'"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -200,6 +218,10 @@ class Payment(BusinessEntity, Base):
     checkout_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     raw_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # task-01b: binance deposit attribution (NULL for invoice providers).
+    crypto_amount: Mapped[Decimal | None] = mapped_column(Numeric(36, 18), nullable=True)
+    coin: Mapped[str | None] = mapped_column(Text, nullable=True)
+    network: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class TenantPaymentSettings(BusinessEntity, Base):
@@ -238,3 +260,33 @@ class TenantPaymentSettings(BusinessEntity, Base):
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+
+
+class PlatformPaymentSettings(BusinessEntity, Base):
+    """PLATFORM-level provider credentials (task-01b, decision 4a): one row per
+    provider, managed ONLY by a superuser. ``api_key``/``api_secret`` are
+    EncryptedString; per-tenant rows never duplicate the keys.
+
+    ``address_cache`` is JSONB ``{"<COIN>:<network>": {address, memo, fetched_at}}``:
+    the deposit address belongs to the single platform account, the cache is
+    tiny (<= supported coins) and needs no FK/FK-index of its own - a separate
+    table would add schema weight without any relational benefit (approved
+    choice: JSONB over a table).
+    """
+
+    __tablename__ = "platform_payment_settings"
+    __table_args__ = (UniqueConstraint("provider"),)
+
+    provider: Mapped[str] = mapped_column(
+        Text, nullable=False, default="binance", server_default=text("'binance'")
+    )
+    api_key: Mapped[str] = mapped_column(
+        EncryptedString, nullable=False, default="", server_default=text("''")
+    )
+    api_secret: Mapped[str] = mapped_column(
+        EncryptedString, nullable=False, default="", server_default=text("''")
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    address_cache: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)

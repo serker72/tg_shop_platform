@@ -55,7 +55,7 @@ async def test_provider_tabs_switch(wired: Any) -> None:
     assert billing_settings._provider(manager) == "cryptobot"
     await billing_settings.on_provider_btcpay(None, None, manager)
     assert billing_settings._provider(manager) == "btcpay"
-    manager.dialog_data["billing_provider"] = "binance"
+    manager.dialog_data["billing_provider"] = "unknown-provider"
     assert billing_settings._provider(manager) == "btcpay"
 
 

@@ -388,10 +388,10 @@ async def test_input_prompt_last_choice_wins(
     assert payment.provider == "cryptobot"
 
 
-async def test_binance_row_not_shown(
+async def test_binance_row_shown_after_01b(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """fix-1 TP7: an enabled binance row (01b) never gets a gateway button."""
+    """task-01b: binance is supported now - the enabled row gets a button."""
     seed = await _seed(session, providers=("btcpay", "cryptobot"))
     await PaymentSettingsService(session).upsert(
         seed.tenant_id, "binance", api_key="k", fee_percent=Decimal("0"), is_enabled=True
@@ -405,13 +405,14 @@ async def test_binance_row_not_shown(
     buttons = [
         button.callback_data for row in edits[-1].reply_markup.inline_keyboard for button in row
     ]
-    assert "sf:topupgw:binance" not in buttons
+    assert "sf:topupgw:binance" in buttons
     assert "sf:topupgw:btcpay" in buttons and "sf:topupgw:cryptobot" in buttons
 
 
-async def test_single_supported_with_binance_skips_choice(
+async def test_two_supported_with_binance_shows_choice(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """task-01b: cryptobot+binance = two supported gateways -> choice screen."""
     seed = await _seed(session, providers=("cryptobot",))
     await PaymentSettingsService(session).upsert(
         seed.tenant_id, "binance", api_key="k", fee_percent=Decimal("0"), is_enabled=True
@@ -421,12 +422,11 @@ async def test_single_supported_with_binance_skips_choice(
     dispatcher, bot = _dispatcher(session), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
-    assert edits and "Выберите сумму пополнения" in edits[-1].text
+    assert edits and "Выберите способ пополнения" in edits[-1].text
     buttons = [
         button.callback_data for row in edits[-1].reply_markup.inline_keyboard for button in row
     ]
-    assert "sf:topupamt:cryptobot:100" in buttons
-    assert not any("binance" in (data or "") for data in buttons)
+    assert "sf:topupgw:cryptobot" in buttons and "sf:topupgw:binance" in buttons
 
 
 async def test_legacy_marker_value_one(

@@ -19,7 +19,7 @@ pays an order and never delivers goods.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.billing.models import (
     Balance,
     Payment,
+    PlatformPaymentSettings,
     TenantPaymentSettings,
     ledger_reference,
 )
@@ -41,6 +42,11 @@ from app.modules.billing.providers.base import (
     ProviderError,
     ProviderRejectedError,
     compute_fee,
+)
+from app.modules.billing.providers.binance import (
+    COIN_NETWORKS,
+    SUPPORTED_COINS,
+    BinanceProvider,
 )
 from app.modules.billing.providers.btcpay import BTCPayProvider
 from app.modules.billing.providers.cryptobot import CryptoBotProvider, is_allowed_url
@@ -58,19 +64,41 @@ TOPUP_MIN_AMOUNT = Decimal("1.00")
 TOPUP_MAX_AMOUNT = Decimal("100000.00")
 #: WW7: the "waiting for a manual amount" state expires after 5 minutes.
 TOPUP_INPUT_TTL_SECONDS = 300
+#: task-01b: the quote/requisites live 60 minutes (spec proposal, fixed): the
+#: ticker is volatile, a stale rate must not accept deposits indefinitely.
+BINANCE_QUOTE_TTL_MINUTES = 60
+#: Unique-tail step: the last decimal places of Numeric(36,18) crypto_amount.
+BINANCE_TAIL_STEP = Decimal("0.00000001")
+#: Tail collision retries (UNIQUE among PENDING of the same coin).
+BINANCE_TAIL_ATTEMPTS = 100
+#: TTL of the "waiting for txid" Redis marker (client input window).
+BINANCE_TXID_INPUT_TTL_SECONDS = 600
 
 
 def build_provider(
-    settings: TenantPaymentSettings, *, client: httpx.AsyncClient | None = None
+    settings: TenantPaymentSettings,
+    *,
+    client: httpx.AsyncClient | None = None,
+    platform: PlatformPaymentSettings | None = None,
 ) -> PaymentProvider:
     """Factory seam: tests monkeypatch this (real provider calls are forbidden)."""
+    if settings.provider == "binance":
+        if (
+            platform is None
+            or not platform.is_enabled
+            or not platform.api_key
+            or not platform.api_secret
+        ):
+            raise ProviderRejectedError("Binance platform keys not configured")
+        return BinanceProvider(
+            api_key=platform.api_key, api_secret=platform.api_secret, client=client
+        )
     if settings.provider == "btcpay":
         return BTCPayProvider(
             url=settings.url, store_id=settings.store_id, api_key=settings.api_key, client=client
         )
     if settings.provider == "cryptobot":
         return CryptoBotProvider(url=settings.url, api_key=settings.api_key, client=client)
-    # binance adapter lands in task-01b; unknown providers never reach HTTP.
     raise ProviderRejectedError(f"Provider not supported: {settings.provider}")
 
 
@@ -363,3 +391,226 @@ class TopupService:
             payment.raw_payload = raw
         await self._session.commit()
         return True
+
+
+class BinancePlatformService:
+    """Platform Binance credentials (superuser-only in the presentation layer)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self) -> PlatformPaymentSettings | None:
+        return await self._session.scalar(
+            select(PlatformPaymentSettings).where(PlatformPaymentSettings.provider == "binance")
+        )
+
+    async def upsert(self, **fields: Any) -> PlatformPaymentSettings:
+        for key in ("api_key", "api_secret"):
+            if key in fields and fields[key] is not None:
+                fields[key] = str(fields[key]).strip()
+        row = await self.get()
+        if row is None:
+            row = PlatformPaymentSettings(provider="binance")
+            for name, value in fields.items():
+                setattr(row, name, value)
+            self._session.add(row)
+        else:
+            for name, value in fields.items():
+                setattr(row, name, value)
+        try:
+            await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            row = await self.get()
+            if row is None:
+                raise
+            for name, value in fields.items():
+                setattr(row, name, value)
+            await self._session.commit()
+        return row
+
+
+class BinanceTopupService:
+    """Binance deposit flow (task-01b): quote + unique tail -> requisites ->
+    txid claim -> verified credit. Attribution (decision 3a): the crypto amount
+    carries a unique tail among PENDING of the coin; the txid is claimed
+    GLOBALLY (partial UNIQUE provider+external_id). Credit reuses the atomic
+    confirm_paid path (ledger credits exactly the fiat amount).
+    """
+
+    def __init__(self, session: AsyncSession, *, outbox: Any, audit: AuditLogger) -> None:
+        self._session = session
+        self._topup = TopupService(session, outbox=outbox, audit=audit)
+
+    async def create_deposit(
+        self,
+        tenant_id: UUID,
+        customer_id: UUID,
+        amount: Decimal,
+        coin: str,
+        *,
+        provider: Any,
+    ) -> Payment:
+        if (
+            not isinstance(amount, Decimal)
+            or not amount.is_finite()
+            or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT
+        ):
+            raise ValidationError("Top-up amount out of range", code="invalid_amount")
+        if coin not in SUPPORTED_COINS:
+            raise ValidationError("Unsupported coin", code="invalid_coin")
+        if await StorefrontService(self._session).context(tenant_id) is None:
+            raise DomainError("Store is closed", code="store_closed")
+        settings = await PaymentSettingsService(self._session).get(tenant_id, "binance")
+        if settings is None or not settings.is_enabled:
+            raise DomainError("Top-up is disabled", code="topup_disabled")
+        platform = await BinancePlatformService(self._session).get()
+        if platform is None or not platform.is_enabled:
+            raise DomainError("Top-up is disabled", code="topup_disabled")
+        currency = await self._session.scalar(
+            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+        )
+        if currency is None:
+            raise DomainError("Store settings not found", code="store_closed")
+        fee = compute_fee(amount, settings.fee_percent)
+        network = COIN_NETWORKS[coin]
+        # HTTP outside a DB transaction (D15 pattern).
+        price = await provider.get_price(coin)
+        address_data = await provider.get_deposit_address(coin, network)
+        address = str(address_data["address"])
+        memo = str(address_data.get("tag") or address_data.get("memo") or "")
+        base = ((amount + fee) / price).quantize(BINANCE_TAIL_STEP, rounding=ROUND_HALF_UP)
+        payment_id = uuid4()
+        used = set(
+            (
+                await self._session.scalars(
+                    select(Payment.crypto_amount).where(
+                        Payment.provider == "binance",
+                        Payment.coin == coin,
+                        Payment.status == "PENDING",
+                    )
+                )
+            ).all()
+        )
+        for attempt in range(BINANCE_TAIL_ATTEMPTS):
+            candidate = base + BINANCE_TAIL_STEP * attempt
+            if candidate in used:
+                continue
+            payment = Payment(
+                id=payment_id,
+                tenant_id=tenant_id,
+                customer_id=customer_id,
+                provider="binance",
+                external_id=f"pending:{payment_id}",
+                amount=amount,
+                fee_percent=settings.fee_percent,
+                currency=currency,
+                status="PENDING",
+                coin=coin,
+                network=network,
+                crypto_amount=candidate,
+                raw_payload={
+                    "address": address,
+                    "memo": memo,
+                    "network": network,
+                    "price": str(price),
+                    "quote_ttl_minutes": BINANCE_QUOTE_TTL_MINUTES,
+                },
+            )
+            self._session.add(payment)
+            try:
+                await self._session.commit()
+                return payment
+            except IntegrityError:
+                # Concurrent tail collision on the partial UNIQUE: retry.
+                await self._session.rollback()
+        raise DomainError("No free amount tail, try later", code="topup_busy")
+
+    def _verify(self, payment: Payment, record: dict[str, Any]) -> str:
+        """coin + EXACT crypto_amount + account address + hisrec status."""
+        from app.modules.billing.providers.binance import DEPOSIT_STATUS_MAP
+
+        raw = payment.raw_payload or {}
+        try:
+            amount = Decimal(str(record.get("amount")))
+            status = DEPOSIT_STATUS_MAP[int(record.get("status"))]  # type: ignore[arg-type]
+        except (InvalidOperation, KeyError, TypeError, ValueError):
+            return "mismatch"
+        if (
+            str(record.get("coin")) != payment.coin
+            or payment.crypto_amount is None
+            or amount != payment.crypto_amount
+            or str(record.get("address")) != str(raw.get("address"))
+        ):
+            return "mismatch"
+        return status
+
+    async def submit_txid(
+        self, tenant_id: UUID, customer_id: UUID, payment_id: UUID, txid: str, *, provider: Any
+    ) -> str:
+        """Client txid submission: verify -> GLOBAL claim -> credit/pending."""
+        txid = txid.strip()
+        if not txid or len(txid) > 128:
+            return "invalid"
+        payment = await self._topup.get_payment(tenant_id, payment_id, customer_id)
+        if payment is None or payment.provider != "binance":
+            return "not_found"
+        if payment.status == "PAID":
+            return "already_used"
+        if payment.status != "PENDING":
+            return "expired"
+        record = await provider.find_deposit(txid)
+        if record is None:
+            return "not_found_tx"
+        verdict = self._verify(payment, record)
+        if verdict == "mismatch":
+            _log.warning(
+                "binance_deposit_mismatch",
+                payment_id=str(payment.id),
+                coin=payment.coin,
+                expected_crypto_amount=str(payment.crypto_amount),
+            )
+            return "mismatch"
+        # GLOBAL txid claim: the partial UNIQUE blocks a second tenant/payment.
+        payment.external_id = txid
+        try:
+            await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            return "already_used"
+        if verdict == "PAID":
+            invoice = InvoiceInfo(
+                status="PAID",
+                amount=self._topup._expected_total(payment),
+                currency=payment.currency,
+                raw=record,
+            )
+            await self._topup.confirm_paid(payment.id, invoice=invoice)
+            return "paid"
+        if verdict == "FAILED":
+            await self._topup.mark_final(payment.id, "FAILED", raw=record)
+            return "failed"
+        return "pending"
+
+    async def confirm_deposit(self, payment_id: UUID, *, record: dict[str, Any]) -> bool:
+        """Polling path for a PENDING binance payment with a claimed txid."""
+        payment = await self._session.scalar(select(Payment).where(Payment.id == payment_id))
+        if payment is None or payment.provider != "binance" or payment.status != "PENDING":
+            return False
+        verdict = self._verify(payment, record)
+        if verdict != "PAID":
+            if verdict == "mismatch":
+                _log.warning(
+                    "binance_deposit_mismatch",
+                    payment_id=str(payment.id),
+                    coin=payment.coin,
+                    expected_crypto_amount=str(payment.crypto_amount),
+                )
+            return False
+        invoice = InvoiceInfo(
+            status="PAID",
+            amount=self._topup._expected_total(payment),
+            currency=payment.currency,
+            raw=record,
+        )
+        return await self._topup.confirm_paid(payment.id, invoice=invoice)

@@ -136,6 +136,7 @@ def _texts() -> dict[str, Any]:
         **nav_texts(),
         "can_global": False,
         "btn_global_moderation": _("Глобальная модерация"),
+        "btn_binance": _("Binance (платформа)"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
@@ -286,6 +287,18 @@ async def _on_global_moderation(
     await manager.switch_to(SettingsSG.main)
 
 
+async def _on_binance_platform(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """task-01b: platform Binance credentials - superuser only, server-side."""
+    if not snapshot_of(manager).is_superuser:
+        await _deny(callback)
+        return
+    from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+
+    await manager.start(BinancePlatformSG.menu)
+
+
 async def _on_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if not _allowed(manager):
         await _deny(callback)
@@ -388,6 +401,12 @@ def settings_dialog() -> Dialog:
                     Format("{btn_global_moderation}"),
                     id="global_moderation",
                     on_click=_on_global_moderation,
+                    when="can_global",
+                ),
+                Button(
+                    Format("{btn_binance}"),
+                    id="binance_platform",
+                    on_click=_on_binance_platform,
                     when="can_global",
                 ),
             ),

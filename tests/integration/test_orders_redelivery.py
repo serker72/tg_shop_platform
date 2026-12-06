@@ -519,9 +519,14 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
             orm.commit()
     finally:
         engine.dispose()
-    # Simulate the pre-revision state, then re-apply the revision.
+    # Simulate the pre-revision state, then re-apply the revision. The manual
+    # rollback must also revert the LATER linear revisions (binance_topup).
     query("DROP INDEX ix_orders_redelivery_scan")
     query("ALTER TABLE orders DROP COLUMN delivered_at, DROP COLUMN delivery_attempts")
+    query("DROP INDEX uq_payments_binance_pending_tail")
+    query("DROP INDEX uq_payments_binance_txid")
+    query("ALTER TABLE payments DROP COLUMN network, DROP COLUMN coin, DROP COLUMN crypto_amount")
+    query("DROP TABLE platform_payment_settings")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")
     rows = query(
