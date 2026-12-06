@@ -9,20 +9,23 @@ cap logs an error. Migration parity: the partial index / CHECK definitions of
 
 from __future__ import annotations
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.methods import SendMessage
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import MetaData, create_engine, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from structlog.testing import capture_logs
 
@@ -32,7 +35,10 @@ from app.modules.catalog.models import Product, ProductItem
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.orders import tasks as orders_tasks
 from app.modules.orders.models import Order, OrderItem
-from app.shared_kernel.domain.storage import StorageObjectNotFoundError
+from app.shared_kernel.domain.storage import (
+    StorageObjectNotFoundError,
+    StorageUnavailableError,
+)
 from tests.integration.conftest import ALEMBIC_INI, Query
 
 pytestmark = pytest.mark.integration
@@ -59,6 +65,7 @@ async def _seed_order(
     attempts: int = 0,
     age_seconds: int = 600,
     delivered: bool = False,
+    bot_active: bool = True,
 ) -> SimpleNamespace:
     tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
     session.add(tenant)
@@ -70,6 +77,7 @@ async def _seed_order(
         telegram_bot_id=uuid4().int % 10**12 + 1,
         encrypted_token="123456:token",  # noqa: S106 - test fixture, not a real token
         token_hash=uuid4().hex,
+        is_active=bot_active,
     )
     product = Product(
         tenant_id=tenant.id,
@@ -112,7 +120,7 @@ async def _seed_order(
         )
     )
     await session.flush()
-    return SimpleNamespace(order_id=order.id, tenant_id=tenant.id, customer=customer)
+    return SimpleNamespace(order_id=order.id, tenant_id=tenant.id, customer=customer, bot=bot)
 
 
 def _fake_bot() -> Any:
@@ -172,23 +180,33 @@ async def test_already_delivered_orders_are_not_scanned(session: AsyncSession) -
     assert order.delivery_attempts == 0
 
 
-async def test_failure_increments_attempt_and_keeps_null(session: AsyncSession) -> None:
+async def test_permanent_file_failure_marks_delivered_with_error_log(
+    session: AsyncSession,
+) -> None:
+    """fix-1: a missing object skips the file; no transient left -> delivered + error log."""
     seed = await _seed_order(session)
     storage = AsyncMock()
     storage.get.side_effect = StorageObjectNotFoundError("gone")
-    assert await _run(session, storage, _fake_bot()) == 0
+    bot = _fake_bot()
+    with capture_logs() as logs:
+        assert await _run(session, storage, bot) == 1
     order = await session.get(Order, seed.order_id)
     assert order is not None
-    assert order.delivered_at is None
-    assert order.delivery_attempts == 1
+    assert order.delivered_at is not None
+    assert order.delivery_attempts == 0  # no Telegram send happened -> no burn
+    bot.send_photo.assert_not_awaited()
+    errors = [e for e in logs if e["event"] == "order_redelivery_permanent_files_failed"]
+    assert errors and errors[0]["order_id"] == str(seed.order_id)
 
 
 async def test_cap_reached_logs_error_with_order_id(session: AsyncSession) -> None:
     seed = await _seed_order(session, attempts=orders_tasks.REDELIVERY_MAX_ATTEMPTS - 1)
     storage = AsyncMock()
-    storage.get.side_effect = StorageObjectNotFoundError("gone")
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    bot.send_photo.side_effect = TelegramAPIError(Mock(), "telegram down")
     with capture_logs() as logs:
-        assert await _run(session, storage, _fake_bot()) == 0
+        assert await _run(session, storage, bot) == 0
     errors = [entry for entry in logs if entry["event"] == "order_redelivery_attempts_exhausted"]
     assert errors and errors[0]["order_id"] == str(seed.order_id)
     order = await session.get(Order, seed.order_id)
@@ -203,6 +221,141 @@ async def test_scan_statement_uses_partial_index_predicate(session: AsyncSession
     now = datetime.now(UTC)
     rows = (await session.scalars(orders_tasks.redelivery_scan_stmt(now).limit(1000))).all()
     assert seed.order_id in [row.id for row in rows]
+
+
+async def test_retry_after_over_threshold_fails_without_sleep(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fix-1: a big RetryAfter is a pass failure, never a sleep (mailings policy)."""
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    sleep = AsyncMock()
+    monkeypatch.setattr("app.modules.orders.tasks.asyncio.sleep", sleep)
+    bot = _fake_bot()
+    bot.send_photo.side_effect = TelegramRetryAfter(
+        method=SendMessage(chat_id=1, text="x"),
+        message="flood",
+        retry_after=orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS + 10,
+    )
+    assert await _run(session, storage, bot) == 0
+    sleep.assert_not_awaited()
+    assert bot.send_photo.await_count == 1
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 1
+    assert order.delivered_at is None
+
+
+async def test_retry_after_within_threshold_sleeps_and_retries(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    sleep = AsyncMock()
+    monkeypatch.setattr("app.modules.orders.tasks.asyncio.sleep", sleep)
+    bot = _fake_bot()
+    bot.send_photo.side_effect = [
+        TelegramRetryAfter(method=SendMessage(chat_id=1, text="x"), message="flood", retry_after=1),
+        SimpleNamespace(photo=[SimpleNamespace(file_id="F")]),
+    ]
+    assert await _run(session, storage, bot) == 1
+    sleep.assert_awaited_once_with(1)
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivered_at is not None
+    assert order.delivery_attempts == 1  # one burn per pass, not per retry
+
+
+async def test_transient_storage_unavailable_does_not_burn_attempt(
+    session: AsyncSession,
+) -> None:
+    """fix-1: no Telegram send happened -> attempts stay 0, the order stays in the scan."""
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.side_effect = StorageUnavailableError("down")
+    bot = _fake_bot()
+    assert await _run(session, storage, bot) == 0
+    bot.send_photo.assert_not_awaited()
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 0
+    assert order.delivered_at is None
+    rows = (
+        await session.scalars(orders_tasks.redelivery_scan_stmt(datetime.now(UTC)).limit(1000))
+    ).all()
+    assert seed.order_id in [row.id for row in rows]
+
+
+async def test_inactive_bot_skips_without_burn_then_reactivates(session: AsyncSession) -> None:
+    seed = await _seed_order(session, bot_active=False)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    assert await _run(session, storage, bot) == 0
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 0
+    assert order.delivered_at is None
+    seed.bot.is_active = True
+    await session.flush()
+    assert await _run(session, storage, bot) == 1
+    order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 1
+    assert order.delivered_at is not None
+
+
+async def test_already_delivered_deliver_order_returns_false(session: AsyncSession) -> None:
+    """fix-1: the done-metric is not inflated by an already-delivered row."""
+    seed = await _seed_order(session, delivered=True)
+    storage = AsyncMock()
+    result = await orders_tasks.deliver_order(
+        cast(Any, _Factory(session)),
+        seed.order_id,
+        storage=storage,
+        bot_factory=lambda _t, _p: _fake_bot(),
+    )
+    assert result is False
+    storage.get.assert_not_awaited()
+
+
+async def test_concurrent_deliver_order_increments_atomically(clean_db: AsyncEngine) -> None:
+    """fix-1: two concurrent passes -> UPDATE...+1 RETURNING, no lost update (=2)."""
+    engine = clean_db
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        seed = await _seed_order(session)
+        await session.commit()
+    barrier = asyncio.Barrier(2)
+
+    class _BarrierBot:
+        def __init__(self) -> None:
+            self.session = SimpleNamespace(close=AsyncMock())
+
+        async def send_photo(self, *_a: Any, **_k: Any) -> Any:
+            await barrier.wait()  # both passes increment before either finishes
+            return SimpleNamespace(photo=[SimpleNamespace(file_id="F")])
+
+        async def send_message(self, *_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace()
+
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    await asyncio.gather(
+        orders_tasks.deliver_order(
+            factory, seed.order_id, storage=storage, bot_factory=lambda _t, _p: _BarrierBot()
+        ),
+        orders_tasks.deliver_order(
+            factory, seed.order_id, storage=storage, bot_factory=lambda _t, _p: _BarrierBot()
+        ),
+    )
+    async with AsyncSession(engine) as session:
+        order = await session.get(Order, seed.order_id)
+    assert order is not None
+    assert order.delivery_attempts == 2
+    assert order.delivered_at is not None
 
 
 def _alembic(url: str, cmd: Any, target: str) -> None:

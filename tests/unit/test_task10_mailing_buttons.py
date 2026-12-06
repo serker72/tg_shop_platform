@@ -179,4 +179,37 @@ def test_redelivery_scan_filters_grace_cap_and_limit() -> None:
     assert f"LIMIT {orders_tasks.REDELIVERY_BATCH_LIMIT}" in sql
     assert orders_tasks.REDELIVERY_MAX_ATTEMPTS == 10
     assert orders_tasks.REDELIVERY_GRACE_SECONDS == 300
-    assert orders_tasks.REDELIVERY_BATCH_LIMIT == 100
+    assert orders_tasks.REDELIVERY_BATCH_LIMIT == 6
+
+
+def test_redelivery_retry_after_budget_fits_lock_ttl() -> None:
+    """fix-1: worst pass (batch x 3 attempts x threshold) fits the every(300) TTL 600 s."""
+    assert orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS == 30
+    worst = (
+        orders_tasks.REDELIVERY_BATCH_LIMIT * 3 * orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS
+    )
+    assert worst <= 600
+    assert orders_tasks.REDELIVERY_PASS_BUDGET_SECONDS <= 600
+
+
+def test_truncate_caption_counts_utf16_units_and_keeps_surrogate_pairs() -> None:
+    assert orders_tasks.truncate_caption("a" * 1024) == "a" * 1024
+    # 1023 BMP units + one astral char (2 units) = 1025 -> cut, the pair is never split
+    assert orders_tasks.truncate_caption("a" * 1023 + "😀") == "a" * 1023 + "…"
+    result = orders_tasks.truncate_caption("😀" * 600)
+    assert len(result.encode("utf-16-le")) // 2 <= 1024
+    assert result.endswith("…")
+    assert orders_tasks.truncate_caption("b" * 2000) == "b" * 1023 + "…"
+
+
+async def test_keyboard_all_targets_invalid_returns_none() -> None:
+    async def exists(_t: str, _v: str) -> bool:
+        return False
+
+    snapshot = [
+        {"label": "P", "button_type": "product", "target_value": str(uuid4())},
+        {"label": "C", "button_type": "category", "target_value": str(uuid4())},
+    ]
+    keyboard, skipped = await worker.mailing_keyboard(snapshot, target_exists=exists)
+    assert keyboard is None
+    assert skipped == 2

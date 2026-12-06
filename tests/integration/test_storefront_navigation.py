@@ -9,16 +9,16 @@ no Redis -> the legacy fallback (root / page 1).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 from aiogram import Dispatcher
-from aiogram.methods import EditMessageText, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +36,7 @@ from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
 from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_CATEGORY_PREFIX,
+    SF_MAILING_PRODUCT_PREFIX,
     SF_PRODUCT_PREFIX,
     SF_SECTION_PREFIX,
     SF_SECTIONS_CALLBACK,
@@ -281,7 +282,11 @@ async def test_redis_down_falls_back_to_root(session: AsyncSession) -> None:
     seed = await _seed(session)
     broken = AsyncMock()
     broken.hget.side_effect = RedisError("down")
-    broken.hset.side_effect = RedisError("down")
+    # redis.asyncio pipeline() is sync and returns an async CM; execute() fails
+    pipe = AsyncMock()
+    pipe.__aenter__.return_value = pipe
+    pipe.execute.side_effect = RedisError("down")
+    broken.pipeline = Mock(return_value=pipe)
     dispatcher, bot = _dispatcher(session, broken), AsyncMock()
     await _command(dispatcher, bot, seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_SECTION_PREFIX}{seed.section.id.hex}:1", seed.tenant_id)
@@ -309,3 +314,117 @@ async def test_no_redis_keeps_legacy_back(session: AsyncSession) -> None:
     await _feed(dispatcher, bot, f"{SF_SECTION_PREFIX}{seed.section.id.hex}:1", seed.tenant_id)
     markup = _only(bot, EditMessageText)[-1].reply_markup
     assert _button_data(markup, "Назад") == SF_SECTIONS_CALLBACK
+
+
+async def _product(session: AsyncSession, tenant_id: Any, name: str = "Товар") -> Product:
+    product = Product(
+        tenant_id=tenant_id,
+        name_i18n={"ru": name},
+        price_rub=Decimal("10.00"),
+        price_usd=Decimal("1.00"),
+        price_eur=Decimal("1.00"),
+    )
+    session.add(product)
+    await session.flush()
+    return product
+
+
+async def test_mailing_entry_without_live_placement_is_unavailable(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """fix-1 Must: only inactive/deleted placements -> «Недоступно»."""
+    base = await _tenant(session)
+    product = await _product(session, base.tenant_id)
+    sub_a = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "A"})
+    sub_b = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "B"})
+    session.add_all([sub_a, sub_b])
+    await session.flush()
+    session.add(
+        ProductPlacement(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            subcategory_id=sub_a.id,
+            is_active=False,
+        )
+    )
+    session.add(
+        ProductPlacement(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            subcategory_id=sub_b.id,
+            is_deleted=True,
+        )
+    )
+    await session.flush()
+    dispatcher, bot = _dispatcher(session, redis_client), AsyncMock()
+    await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{product.id.hex}", base.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Недоступно."
+
+
+async def test_mailing_entry_back_goes_to_own_subcategory_page1(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """fix-1 Must: sf:mp back never reads a stale cur:products of another path."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, redis_client), AsyncMock()
+    tid = seed.tenant_id
+    # establish cur:products on page 2 through normal browsing
+    await _command(dispatcher, bot, tid)
+    await _feed(dispatcher, bot, f"{SF_SECTION_PREFIX}{seed.section.id.hex}:1", tid)
+    await _feed(dispatcher, bot, f"{SF_CATEGORY_PREFIX}{seed.category.id.hex}:1", tid)
+    await _feed(dispatcher, bot, f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:2", tid)
+    # enter the card via the mailing button: back = OWN subcategory, page 1
+    await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{seed.placement.product_id.hex}", tid)
+    markup = _only(bot, EditMessageText)[-1].reply_markup
+    assert _button_data(markup, "Назад") == f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
+
+
+async def test_mailing_entry_closed_store_is_unavailable(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
+    session.add(tenant)
+    await session.flush()
+    session.add(TenantSettings(tenant_id=tenant.id, is_store_open=False))
+    await session.flush()
+    dispatcher, bot = _dispatcher(session, redis_client), AsyncMock()
+    await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{uuid4().hex}", tenant.id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Недоступно."
+
+
+async def test_mailing_entry_sort_order_ties_resolve_by_created_at(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """Should: equal sort_order -> the earlier created_at placement wins."""
+    base = await _tenant(session)
+    product = await _product(session, base.tenant_id)
+    sub_a = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "A"})
+    sub_b = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "B"})
+    session.add_all([sub_a, sub_b])
+    await session.flush()
+    now = datetime.now(UTC)
+    session.add(
+        ProductPlacement(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            subcategory_id=sub_a.id,
+            sort_order=0,
+            created_at=now - timedelta(hours=1),
+        )
+    )
+    session.add(
+        ProductPlacement(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            subcategory_id=sub_b.id,
+            sort_order=0,
+            created_at=now - timedelta(hours=2),
+        )
+    )
+    await session.flush()
+    dispatcher, bot = _dispatcher(session, redis_client), AsyncMock()
+    await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{product.id.hex}", base.tenant_id)
+    markup = _only(bot, EditMessageText)[-1].reply_markup
+    assert _button_data(markup, "Назад") == f"{SF_SUBCATEGORY_PREFIX}{sub_b.id.hex}:1"

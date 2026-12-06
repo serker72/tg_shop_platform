@@ -1,0 +1,23 @@
+# Loki ruler (tenant `fake`: auth_enabled: false) -> Alertmanager (ruler.alertmanager_url).
+# Source: bot_worker JSON logs (stream label `service` = compose service name).
+# task-10 fix-1: orders.redeliver gave up on an order after REDELIVERY_MAX_ATTEMPTS=10.
+# Runbook: docs/ops/orders-redelivery.md.
+groups:
+  - name: orders-redelivery
+    rules:
+      - alert: OrderRedeliveryAttemptsExhausted
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "order_redelivery_attempts_exhausted" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Order redelivery attempts exhausted (orders.redeliver)"
+          description: >-
+            orders.redeliver logged order_redelivery_attempts_exhausted in the last
+            15 minutes: a paid order dropped out of the redelivery scan after 10
+            attempts. Find order_id in Loki {service="bot_worker"} |=
+            "order_redelivery_attempts_exhausted", check the preceding
+            order_redelivery_attempt_failed / order_redelivery_file_transient events,
+            fix the cause and follow docs/ops/orders-redelivery.md (manual delivery or
+            delivery_attempts reset).

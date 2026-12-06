@@ -1,25 +1,32 @@
-"""Periodic task ``orders.redeliver`` (task-10 §7).
+"""Periodic task ``orders.redeliver`` (task-10 §7 + fix-wave 1).
 
 Scans PAID orders whose media delivery never completed (``delivered_at IS NULL``),
 older than the grace window (300 s against the UI-delivery race), under the attempt
-cap (10), batched LIMIT 100 ORDER BY created_at. Each pass: +1 attempt, load the
-OrderItems media, send through the shop's client bot (pattern of the billing
-``_notify_customer``); success marks ``delivered_at`` and notifies the customer.
-At-least-once: a rare duplicate send is accepted; the in-process ``_FILE_IDS``
-cache of the storefront is deliberately NOT reused (cross-worker state rule).
+cap (10), batched ORDER BY created_at. Per order: resolve Customer/ShopBot FIRST
+(a skip never burns an attempt); the attempt counter is incremented atomically
+(``UPDATE ... +1 WHERE delivered_at IS NULL RETURNING``) exactly once per pass, at
+the first actual Telegram send. Permanent per-file failures (missing object,
+TelegramBadRequest) skip the file; when no transient failure remains the order is
+marked delivered with a final error log (it never reaches the cap). Transient
+failures retry on the next slot (at-least-once, the whole order is resent).
+RetryAfter is slept only up to REDELIVERY_RETRY_AFTER_MAX_SECONDS (mailings
+policy); the batch/threshold pair plus the pass budget keep the worst pass under
+the every(300) scheduler lock TTL of 600 s. The in-process ``_FILE_IDS`` cache of
+the storefront is deliberately NOT reused (cross-worker state rule).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 import structlog
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import BufferedInputFile
 from sqlalchemy import Select, select, update
 
@@ -29,7 +36,7 @@ from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.modules.catalog.models import ProductItem
 from app.modules.orders.models import Order, OrderItem
-from app.shared_kernel.domain.storage import StorageError, StorageService
+from app.shared_kernel.domain.storage import StorageError, StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
 
 if TYPE_CHECKING:
@@ -39,10 +46,18 @@ if TYPE_CHECKING:
     from app.core.config import Settings
 
 REDELIVER_TASK: Final = "orders.redeliver"
-REDELIVERY_BATCH_LIMIT: Final = 100
+#: fix-1: worst pass = batch x 3 RetryAfter attempts x threshold = 6*3*30 = 540 s,
+#: under the every(300) lock TTL (600 s); the pass budget bounds multi-file orders too.
+REDELIVERY_BATCH_LIMIT: Final = 6
 REDELIVERY_MAX_ATTEMPTS: Final = 10
 #: Grace window against the race with the in-UI delivery of buy_confirm.
 REDELIVERY_GRACE_SECONDS: Final = 300
+#: fix-1: RetryAfter above this is a pass failure, never a sleep (mailings policy).
+REDELIVERY_RETRY_AFTER_MAX_SECONDS: Final = 30
+#: fix-1: hard wall-clock budget of one scan pass (deadline checks between orders
+#: and before every sleep) - keeps any pass under the 600 s scheduler lock TTL.
+REDELIVERY_PASS_BUDGET_SECONDS: Final = 540
+#: Telegram caption limit is 1024 UTF-16 code units (not Python characters).
 CAPTION_MAX_CHARS: Final = 1024
 
 _log = structlog.get_logger(__name__)
@@ -50,8 +65,20 @@ _log = structlog.get_logger(__name__)
 BotFactory = Callable[[str, str | None], Any]
 
 
+class _AlreadyDelivered(Exception):
+    """The atomic increment found delivered_at set (UI or another replica won)."""
+
+
 def _default_bot_factory(token: str, proxy_url: str | None) -> Bot:
     return Bot(token, session=build_bot_session(proxy_url))
+
+
+def truncate_caption(text: str, limit: int = CAPTION_MAX_CHARS) -> str:
+    """Cut to ``limit`` UTF-16 code units + ellipsis; never split a surrogate pair."""
+    if len(text.encode("utf-16-le")) // 2 <= limit:
+        return text
+    cut = text.encode("utf-16-le")[: (limit - 1) * 2].decode("utf-16-le", errors="ignore")
+    return cut + "…"
 
 
 def redelivery_scan_stmt(now: datetime) -> Select[Any]:
@@ -69,9 +96,39 @@ def redelivery_scan_stmt(now: datetime) -> Select[Any]:
     )
 
 
-async def _send_media(bot: Any, telegram_user_id: int, items: Any, storage: StorageService) -> bool:
-    """Send every unit's media files; fresh bytes each time (no file_id cache)."""
-    all_ok = True
+async def _increment_attempt(
+    session_factory: async_sessionmaker[AsyncSession], order_id: UUID
+) -> int | None:
+    """Atomic +1 (no ORM read-modify-write); ``None`` when already delivered."""
+    async with session_factory.begin() as session:
+        return (
+            await session.execute(
+                update(Order)
+                .where(Order.id == order_id, Order.delivered_at.is_(None))
+                .values(delivery_attempts=Order.delivery_attempts + 1)
+                .returning(Order.delivery_attempts)
+            )
+        ).scalar_one_or_none()
+
+
+async def _send_media(
+    bot: Any,
+    telegram_user_id: int,
+    items: Any,
+    storage: StorageService,
+    *,
+    on_first_send: Callable[[], Awaitable[None]],
+    deadline: float,
+) -> tuple[bool, list[str]]:
+    """Send the units' media; returns (transient_failed, permanent_failed_keys).
+
+    StorageUnavailableError aborts the whole order for this pass (transient, no
+    increment when it happens before the first send). Permanent per-file errors
+    (StorageObjectNotFoundError / TelegramBadRequest) skip the file without a
+    retry. RetryAfter sleeps only within the threshold and the pass deadline.
+    """
+    transient = False
+    permanent: list[str] = []
     for item in items:
         media = item.media if isinstance(item.media, dict) else {}
         files = media.get("files", [])
@@ -84,42 +141,67 @@ async def _send_media(bot: Any, telegram_user_id: int, items: Any, storage: Stor
             if not isinstance(key, str) or not key:
                 continue
             kind = ref.get("kind", "photo")
-            caption = item.description or None
-            if caption and len(caption) > CAPTION_MAX_CHARS:
-                caption = caption[: CAPTION_MAX_CHARS - 1] + "…"
-            delivered = False
+            caption = truncate_caption(item.description) if item.description else None
             for attempt in range(3):
                 try:
-                    payload = BufferedInputFile(
-                        await storage.get(key), filename=key.rsplit("/", 1)[-1]
+                    data = await storage.get(key)
+                except StorageUnavailableError as error:
+                    _log.warning(
+                        "order_redelivery_storage_unavailable",
+                        key=key,
+                        error_type=type(error).__name__,
                     )
+                    return True, permanent  # abort the order, retry next slot
+                except StorageError as error:
+                    _log.warning(
+                        "order_redelivery_file_permanent",
+                        key=key,
+                        error_type=type(error).__name__,
+                    )
+                    permanent.append(key)
+                    break
+                try:
+                    await on_first_send()
+                    payload = BufferedInputFile(data, filename=key.rsplit("/", 1)[-1])
                     if kind == "video":
                         await bot.send_video(telegram_user_id, payload, caption=caption)
                     else:
                         await bot.send_photo(telegram_user_id, payload, caption=caption)
                 except TelegramRetryAfter as error:
-                    if attempt < 2:
+                    if (
+                        attempt < 2
+                        and error.retry_after <= REDELIVERY_RETRY_AFTER_MAX_SECONDS
+                        and time.monotonic() + error.retry_after <= deadline
+                    ):
                         await asyncio.sleep(error.retry_after)
                         continue
                     _log.warning(
-                        "order_redelivery_media_failed",
+                        "order_redelivery_file_transient",
                         key=key,
                         error_type=type(error).__name__,
+                        retry_after=error.retry_after,
                     )
+                    transient = True
                     break
-                except (StorageError, TelegramAPIError) as error:
+                except TelegramBadRequest as error:
                     _log.warning(
-                        "order_redelivery_media_failed",
+                        "order_redelivery_file_permanent",
                         key=key,
                         error_type=type(error).__name__,
                     )
+                    permanent.append(key)
+                    break
+                except TelegramAPIError as error:
+                    _log.warning(
+                        "order_redelivery_file_transient",
+                        key=key,
+                        error_type=type(error).__name__,
+                    )
+                    transient = True
                     break
                 else:
-                    delivered = True
                     break
-            if not delivered:
-                all_ok = False
-    return all_ok
+    return transient, permanent
 
 
 async def deliver_order(
@@ -129,24 +211,25 @@ async def deliver_order(
     storage: StorageService,
     bot_factory: BotFactory,
     settings: Any = None,
+    deadline: float | None = None,
 ) -> bool:
-    """One redelivery attempt; ``True`` when the order is (now) delivered.
+    """One redelivery pass for one order; ``True`` only when it gets delivered.
 
-    +1 attempt is committed BEFORE the send (at-least-once); success sets
-    ``delivered_at`` in a short tx and sends a best-effort notice. A failure logs
-    a warning; reaching the cap logs an error with the order_id (the row then
-    drops out of the scan).
+    Customer/ShopBot are resolved FIRST - a skip burns no attempt. The attempt is
+    incremented atomically exactly once, at the first actual Telegram send. No
+    transient failure left -> delivered_at (+ final error log for permanently
+    broken files); a transient failure keeps delivered_at NULL for the next slot.
+    Already-delivered rows return ``False`` (the done-metric is not inflated).
     """
-    async with session_factory.begin() as session:
+    if deadline is None:
+        deadline = time.monotonic() + REDELIVERY_PASS_BUDGET_SECONDS
+    async with session_factory() as session:
         order = await session.scalar(
             select(Order).where(Order.id == order_id, Order.delivered_at.is_(None))
         )
         if order is None:
-            return True  # already delivered by the UI or another replica
-        order.delivery_attempts += 1
-        attempts = order.delivery_attempts
+            return False  # already delivered by the UI or another replica
         tenant_id, customer_id = order.tenant_id, order.customer_id
-    async with session_factory() as session:
         customer = await session.scalar(select(Customer).where(Customer.id == customer_id))
         bot_row = await session.scalar(
             select(ShopBot)
@@ -175,31 +258,55 @@ async def deliver_order(
             )
         ).all()
     if customer is None or bot_row is None:
-        _log.warning("order_redelivery_skipped", order_id=str(order_id), attempts=attempts)
-        if attempts >= REDELIVERY_MAX_ATTEMPTS:
-            _log.error("order_redelivery_attempts_exhausted", order_id=str(order_id))
+        # fix-1: a skip (no customer / no active bot) never burns an attempt.
+        _log.warning("order_redelivery_skipped", order_id=str(order_id))
         return False
+    attempts: int | None = None
+
+    async def _first_send() -> None:
+        nonlocal attempts
+        if attempts is None:
+            value = await _increment_attempt(session_factory, order_id)
+            if value is None:
+                raise _AlreadyDelivered
+            attempts = value
+
     bot = bot_factory(bot_row.encrypted_token, proxy_url)
     try:
-        ok = await _send_media(bot, customer.telegram_user_id, items, storage)
-        if ok:
+        try:
+            transient, permanent = await _send_media(
+                bot,
+                customer.telegram_user_id,
+                items,
+                storage,
+                on_first_send=_first_send,
+                deadline=deadline,
+            )
+        except _AlreadyDelivered:
+            return False
+        if not transient:
             async with session_factory.begin() as session:
                 await session.execute(
                     update(Order)
                     .where(Order.id == order_id, Order.delivered_at.is_(None))
                     .values(delivered_at=datetime.now(UTC))
                 )
+            if permanent:
+                # fix-1: permanently broken files never drive the order to the cap.
+                _log.error(
+                    "order_redelivery_permanent_files_failed",
+                    order_id=str(order_id),
+                    keys=permanent,
+                )
             try:
                 await bot.send_message(customer.telegram_user_id, _("Ваш заказ доставлен."))
             except TelegramAPIError:
                 pass  # the goods are delivered; the notice is best effort
-        else:
-            _log.warning(
-                "order_redelivery_attempt_failed", order_id=str(order_id), attempts=attempts
-            )
-            if attempts >= REDELIVERY_MAX_ATTEMPTS:
-                _log.error("order_redelivery_attempts_exhausted", order_id=str(order_id))
-        return ok
+            return True
+        _log.warning("order_redelivery_attempt_failed", order_id=str(order_id), attempts=attempts)
+        if attempts is not None and attempts >= REDELIVERY_MAX_ATTEMPTS:
+            _log.error("order_redelivery_attempts_exhausted", order_id=str(order_id))
+        return False
     finally:
         session_obj = getattr(bot, "session", None)
         if session_obj is not None:
@@ -216,10 +323,14 @@ async def redeliver_orders(
     """One scan pass over undelivered PAID orders; returns the delivered count."""
     factory = bot_factory or _default_bot_factory
     now = datetime.now(UTC)
+    deadline = time.monotonic() + REDELIVERY_PASS_BUDGET_SECONDS
     async with session_factory() as session:
         orders = list((await session.scalars(redelivery_scan_stmt(now))).all())
     delivered = 0
     for order in orders:
+        if time.monotonic() >= deadline:
+            _log.warning("order_redelivery_pass_budget_exhausted", remaining=len(orders))
+            break
         try:
             if await deliver_order(
                 session_factory,
@@ -227,6 +338,7 @@ async def redeliver_orders(
                 storage=storage,
                 bot_factory=factory,
                 settings=settings,
+                deadline=deadline,
             ):
                 delivered += 1
         except Exception:

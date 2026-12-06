@@ -356,8 +356,11 @@ def build_catalog_router(
                 raw = await redis.hget(key, f"cur:{parent}")
                 back = raw.decode() if isinstance(raw, bytes) else raw
             if current is not None:
-                await redis.hset(key, f"cur:{level}", current)
-                await redis.expire(key, _NAV_TTL_SECONDS)
+                # fix-1: hset+expire atomically (no key without TTL on a crash).
+                async with redis.pipeline(transaction=True) as pipe:
+                    pipe.hset(key, f"cur:{level}", current)
+                    pipe.expire(key, _NAV_TTL_SECONDS)
+                    await pipe.execute()
             return back or fallback
         except RedisError as error:
             _log.warning("storefront_nav_redis_failed", error_type=type(error).__name__)
@@ -693,13 +696,15 @@ def build_catalog_router(
                 await _answer(callback, _("Недоступно."))
                 return
             await _answer(callback)
+            # fix-1: a mailing entry has no browsing parent - «Назад» goes to the
+            # card's OWN subcategory page 1, never to a stale cur:products.
             back = await _nav_update(
                 bot_id,
                 tenant_id,
                 callback.from_user.id,
                 level="card",
                 current=None,
-                parent="products",
+                parent=None,
                 fallback=f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
             )
             await _send_card(
