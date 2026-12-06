@@ -116,6 +116,13 @@ async def test_hisrec_status_mapping(status: int, normalized: str) -> None:
     assert info.amount is None and info.currency is None
 
 
+async def test_unknown_hisrec_status_is_pending() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[_record(99)])
+
+    assert (await _provider(handler).get_invoice("tx1")).status == "PENDING"
+
+
 async def test_hisrec_not_found_is_permanent() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=[])
@@ -167,21 +174,22 @@ async def test_invalid_url_is_permanent() -> None:
 
 
 def test_sign_query_known_vector() -> None:
+    # fix-1 TP10: a FIXED hex vector (precomputed), not a cyclic recomputation.
     params = {"symbol": "BTCUSDT", "timestamp": 1700000000000, "recvWindow": 5000}
-    expected = hmac.new(
-        b"secret", b"symbol=BTCUSDT&timestamp=1700000000000&recvWindow=5000", hashlib.sha256
-    ).hexdigest()
-    assert sign_query(params, "secret") == expected
+    assert sign_query(params, "secret") == (
+        "898122a528961a351a3a8321656401f94a9273b6b8a3eee071845e9c573a755e"
+    )
 
 
 def test_build_provider_binance_requires_platform() -> None:
+    """fix-1 TP4: keys-not-configured is TRANSIENT (no rejected-streak)."""
     settings = TenantPaymentSettings(tenant_id=uuid4(), provider="binance")
-    with pytest.raises(ProviderRejectedError):
+    with pytest.raises(ProviderUnavailableError):
         build_provider(settings)
     platform = cast(Any, SimpleNamespace(is_enabled=True, api_key="k", api_secret="s"))
     assert isinstance(build_provider(settings, platform=platform), BinanceProvider)
     disabled = cast(Any, SimpleNamespace(is_enabled=False, api_key="k", api_secret="s"))
-    with pytest.raises(ProviderRejectedError):
+    with pytest.raises(ProviderUnavailableError):
         build_provider(settings, platform=disabled)
 
 

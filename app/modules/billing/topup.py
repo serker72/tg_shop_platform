@@ -19,6 +19,7 @@ pays an order and never delivers goods.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
@@ -41,6 +42,7 @@ from app.modules.billing.providers.base import (
     PaymentProvider,
     ProviderError,
     ProviderRejectedError,
+    ProviderUnavailableError,
     compute_fee,
 )
 from app.modules.billing.providers.binance import (
@@ -73,6 +75,10 @@ BINANCE_QUOTE_TTL_MINUTES = 60
 BINANCE_TAIL_ATTEMPTS = 100
 #: TTL of the "waiting for txid" Redis marker (client input window).
 BINANCE_TXID_INPUT_TTL_SECONDS = 600
+#: Deposit-address cache TTL (JSONB on the platform row, last-write-wins).
+BINANCE_ADDRESS_CACHE_TTL_HOURS = 24
+#: Numeric(36,18) holds < 1e18 integer part; overflow -> DomainError, not DataError.
+_BINANCE_CRYPTO_LIMIT = Decimal("1e18")
 
 
 def build_provider(
@@ -89,7 +95,9 @@ def build_provider(
             or not platform.api_key
             or not platform.api_secret
         ):
-            raise ProviderRejectedError("Binance platform keys not configured")
+            # fix-1 TP4: a platform outage is TRANSIENT - no rejected-streak,
+            # in-flight payments must not fail while keys are off.
+            raise ProviderUnavailableError("Binance platform keys not configured")
         return BinanceProvider(
             api_key=platform.api_key, api_secret=platform.api_secret, client=client
         )
@@ -263,11 +271,20 @@ class TopupService:
             and payment.status == "EXPIRED"
             and invoice.status == "PAID"
         )
+        # binance_late (approved, 01b fix-1): the EXACT coin/crypto_amount/
+        # address verification happened in BinanceTopupService.confirm_deposit
+        # BEFORE this call; the fiat invoice is built from the frozen payment.
+        binance_late = (
+            payment.provider == "binance"
+            and payment.status == "EXPIRED"
+            and invoice.status == "PAID"
+        )
         paid_late = (
             payment.status == "EXPIRED"
             and invoice.status == "PAID"
             and (
                 invoice.additional_status == "PaidLate"  # D5A: BTCPay-only signal
+                or binance_late
                 or (
                     cryptobot_late
                     and invoice.amount == expected
@@ -412,7 +429,13 @@ class BinancePlatformService:
             raise ValidationError("Unsupported fiat currency", code="invalid_currency")
         if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0:
             raise ValidationError("Rate must be a positive finite number", code="invalid_rate")
-        row = await self.get()
+        # fix-1 TP9: lock the singleton row - concurrent JSONB edits serialize.
+        row = await self._session.scalar(
+            select(PlatformPaymentSettings)
+            .where(PlatformPaymentSettings.provider == "binance")
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if row is None:
             row = await self.upsert()
         rates = dict(row.fiat_rates or {})
@@ -529,15 +552,66 @@ class BinanceTopupService:
         if rate is None:
             raise DomainError("Binance fiat rate is not configured", code="topup_disabled")
         fee = compute_fee(amount, settings.fee_percent)
+        # fix-1 TP1: capture ORM scalars BEFORE the retry loop - a rollback on
+        # a tail collision expires `settings` (lazy refresh would hit
+        # MissingGreenlet outside the async context).
+        fee_percent = settings.fee_percent
         network = COIN_NETWORKS[coin]
         step = network_tail_step(coin)
-        # HTTP outside a DB transaction (D15 pattern).
-        price = await provider.get_price(coin)
-        address_data = await provider.get_deposit_address(coin, network)
-        address = str(address_data["address"])
-        memo = str(address_data.get("tag") or address_data.get("memo") or "")
         usdt_amount = ((amount + fee) / rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-        base = (usdt_amount / price).quantize(step, rounding=ROUND_HALF_UP)
+        # fix-1 TP1: close the read transaction BEFORE any HTTP (the session
+        # autobegins on the first query; D15 = no open tx during the HTTP call).
+        await self._session.commit()
+        price = await provider.get_price(coin)
+        # fix-1 TP6: deposit-address cache (JSONB, TTL 24h, last-write-wins).
+        cache_key = f"{coin}:{network}"
+        cache = dict(platform.address_cache or {})
+        entry = cache.get(cache_key)
+        address: str | None = None
+        memo = ""
+        if isinstance(entry, dict) and entry.get("address"):
+            try:
+                fetched = datetime.fromisoformat(str(entry.get("fetched_at")))
+            except (TypeError, ValueError):
+                fetched = None
+            if (
+                fetched is not None
+                and fetched.tzinfo is not None
+                and datetime.now(UTC) - fetched < timedelta(hours=BINANCE_ADDRESS_CACHE_TTL_HOURS)
+            ):
+                address = str(entry["address"])
+                memo = str(entry.get("memo") or "")
+        if address is None:
+            address_data = await provider.get_deposit_address(coin, network)
+            address = str(address_data["address"])
+            memo = str(address_data.get("tag") or address_data.get("memo") or "")
+            cache[cache_key] = {
+                "address": address,
+                "memo": memo,
+                "fetched_at": datetime.now(UTC).isoformat(),
+            }
+            platform.address_cache = cache
+            await self._session.commit()
+        # fix-1 TP5: XLM without a memo is unattributable - refuse clearly.
+        if coin == "XLM" and not memo:
+            raise DomainError("XLM deposit memo is missing", code="topup_disabled")
+        # fix-1 TP5: guard BEFORE quantize - a huge ratio raises
+        # InvalidOperation inside quantize (context precision), not DataError.
+        if not price.is_finite() or price <= 0:
+            raise DomainError("Invalid coin price", code="invalid_amount")
+        raw_crypto = usdt_amount / price
+        if raw_crypto >= _BINANCE_CRYPTO_LIMIT:
+            raise DomainError("Deposit amount overflows Numeric(36,18)", code="invalid_amount")
+        try:
+            base = raw_crypto.quantize(step, rounding=ROUND_HALF_UP)
+        except InvalidOperation as exc:
+            raise DomainError(
+                "Deposit amount overflows Numeric(36,18)", code="invalid_amount"
+            ) from exc
+        if base <= 0:
+            raise DomainError("Amount is below the network precision", code="invalid_amount")
+        if base >= _BINANCE_CRYPTO_LIMIT:
+            raise DomainError("Deposit amount overflows Numeric(36,18)", code="invalid_amount")
         payment_id = uuid4()
         used = set(
             (
@@ -552,6 +626,8 @@ class BinanceTopupService:
         )
         for attempt in range(BINANCE_TAIL_ATTEMPTS):
             candidate = base + step * attempt
+            if candidate >= _BINANCE_CRYPTO_LIMIT:
+                raise DomainError("Deposit amount overflows Numeric(36,18)", code="invalid_amount")
             if candidate in used:
                 continue
             payment = Payment(
@@ -561,7 +637,7 @@ class BinanceTopupService:
                 provider="binance",
                 external_id=f"pending:{payment_id}",
                 amount=amount,
-                fee_percent=settings.fee_percent,
+                fee_percent=fee_percent,
                 currency=currency,
                 status="PENDING",
                 coin=coin,
@@ -593,7 +669,7 @@ class BinanceTopupService:
         raw = payment.raw_payload or {}
         try:
             amount = Decimal(str(record.get("amount")))
-            status = DEPOSIT_STATUS_MAP[int(record.get("status"))]  # type: ignore[arg-type]
+            raw_status = int(record.get("status"))  # type: ignore[arg-type]
         except (InvalidOperation, KeyError, TypeError, ValueError):
             return "mismatch"
         if (
@@ -603,7 +679,8 @@ class BinanceTopupService:
             or str(record.get("address")) != str(raw.get("address"))
         ):
             return "mismatch"
-        return status
+        # An unknown numeric status waits (PENDING), never credits (fix-1 TP7).
+        return DEPOSIT_STATUS_MAP.get(raw_status, "PENDING")
 
     async def submit_txid(
         self, tenant_id: UUID, customer_id: UUID, payment_id: UUID, txid: str, *, provider: Any
@@ -619,6 +696,8 @@ class BinanceTopupService:
             return "already_used"
         if payment.status != "PENDING":
             return "expired"
+        # fix-1 TP1: close the read tx - the hisrec HTTP runs outside a tx.
+        await self._session.commit()
         record = await provider.find_deposit(txid)
         if record is None:
             return "not_found_tx"
@@ -627,12 +706,27 @@ class BinanceTopupService:
             _log.warning(
                 "binance_deposit_mismatch",
                 payment_id=str(payment.id),
+                txid=txid,
                 coin=payment.coin,
                 expected_crypto_amount=str(payment.crypto_amount),
+                record_amount=str(record.get("amount")),
+                record_coin=str(record.get("coin")),
+                record_address=str(record.get("address")),
+                record_status=record.get("status"),
             )
+            await self._maybe_invalidate_address(payment, record)
             return "mismatch"
-        # GLOBAL txid claim: the partial UNIQUE blocks a second tenant/payment.
-        payment.external_id = txid
+        # fix-1 TP3: claim under a row lock + PENDING re-check (race with the
+        # expire branch); the partial UNIQUE blocks a second tenant/payment.
+        locked = await self._session.scalar(
+            select(Payment)
+            .where(Payment.id == payment.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if locked is None or locked.status != "PENDING":
+            return "already_used" if locked is not None and locked.status == "PAID" else "expired"
+        locked.external_id = txid
         try:
             await self._session.commit()
         except IntegrityError:
@@ -641,21 +735,56 @@ class BinanceTopupService:
         if verdict == "PAID":
             invoice = InvoiceInfo(
                 status="PAID",
-                amount=self._topup._expected_total(payment),
-                currency=payment.currency,
+                amount=self._topup._expected_total(locked),
+                currency=locked.currency,
                 raw=record,
             )
-            await self._topup.confirm_paid(payment.id, invoice=invoice)
+            confirmed = await self._topup.confirm_paid(locked.id, invoice=invoice)
+            if not confirmed:
+                # fix-1 TP2: never claim "paid" when confirm_paid refused.
+                fresh = await self._topup.get_payment(tenant_id, payment_id, customer_id)
+                _log.warning(
+                    "binance_credit_deferred",
+                    payment_id=str(payment.id),
+                    txid=txid,
+                    crypto_amount=str(locked.crypto_amount),
+                    status=fresh.status if fresh is not None else None,
+                )
+                return "expired" if fresh is not None and fresh.status == "EXPIRED" else "pending"
             return "paid"
         if verdict == "FAILED":
-            await self._topup.mark_final(payment.id, "FAILED", raw=record)
+            await self._topup.mark_final(locked.id, "FAILED", raw=record)
             return "failed"
         return "pending"
 
+    async def _maybe_invalidate_address(self, payment: Payment, record: dict[str, Any]) -> None:
+        """fix-1 TP6: a hisrec address different from the cached one rotates
+        the cache entry (last-write-wins); the next creation refetches."""
+        raw = payment.raw_payload or {}
+        if str(record.get("address")) == str(raw.get("address")):
+            return
+        platform = await BinancePlatformService(self._session).get()
+        if platform is None:
+            return
+        cache = dict(platform.address_cache or {})
+        if cache.pop(f"{payment.coin}:{payment.network}", None) is not None:
+            platform.address_cache = cache
+            await self._session.commit()
+
     async def confirm_deposit(self, payment_id: UUID, *, record: dict[str, Any]) -> bool:
-        """Polling path for a PENDING binance payment with a claimed txid."""
+        """Polling path for a binance payment with a claimed txid.
+
+        binance_late (approved, fix-1 TP7): an EXPIRED payment credits on the
+        EXACT hisrec match (coin + crypto_amount + address + status 1/6) - the
+        analogue of cryptobot_late; a mismatch logs a warning and keeps the
+        raw snapshot for manual review (idempotent, no updated_at drift).
+        """
         payment = await self._session.scalar(select(Payment).where(Payment.id == payment_id))
-        if payment is None or payment.provider != "binance" or payment.status != "PENDING":
+        if (
+            payment is None
+            or payment.provider != "binance"
+            or payment.status not in ("PENDING", "EXPIRED")
+        ):
             return False
         verdict = self._verify(payment, record)
         if verdict != "PAID":
@@ -663,9 +792,18 @@ class BinanceTopupService:
                 _log.warning(
                     "binance_deposit_mismatch",
                     payment_id=str(payment.id),
+                    txid=payment.external_id,
                     coin=payment.coin,
                     expected_crypto_amount=str(payment.crypto_amount),
+                    record_amount=str(record.get("amount")),
+                    record_coin=str(record.get("coin")),
+                    record_address=str(record.get("address")),
+                    record_status=record.get("status"),
                 )
+                if payment.status == "EXPIRED" and payment.raw_payload != record:
+                    payment.raw_payload = record
+                    await self._session.commit()
+                await self._maybe_invalidate_address(payment, record)
             return False
         invoice = InvoiceInfo(
             status="PAID",

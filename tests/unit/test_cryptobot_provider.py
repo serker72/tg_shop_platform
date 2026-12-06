@@ -229,7 +229,8 @@ def test_build_provider_branches_by_provider() -> None:
         TenantPaymentSettings(tenant_id=tenant_id, provider="cryptobot", api_key="k")
     )
     assert isinstance(cryptobot, CryptoBotProvider)
-    with pytest.raises(ProviderRejectedError):
+    # fix-1 TP4 (task-01b): binance without platform keys is TRANSIENT now
+    with pytest.raises(ProviderUnavailableError):
         build_provider(TenantPaymentSettings(tenant_id=tenant_id, provider="binance", api_key="k"))
 
 

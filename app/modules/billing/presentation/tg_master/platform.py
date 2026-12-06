@@ -84,19 +84,24 @@ async def _save(manager: DialogManager, **fields: Any) -> None:
 
 
 async def on_key(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
-    await _save(manager, api_key=value.strip())
     try:
-        await message.delete()  # the secret message must not stay in the chat
-    except Exception as error:  # noqa: BLE001 - deletion is best-effort
-        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+        await _save(manager, api_key=value.strip())
+    finally:
+        # fix-1 TP10: the secret message is deleted even when the save fails.
+        try:
+            await message.delete()
+        except Exception as error:  # noqa: BLE001 - deletion is best-effort
+            _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
 
 
 async def on_secret(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
-    await _save(manager, api_secret=value.strip())
     try:
-        await message.delete()
-    except Exception as error:  # noqa: BLE001
-        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+        await _save(manager, api_secret=value.strip())
+    finally:
+        try:
+            await message.delete()
+        except Exception as error:  # noqa: BLE001
+            _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
 
 
 async def _on_rate(message: Message, manager: DialogManager, currency: str, value: str) -> None:

@@ -139,8 +139,10 @@ async def poll_pending_payments(
                 .where(
                     or_(
                         Payment.status == "PENDING",
+                        # binance_late (approved): EXPIRED binance WITH a claimed
+                        # txid re-polls in the same 25h window (pending:% rows
+                        # are excluded below, so unclaimed quotes stay retired).
                         (Payment.status == "EXPIRED")
-                        & (Payment.provider != "binance")
                         & (Payment.updated_at >= now - timedelta(hours=EXPIRED_POLL_WINDOW_HOURS)),
                     ),
                     ~Payment.external_id.like("pending:%"),
@@ -158,8 +160,10 @@ async def poll_pending_payments(
     try:
         for payment, settings in rows:
             try:
-                if payment.status == "PENDING" and payment.created_at < now - timedelta(
-                    hours=PENDING_TTL_HOURS
+                if (
+                    payment.provider != "binance"
+                    and payment.status == "PENDING"
+                    and payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS)
                 ):
                     async with session_factory() as session:
                         service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())

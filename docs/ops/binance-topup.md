@@ -62,6 +62,29 @@
 Хвост 1e-8 для USDT/TRC20 не пережил бы округление сети — поэтому шаг
  networks-specific. При смене сети сверять config/getall networkList.
 
+## Кэш адресов и ротация (fix-1)
+- Адреса депозита кэшируются в `platform_payment_settings.address_cache`
+  (JSONB `coin:network → {address, memo, fetched_at}`, TTL 24ч, last-write-wins).
+- Если hisrec.address не совпадает с адресом платежа — запись кэша
+  инвалидируется, следующее создание перезапросит deposit/address (ротация).
+- Платёж сверяется с адресом, ЗАФИКСИРОВАННЫМ при создании (raw_payload).
+
+## binance_late (утверждено)
+- EXPIRED binance-платёж с заявленным txid ре-поллится в окне 25ч от
+  updated_at; точное совпадение hisrec (coin+crypto_amount+адрес+статус 1/6)
+  → авто-зачёт EXPIRED→PAID (аналог cryptobot_late). Несовпадение — warning
+  `binance_deposit_mismatch` + raw-снапшот для ручного разбора.
+- Claimed-txid НЕ фейлится по zombie-TTL 25ч; платформа выключена/ключей нет →
+  transient (без rejected-streak), in-flight платежи ждут включения.
+
+## Need more data (проверить на живом аккаунте)
+- **ETH/ERC20 точность hisrec**: сколько знаков возвращает amount для ETH —
+  сверить с делимостью 18 на живом депозите (хвост квантуется по 18 знакам).
+- **Минималки депозита сетей**: config/getall (`depositMin`/networkList) —
+  значения не захардкожены (не верифицированы); проверить для всех 7 монет
+  и зафиксировать здесь. Сейчас guard только crypto_amount>0 и overflow
+  Numeric(36,18); слишком малый депозит Binance может не зачислить.
+
 ## Эксплуатация
 - Котировка действует `BINANCE_QUOTE_TTL_MINUTES = 60` минут: PENDING без txid
   по истечении TTL переходит в EXPIRED (поллинг `billing.invoice_poll`).

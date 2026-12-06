@@ -1539,7 +1539,7 @@ def build_catalog_router(
             provider=provider,
         )
 
-    def _binance_coin_screen(message: Any, amount_raw: str) -> Any:
+    async def _binance_coin_screen(message: Any, amount_raw: str) -> None:
         from app.modules.billing.providers.binance import SUPPORTED_COINS
 
         rows = [
@@ -1552,7 +1552,7 @@ def build_catalog_router(
             for coin in SUPPORTED_COINS
         ]
         rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=SF_TOPUP_CALLBACK)])
-        return message.answer(
+        await message.answer(
             _("Выберите монету пополнения:"),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         )
@@ -1600,8 +1600,11 @@ def build_catalog_router(
         redis_token: str | None = None
         try:
             try:
-                async with session_factory.begin() as session:
+                # fix-1 TP1: plain session (no begin wrapper) - the service
+                # manages its own short transactions and tail-collision retries.
+                async with session_factory() as session:
                     customer = await _topup_customer(session, tenant_id, callback.from_user.id)
+                    await session.commit()
                 if redis is not None:
                     candidate = f"topup:inflight:{bot_id}:{customer.id}"
                     redis_token = uuid4().hex
@@ -1617,7 +1620,7 @@ def build_catalog_router(
                         await callback.message.answer(_("Пополнение уже обрабатывается…"))
                         return
                     redis_key = candidate
-                async with session_factory.begin() as session:
+                async with session_factory() as session:
                     platform = await BinancePlatformService(session).get()
                     settings = await PaymentSettingsService(session).get(tenant_id, "binance")
                     if settings is None:
@@ -1737,7 +1740,9 @@ def build_catalog_router(
         except ValueError:
             return
         try:
-            async with session_factory.begin() as session:
+            # fix-1 TP1: plain session - submit_txid runs HTTP outside a tx and
+            # commits the claim itself (a begin() wrapper breaks its rollback).
+            async with session_factory() as session:
                 platform = await BinancePlatformService(session).get()
                 settings = await PaymentSettingsService(session).get(tenant_id, "binance")
                 if settings is None:
@@ -1751,8 +1756,13 @@ def build_catalog_router(
                     tenant_id, customer_id, payment_id, (message.text or ""), provider=provider
                 )
         except ProviderError:
+            # fix-1 TP10: the GETDEL marker was consumed - restore it so the
+            # customer can retry without pressing "Ввести txid" again.
+            await _restore_txid_marker(bot_id, customer_id, raw)
             await message.answer(_("Попробуйте позже."))
             return
+        if result == "not_found_tx":
+            await _restore_txid_marker(bot_id, customer_id, raw)
         texts = {
             "paid": _("Баланс пополнен!"),
             "pending": _("Транзакция найдена, ожидает подтверждений…"),
@@ -1765,6 +1775,20 @@ def build_catalog_router(
             "invalid": _("Некорректный txid."),
         }
         await message.answer(texts.get(result, _("Попробуйте позже.")))
+
+    async def _restore_txid_marker(bot_id: Any, customer_id: Any, payment_hex: str) -> None:
+        from app.modules.billing.topup import BINANCE_TXID_INPUT_TTL_SECONDS
+
+        if redis is None:
+            return
+        try:
+            await redis.set(
+                f"topup:txid:{bot_id}:{customer_id}",
+                payment_hex,
+                ex=BINANCE_TXID_INPUT_TTL_SECONDS,
+            )
+        except RedisError as error:
+            _log.error("topup_txid_redis_failed", error_type=type(error).__name__)
 
     async def topup_input_prompt(callback: CallbackQuery, **data: Any) -> None:
         from app.modules.billing.topup import TOPUP_INPUT_TTL_SECONDS

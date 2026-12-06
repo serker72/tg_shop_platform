@@ -346,6 +346,9 @@ REDIS_TEST_KEY_PATTERN = "user:*"
 #: One-shot purchase confirmation tokens (task-08) - cleaned before/after each test.
 PURCHASE_CONFIRM_KEY_PATTERN = "purchase:confirm:*"
 TOPUP_INPUT_KEY_PATTERN = "topup:input:*"
+#: Binance txid-input markers and cross-worker top-up guards (task-01b fix-1).
+TOPUP_TXID_KEY_PATTERN = "topup:txid:*"
+TOPUP_INFLIGHT_KEY_PATTERN = "topup:inflight:*"
 #: Redis database reserved for tests; ``ops/scripts/env_test.sh`` writes ``REDIS_DB`` = 15.
 REDIS_TEST_DB = 15
 
@@ -361,6 +364,8 @@ async def _drop_permission_keys(client: Any) -> None:
             SETTINGS_KEY_PATTERN,
             PURCHASE_CONFIRM_KEY_PATTERN,
             TOPUP_INPUT_KEY_PATTERN,
+            TOPUP_TXID_KEY_PATTERN,
+            TOPUP_INFLIGHT_KEY_PATTERN,
         )
         async for key in client.scan_iter(match=pattern, count=500)
     ]
