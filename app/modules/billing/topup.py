@@ -47,6 +47,7 @@ from app.modules.billing.providers.binance import (
     COIN_NETWORKS,
     SUPPORTED_COINS,
     BinanceProvider,
+    network_tail_step,
 )
 from app.modules.billing.providers.btcpay import BTCPayProvider
 from app.modules.billing.providers.cryptobot import CryptoBotProvider, is_allowed_url
@@ -54,6 +55,7 @@ from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
 from app.modules.catalog.service_storefront import StorefrontService
 from app.modules.iam.models import TenantSettings
+from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.modules.logging.ports import AuditLogger
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -67,8 +69,6 @@ TOPUP_INPUT_TTL_SECONDS = 300
 #: task-01b: the quote/requisites live 60 minutes (spec proposal, fixed): the
 #: ticker is volatile, a stale rate must not accept deposits indefinitely.
 BINANCE_QUOTE_TTL_MINUTES = 60
-#: Unique-tail step: the last decimal places of Numeric(36,18) crypto_amount.
-BINANCE_TAIL_STEP = Decimal("0.00000001")
 #: Tail collision retries (UNIQUE among PENDING of the same coin).
 BINANCE_TAIL_ATTEMPTS = 100
 #: TTL of the "waiting for txid" Redis marker (client input window).
@@ -404,6 +404,35 @@ class BinancePlatformService:
             select(PlatformPaymentSettings).where(PlatformPaymentSettings.provider == "binance")
         )
 
+    async def set_fiat_rate(
+        self, currency: str, rate: Decimal, *, actor: int | None
+    ) -> PlatformPaymentSettings:
+        """Superuser-set fiat rate (variant A) with an append-only audit record."""
+        if currency not in ("RUB", "EUR"):
+            raise ValidationError("Unsupported fiat currency", code="invalid_currency")
+        if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= 0:
+            raise ValidationError("Rate must be a positive finite number", code="invalid_rate")
+        row = await self.get()
+        if row is None:
+            row = await self.upsert()
+        rates = dict(row.fiat_rates or {})
+        rates[currency] = str(rate)
+        row.fiat_rates = rates
+        await SqlAuditLogger().record(
+            self._session,
+            AuditEvent(
+                actor_type="user",
+                actor_id=actor,
+                action="binance_fiat_rates_update",
+                entity_type="platform_payment_settings",
+                entity_id=row.id,
+                payload={"currency": currency, "rate": str(rate)},
+                result="success",
+            ),
+        )
+        await self._session.commit()
+        return row
+
     async def upsert(self, **fields: Any) -> PlatformPaymentSettings:
         for key in ("api_key", "api_secret"):
             if key in fields and fields[key] is not None:
@@ -428,6 +457,27 @@ class BinancePlatformService:
                 setattr(row, name, value)
             await self._session.commit()
         return row
+
+
+def binance_fiat_rate(platform: PlatformPaymentSettings | None, currency: str) -> Decimal | None:
+    """Variant A (approved): units of the shop currency per 1 USD, set manually
+    by the superuser (no external rate API). USD = 1 implicitly. ``None`` means
+    the binance gateway is UNAVAILABLE for this currency (missing/<=0/non-finite).
+    """
+    if currency == "USD":
+        return Decimal("1")
+    if platform is None:
+        return None
+    raw = (platform.fiat_rates or {}).get(currency)
+    if raw is None:
+        return None
+    try:
+        rate = Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    if not rate.is_finite() or rate <= 0:
+        return None
+    return rate
 
 
 class BinanceTopupService:
@@ -472,14 +522,22 @@ class BinanceTopupService:
         )
         if currency is None:
             raise DomainError("Store settings not found", code="store_closed")
+        # Variant A: fiat -> USDT at the PLATFORM rate, then USDT -> coin at the
+        # ticker. The fiat amount is frozen in the payment: a later rate change
+        # never affects the credit (the ledger credits exactly amount_fiat).
+        rate = binance_fiat_rate(platform, currency)
+        if rate is None:
+            raise DomainError("Binance fiat rate is not configured", code="topup_disabled")
         fee = compute_fee(amount, settings.fee_percent)
         network = COIN_NETWORKS[coin]
+        step = network_tail_step(coin)
         # HTTP outside a DB transaction (D15 pattern).
         price = await provider.get_price(coin)
         address_data = await provider.get_deposit_address(coin, network)
         address = str(address_data["address"])
         memo = str(address_data.get("tag") or address_data.get("memo") or "")
-        base = ((amount + fee) / price).quantize(BINANCE_TAIL_STEP, rounding=ROUND_HALF_UP)
+        usdt_amount = ((amount + fee) / rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        base = (usdt_amount / price).quantize(step, rounding=ROUND_HALF_UP)
         payment_id = uuid4()
         used = set(
             (
@@ -493,7 +551,7 @@ class BinanceTopupService:
             ).all()
         )
         for attempt in range(BINANCE_TAIL_ATTEMPTS):
-            candidate = base + BINANCE_TAIL_STEP * attempt
+            candidate = base + step * attempt
             if candidate in used:
                 continue
             payment = Payment(
@@ -514,6 +572,8 @@ class BinanceTopupService:
                     "memo": memo,
                     "network": network,
                     "price": str(price),
+                    "fiat_rate": str(rate),
+                    "usdt_amount": str(usdt_amount),
                     "quote_ttl_minutes": BINANCE_QUOTE_TTL_MINUTES,
                 },
             )

@@ -124,8 +124,12 @@ def _binance_requisites_text(payment: Any) -> str:
     raw = payment.raw_payload or {}
     memo = str(raw.get("memo") or "")
     memo_line = _("Memo (обязательно): {memo}\n").format(memo=memo) if memo else ""
+    usdt_line = (
+        _("≈ {usdt} USDT\n").format(usdt=raw.get("usdt_amount")) if raw.get("usdt_amount") else ""
+    )
     return _(
         "Переведите РОВНО {amount} {coin} (сеть {network}) на адрес:\n{address}\n{memo_line}"
+        "{usdt_line}"
         "⚠️ Учитывайте комиссию на стороне отправителя: зачисление только при ТОЧНОМ "
         "совпадении суммы. Срок действия котировки — {minutes} мин."
     ).format(
@@ -134,6 +138,7 @@ def _binance_requisites_text(payment: Any) -> str:
         network=_BINANCE_NETWORK_LABELS.get(str(raw.get("network")), raw.get("network")),
         address=raw.get("address"),
         memo_line=memo_line,
+        usdt_line=usdt_line,
         minutes=BINANCE_QUOTE_TTL_MINUTES,
     )
 
@@ -1260,13 +1265,35 @@ def build_catalog_router(
                     await redis.delete(_input_key(data.get("bot_id"), customer_id))
                 except RedisError as error:
                     _log.error("topup_input_redis_failed", error_type=type(error).__name__)
-        from app.modules.billing.topup import PaymentSettingsService
+        from app.modules.billing.topup import (
+            BinancePlatformService,
+            PaymentSettingsService,
+            binance_fiat_rate,
+        )
+        from app.modules.iam.models import TenantSettings
 
         async with session_factory() as settings_session:
             gateways = await PaymentSettingsService(settings_session).list_enabled(tenant_id)
-        # fix-1 TP7: only supported providers get a button (binance lands in
-        # task-01b); list_enabled semantics stay unchanged.
-        supported = [row for row in gateways if row.provider in _TOPUP_PROVIDERS]
+            platform = await BinancePlatformService(settings_session).get()
+            currency = await settings_session.scalar(
+                select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+            )
+        # fix-1 TP7: only supported providers get a button; list_enabled
+        # semantics stay unchanged. task-01b fix-1 (variant A): binance is
+        # hidden when the platform fiat rate for the shop currency is unset.
+        supported = [
+            row
+            for row in gateways
+            if row.provider in _TOPUP_PROVIDERS
+            and (
+                row.provider != "binance"
+                or (
+                    platform is not None
+                    and platform.is_enabled
+                    and binance_fiat_rate(platform, currency or "") is not None
+                )
+            )
+        ]
         await callback.answer(_("Пополнение баланса"))
         if len(supported) > 1:
             # task-01a: gateway choice step before the amount (one gateway skips it).
@@ -1321,7 +1348,12 @@ def build_catalog_router(
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     async def topup_gateway(callback: CallbackQuery, **data: Any) -> None:
-        from app.modules.billing.topup import PaymentSettingsService
+        from app.modules.billing.topup import (
+            BinancePlatformService,
+            PaymentSettingsService,
+            binance_fiat_rate,
+        )
+        from app.modules.iam.models import TenantSettings
 
         tenant_id = data.get("tenant_id")
         provider = (callback.data or "").removeprefix("sf:topupgw:")
@@ -1331,7 +1363,24 @@ def build_catalog_router(
         async with session_factory() as gate_session:
             gate_ctx = await StorefrontService(gate_session).context(tenant_id)
             settings = await PaymentSettingsService(gate_session).get(tenant_id, provider)
+            platform = (
+                await BinancePlatformService(gate_session).get() if provider == "binance" else None
+            )
+            currency = (
+                await gate_session.scalar(
+                    select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+                )
+                if provider == "binance"
+                else None
+            )
         if gate_ctx is None or settings is None or not settings.is_enabled:
+            await callback.answer(_("Недоступно."))
+            return
+        if provider == "binance" and (
+            platform is None
+            or not platform.is_enabled
+            or binance_fiat_rate(platform, currency or "") is None
+        ):
             await callback.answer(_("Недоступно."))
             return
         await callback.answer()

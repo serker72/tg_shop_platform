@@ -48,6 +48,28 @@ COIN_NETWORKS: Final[dict[str, str]] = {
     "ADA": "ADA",
 }
 SUPPORTED_COINS: Final = tuple(COIN_NETWORKS)
+#: On-chain decimals of the FIXED network offered per coin (task-01b fix-1).
+#: Sources: BTC 8 (satoshi, Bitcoin core); ETH/ERC20 18 (wei, EIP-20 default);
+#: TRX 6 (sun, TRON protocol); USDT/TRC20 6 (Tether TRC20 contract decimals=6 -
+#: a 1e-8 tail would NOT survive network rounding); ZEC 8 (zatoshi, Zcash);
+#: XLM 7 (stroops, Stellar); ADA 6 (lovelace, Cardano). Cross-check on a live
+#: account via config/getall networkList if a network ever changes.
+NETWORK_DECIMALS: Final[dict[str, int]] = {
+    "BTC": 8,
+    "ETH": 18,
+    "TRX": 6,
+    "USDT": 6,
+    "ZEC": 8,
+    "XLM": 7,
+    "ADA": 6,
+}
+
+
+def network_tail_step(coin: str) -> Decimal:
+    """Tail step = the minimal on-chain unit of the coin's fixed network."""
+    return Decimal(1).scaleb(-NETWORK_DECIMALS[coin])
+
+
 #: hisrec status -> normalized payment status (spec task-01b: 1/6 credit,
 #: 0 waits, 2 rejected / 7 wrong deposit / 8 waiting user confirm -> refusal).
 DEPOSIT_STATUS_MAP: Final[dict[int, str]] = {

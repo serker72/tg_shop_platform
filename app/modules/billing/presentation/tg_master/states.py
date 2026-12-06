@@ -20,3 +20,5 @@ class BinancePlatformSG(StatesGroup):
     menu = State()
     key_input = State()
     secret_input = State()
+    rub_input = State()
+    eur_input = State()

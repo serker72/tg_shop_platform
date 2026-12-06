@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Payment
 from app.modules.billing.providers.base import InvoiceData, InvoiceInfo
-from app.modules.billing.topup import PaymentSettingsService
+from app.modules.billing.topup import BinancePlatformService, PaymentSettingsService
 from app.modules.bot_manager.models import Customer
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
@@ -391,10 +391,14 @@ async def test_input_prompt_last_choice_wins(
 async def test_binance_row_shown_after_01b(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """task-01b: binance is supported now - the enabled row gets a button."""
+    """task-01b: binance is supported now - the enabled row gets a button
+    (fix-1: the platform fiat rate must be configured for the shop currency)."""
     seed = await _seed(session, providers=("btcpay", "cryptobot"))
     await PaymentSettingsService(session).upsert(
         seed.tenant_id, "binance", api_key="k", fee_percent=Decimal("0"), is_enabled=True
+    )
+    await BinancePlatformService(session).upsert(
+        api_key="K", api_secret="S", is_enabled=True, fiat_rates={"RUB": "1", "EUR": "1"}
     )
     await session.flush()
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
@@ -416,6 +420,9 @@ async def test_two_supported_with_binance_shows_choice(
     seed = await _seed(session, providers=("cryptobot",))
     await PaymentSettingsService(session).upsert(
         seed.tenant_id, "binance", api_key="k", fee_percent=Decimal("0"), is_enabled=True
+    )
+    await BinancePlatformService(session).upsert(
+        api_key="K", api_secret="S", is_enabled=True, fiat_rates={"RUB": "1", "EUR": "1"}
     )
     await session.flush()
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())

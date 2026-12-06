@@ -28,9 +28,9 @@ from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Balance, BalanceTransaction, Payment
 from app.modules.billing.presentation.tg_master import platform as binance_platform
 from app.modules.billing.providers.base import InvoiceInfo, ProviderRejectedError
+from app.modules.billing.providers.binance import network_tail_step
 from app.modules.billing.tasks import poll_pending_payments
 from app.modules.billing.topup import (
-    BINANCE_TAIL_STEP,
     BinancePlatformService,
     BinanceTopupService,
     PaymentSettingsService,
@@ -38,9 +38,11 @@ from app.modules.billing.topup import (
 from app.modules.bot_manager.models import Customer
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
+from app.modules.logging.models import AuditLog
 from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
 from app.modules.storefront.presentation.tg_client.keyboards import SF_TOPUP_CALLBACK
 from app.modules.storefront.presentation.tg_client.router import build_client_router
+from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 
 pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
@@ -96,7 +98,10 @@ async def _seed(maker: async_sessionmaker[AsyncSession], *, fee: str = "0") -> S
             tenant.id, "binance", fee_percent=Decimal(fee), is_enabled=True
         )
         await BinancePlatformService(session).upsert(
-            api_key="PLATFORM-KEY", api_secret="PLATFORM-SECRET", is_enabled=True
+            api_key="PLATFORM-KEY",
+            api_secret="PLATFORM-SECRET",
+            is_enabled=True,
+            fiat_rates={"RUB": "1", "EUR": "1"},
         )
         await session.commit()
         return SimpleNamespace(tenant_id=tenant.id, customer_id=customer.id)
@@ -160,7 +165,7 @@ async def test_tail_unique_among_pending(
     first = await _deposit(maker, seed, fake, monkeypatch)
     second = await _deposit(maker, seed, fake, monkeypatch)
     assert first.crypto_amount != second.crypto_amount
-    assert second.crypto_amount == cast(Decimal, first.crypto_amount) + BINANCE_TAIL_STEP
+    assert second.crypto_amount == cast(Decimal, first.crypto_amount) + network_tail_step("BTC")
 
 
 async def test_txid_claim_and_credit(
@@ -463,7 +468,9 @@ async def test_client_flow_requisites_warning_memo_txid(
     await PaymentSettingsService(session).upsert(
         tenant.id, "binance", fee_percent=Decimal("0"), is_enabled=True
     )
-    await BinancePlatformService(session).upsert(api_key="K", api_secret="S", is_enabled=True)
+    await BinancePlatformService(session).upsert(
+        api_key="K", api_secret="S", is_enabled=True, fiat_rates={"RUB": "1"}
+    )
     await session.flush()
     fake = FakeBinance(price="100", memo="MEMO1")
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: fake)
@@ -485,6 +492,7 @@ async def test_client_flow_requisites_warning_memo_txid(
     assert "ТОЧНОМ" in requisites
     assert "Memo (обязательно): MEMO1" in requisites
     assert "ACC-ADDR" in requisites and "Stellar" in requisites
+    assert "USDT" in requisites  # variant A: the USDT equivalent is shown
     payment = (await session.scalars(select(Payment))).one()
     assert payment.coin == "XLM" and payment.network == "XLM"
     button = sends[-1].reply_markup.inline_keyboard[0][0]
@@ -505,3 +513,150 @@ async def test_client_flow_requisites_warning_memo_txid(
     sends = _only(bot, SendMessage)
     assert sends and "Баланс пополнен" in sends[-1].text
     assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+
+
+async def test_rub_rate_ledger_credits_fiat(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """Variant A: 100 RUB at rate 100/USD, BTC 100000 USDT -> 0.00001000 BTC;
+    the ledger credits exactly the fiat amount (100.00 RUB)."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await BinancePlatformService(session).upsert(fiat_rates={"RUB": "100", "EUR": "1"})
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    assert payment.crypto_amount == Decimal("0.00001000")
+    assert payment.raw_payload is not None
+    assert payment.raw_payload["usdt_amount"] == "1.000000"
+    assert payment.raw_payload["fiat_rate"] == "100"
+    fake.records["txr"] = {
+        "txId": "txr",
+        "coin": "BTC",
+        "amount": str(payment.crypto_amount),
+        "address": "ACC-ADDR",
+        "status": 1,
+    }
+    assert await _submit(maker, seed, payment, fake, "txr") == "paid"
+    async with maker() as session:
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        ledger = (
+            await session.scalars(
+                select(BalanceTransaction).where(
+                    BalanceTransaction.reference == f"payment:{payment.id}"
+                )
+            )
+        ).all()
+        assert len(ledger) == 1
+        assert ledger[0].amount == Decimal("100.00") and ledger[0].currency == "RUB"
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_rate_missing_blocks_create(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = await _seed(maker)
+    async with maker() as session:
+        await BinancePlatformService(session).upsert(fiat_rates=None)
+    fake = FakeBinance()
+    with pytest.raises(DomainError) as exc:
+        await _deposit(maker, seed, fake, monkeypatch)
+    assert exc.value.code == "topup_disabled"
+
+
+async def test_rate_missing_hides_gateway_button(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
+    session.add(tenant)
+    await session.flush()
+    session.add(TenantSettings(tenant_id=tenant.id, currency="RUB", is_store_open=True))
+    session.add(Customer(tenant_id=tenant.id, telegram_user_id=USER.id))
+    await session.flush()
+    await PaymentSettingsService(session).upsert(
+        tenant.id, "binance", fee_percent=Decimal("0"), is_enabled=True
+    )
+    await BinancePlatformService(session).upsert(
+        api_key="K", api_secret="S", is_enabled=True, fiat_rates=None
+    )
+    await session.flush()
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeBinance())
+    dispatcher, bot = _dispatcher(session), AsyncMock()
+    await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, tenant.id)
+    edits = _only(bot, EditMessageText)
+    assert edits
+    buttons = [
+        button.callback_data for row in edits[-1].reply_markup.inline_keyboard for button in row
+    ]
+    assert not any("binance" in (data or "") for data in buttons)
+
+
+async def test_rate_change_after_create_credits_frozen_fiat(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    seed = await _seed(maker)
+    async with maker() as session:
+        await BinancePlatformService(session).upsert(fiat_rates={"RUB": "100"})
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    # The superuser changes the rate AFTER the payment was created.
+    async with maker() as session:
+        await BinancePlatformService(session).upsert(fiat_rates={"RUB": "200"})
+    fake.records["txf"] = {
+        "txId": "txf",
+        "coin": "BTC",
+        "amount": str(payment.crypto_amount),
+        "address": "ACC-ADDR",
+        "status": 1,
+    }
+    assert await _submit(maker, seed, payment, fake, "txf") == "paid"
+    async with maker() as session:
+        # the credit is the FROZEN fiat amount, not a re-rated one
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
+        )
+
+
+async def test_rate_update_audit_and_validation(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _seed(maker)
+    async with maker() as session:
+        service = BinancePlatformService(session)
+        await service.set_fiat_rate("RUB", Decimal("95.5"), actor=777)
+        with pytest.raises(ValidationError):
+            await service.set_fiat_rate("RUB", Decimal("0"), actor=777)
+        with pytest.raises(ValidationError):
+            await service.set_fiat_rate("RUB", Decimal("NaN"), actor=777)
+    async with maker() as session:
+        row = await BinancePlatformService(session).get()
+        assert row is not None and row.fiat_rates == {"RUB": "95.5", "EUR": "1"}
+        audit = (
+            await session.scalars(
+                select(AuditLog).where(AuditLog.action == "binance_fiat_rates_update")
+            )
+        ).all()
+        assert len(audit) == 1
+        assert audit[0].actor_id == 777
+        assert audit[0].payload == {"currency": "RUB", "rate": "95.5"}
+
+
+async def test_usdt_tail_coarse_step(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """USDT/TRC20 has 6 decimals: the tail step is 1e-6, not 1e-8."""
+    seed = await _seed(maker)
+    fake = FakeBinance(price="1")
+    first = await _deposit(maker, seed, fake, monkeypatch, coin="USDT")
+    second = await _deposit(maker, seed, fake, monkeypatch, coin="USDT")
+    assert first.crypto_amount == Decimal("100.000000")
+    assert second.crypto_amount == Decimal("100.000001")
+    assert first.crypto_amount.as_tuple().exponent == -6

@@ -35,6 +35,33 @@
   monkeypatch `build_provider`; реальные API-вызовы в автотестах запрещены.
 - Приёмка на живом аккаунте — вручную, малыми суммами, с whitelisted IP.
 
+## Фиат-курсы (вариант A, утверждено)
+- Депозит считается через USDT: `usdt_amount = (amount_fiat + fee) / rate`,
+  `crypto_amount = usdt_amount / price(coinUSDT)` + уникальный хвост.
+- `rate` — единиц валюты магазина за 1 USD — задаёт **суперадмин вручную** в
+  Master Bot → Системные настройки → Binance (платформа) → Курс RUB/EUR.
+  Источник — НЕ внешний API; USD = 1 неявно. Каждое изменение курса пишется в
+  append-only audit_logs (`binance_fiat_rates_update`, payload без секретов).
+- Курс отсутствует/≤0/не-finite → binance-шлюз недоступен для валюты магазина
+  (кнопка не показывается, серверный отказ при создании).
+- Смена курса после создания платежа НЕ влияет на зачисление: фиат-сумма
+  зафиксирована в payment, леджер зачисляет ровно amount_fiat.
+
+## Делимость сетей (хвост)
+Шаг хвоста = минимальная единица фиксированной сети монеты:
+| Монета | Сеть | Decimals | Источник |
+|---|---|---|---|
+| BTC | BTC | 8 | satoshi, Bitcoin core |
+| ETH | ERC20 | 18 | wei, EIP-20 |
+| TRX | TRC20 | 6 | sun, TRON |
+| USDT | TRC20 | 6 | контракт Tether TRC20 (decimals=6) |
+| ZEC | ZEC | 8 | zatoshi, Zcash |
+| XLM | Stellar | 7 | stroops, Stellar |
+| ADA | Cardano | 6 | lovelace, Cardano |
+
+Хвост 1e-8 для USDT/TRC20 не пережил бы округление сети — поэтому шаг
+ networks-specific. При смене сети сверять config/getall networkList.
+
 ## Эксплуатация
 - Котировка действует `BINANCE_QUOTE_TTL_MINUTES = 60` минут: PENDING без txid
   по истечении TTL переходит в EXPIRED (поллинг `billing.invoice_poll`).

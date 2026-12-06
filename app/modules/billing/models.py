@@ -290,3 +290,7 @@ class PlatformPaymentSettings(BusinessEntity, Base):
         Boolean, nullable=False, default=False, server_default=false()
     )
     address_cache: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # task-01b fix-1 (variant A): {"RUB": "<units per 1 USD>", "EUR": "..."},
+    # set manually by the superuser; USD = 1 implicitly. Missing/invalid rate
+    # makes the binance gateway unavailable for that shop currency.
+    fiat_rates: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)

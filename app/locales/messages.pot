@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-06 18:50+0300\n"
+"POT-Creation-Date: 2026-12-06 19:46+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -716,6 +716,20 @@ msgstr ""
 msgid "Купить"
 msgstr ""
 
+msgid "Курс EUR"
+msgstr ""
+
+#, python-brace-format
+msgid "Курс EUR (за 1 USD): {rate}"
+msgstr ""
+
+msgid "Курс RUB"
+msgstr ""
+
+#, python-brace-format
+msgid "Курс RUB (за 1 USD): {rate}"
+msgstr ""
+
 msgid "Логи"
 msgstr ""
 
@@ -966,6 +980,9 @@ msgstr ""
 msgid "Некорректный txid."
 msgstr ""
 
+msgid "Некорректный курс: нужно конечное число больше нуля."
+msgstr ""
+
 msgid "Некорректный срок действия."
 msgstr ""
 
@@ -1203,9 +1220,9 @@ msgstr ""
 msgid ""
 "Переведите РОВНО {amount} {coin} (сеть {network}) на адрес:\n"
 "{address}\n"
-"{memo_line}⚠️ Учитывайте комиссию на стороне отправителя: зачисление "
-"только при ТОЧНОМ совпадении суммы. Срок действия котировки — {minutes} "
-"мин."
+"{memo_line}{usdt_line}⚠️ Учитывайте комиссию на стороне отправителя: "
+"зачисление только при ТОЧНОМ совпадении суммы. Срок действия котировки — "
+"{minutes} мин."
 msgstr ""
 
 msgid "Переименовать"
@@ -2026,6 +2043,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "… (показаны первые {n} символов)"
+msgstr ""
+
+#, python-brace-format
+msgid "≈ {usdt} USDT\n"
 msgstr ""
 
 msgid "⏸ — деактивирована"

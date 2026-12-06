@@ -7,6 +7,7 @@ columns are EncryptedString; nothing secret enters FSM/dialog data or logs.
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import structlog
@@ -21,7 +22,7 @@ from app.core.i18n import gettext as _
 from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
-from app.shared_kernel.presentation.tg_master.common import resolve
+from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
 
 _log = structlog.get_logger(__name__)
 
@@ -52,6 +53,11 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         ),
         f"API key: {'••••' if row.api_key else '—'}",
         f"API secret: {'••••' if row.api_secret else '—'}",
+    ]
+    rates = row.fiat_rates or {}
+    lines += [
+        _("Курс RUB (за 1 USD): {rate}").format(rate=rates.get("RUB") or "—"),
+        _("Курс EUR (за 1 USD): {rate}").format(rate=rates.get("EUR") or "—"),
     ]
     notice = dialog_manager.dialog_data.pop("binance_error", None)
     if notice:
@@ -91,6 +97,34 @@ async def on_secret(message: Message, widget: Any, manager: DialogManager, value
         await message.delete()
     except Exception as error:  # noqa: BLE001
         _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+
+
+async def _on_rate(message: Message, manager: DialogManager, currency: str, value: str) -> None:
+    """Variant A: the superuser sets units of the shop currency per 1 USD."""
+    if not _allowed(manager):
+        return
+    try:
+        rate = Decimal(value.strip().replace(",", "."))
+    except InvalidOperation:
+        rate = Decimal("NaN")
+    if not rate.is_finite() or rate <= 0:
+        manager.dialog_data["binance_error"] = _(
+            "Некорректный курс: нужно конечное число больше нуля."
+        )
+        await manager.switch_to(BinancePlatformSG.menu)
+        return
+    service = await resolve(manager, BinancePlatformService)
+    await service.set_fiat_rate(currency, rate, actor=actor_id(manager))
+    manager.dialog_data.pop("binance_error", None)
+    await manager.switch_to(BinancePlatformSG.menu)
+
+
+async def on_rub(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _on_rate(message, manager, "RUB", value)
+
+
+async def on_eur(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    await _on_rate(message, manager, "EUR", value)
 
 
 async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
@@ -136,6 +170,18 @@ def binance_platform_dialog() -> Dialog:
                     state=BinancePlatformSG.secret_input,
                     when="can_edit",
                 ),
+                SwitchTo(
+                    Format(_("Курс RUB")),
+                    id="bp_rub",
+                    state=BinancePlatformSG.rub_input,
+                    when="can_edit",
+                ),
+                SwitchTo(
+                    Format(_("Курс EUR")),
+                    id="bp_eur",
+                    state=BinancePlatformSG.eur_input,
+                    when="can_edit",
+                ),
                 Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
             ),
             Cancel(Format(_("Закрыть"))),
@@ -145,4 +191,6 @@ def binance_platform_dialog() -> Dialog:
         ),
         _input_window(BinancePlatformSG.key_input, "bp_key_in", on_key),
         _input_window(BinancePlatformSG.secret_input, "bp_secret_in", on_secret),
+        _input_window(BinancePlatformSG.rub_input, "bp_rub_in", on_rub),
+        _input_window(BinancePlatformSG.eur_input, "bp_eur_in", on_eur),
     )
