@@ -257,8 +257,14 @@ class TopupService:
                     expected_currency=payment.currency,
                     invoice_currency=invoice.currency,
                 )
-                payment.raw_payload = invoice.raw
-                await self._session.commit()
+                # fix-2: idempotent skip - re-polling the same snapshot must
+                # not re-commit raw_payload: updated_at would drift and the
+                # EXPIRED row would never retire from the 25h re-poll window
+                # (measured from updated_at). The first mismatch keeps the
+                # paid snapshot for manual review.
+                if payment.raw_payload != invoice.raw:
+                    payment.raw_payload = invoice.raw
+                    await self._session.commit()
             return False
         if invoice.amount != expected or invoice.currency != payment.currency:
             _log.warning(

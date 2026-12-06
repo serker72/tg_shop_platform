@@ -357,6 +357,17 @@ async def test_expired_paid_exact_match_auto_credit(
             )
         ).all()
         assert len(ledger) == 1 and ledger[0].amount == Decimal("100.00")
+    # fix-2: a second REAL poll pass over the same payment must not credit again
+    assert await poll_pending_payments(maker, outbox=build_outbox_broker(clean_db)) == 0
+    async with maker() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.reference == f"payment:{payment.id}")
+            )
+        ) == 1
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
     async with clean_db.begin() as conn:
         await conn.execute(
             outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
@@ -367,6 +378,7 @@ async def test_expired_paid_mismatch_no_credit(
     maker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     clean_db: AsyncEngine,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """B1-A mismatch: warning + raw snapshot for manual review, never credits."""
     seed = await _seed(maker)
@@ -379,12 +391,25 @@ async def test_expired_paid_mismatch_no_credit(
         assert await service.mark_final(payment.id, "EXPIRED")
     fake.amount_override = Decimal("1.00")
     assert await poll_pending_payments(maker, outbox=build_outbox_broker(clean_db)) == 0
+    # fix-2: the warning event name and payment_id are asserted explicitly
+    # (structlog renders to stdout in the integration stack, not stdlib logging)
+    captured = capsys.readouterr()
+    assert "topup_cryptobot_paid_late_mismatch" in captured.out
+    assert str(payment.id) in captured.out
     async with maker() as session:
         row = await session.get(Payment, payment.id)
         assert row is not None and row.status == "EXPIRED"
         assert row.raw_payload is not None and row.raw_payload["status"] == "paid"
         assert await session.scalar(select(func.count()).select_from(BalanceTransaction)) == 0
         assert await session.scalar(select(Balance.amount)) is None
+        first_updated_at = row.updated_at
+    # fix-2: re-polling the SAME snapshot is an idempotent skip - updated_at
+    # must not drift, so the 25h EXPIRED re-poll window keeps its anchor.
+    assert await poll_pending_payments(maker, outbox=build_outbox_broker(clean_db)) == 0
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.updated_at == first_updated_at
+        assert row.status == "EXPIRED"
 
 
 async def test_upsert_cryptobot_url_allowlist(
