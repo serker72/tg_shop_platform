@@ -294,3 +294,42 @@ class PlatformPaymentSettings(BusinessEntity, Base):
     # set manually by the superuser; USD = 1 implicitly. Missing/invalid rate
     # makes the binance gateway unavailable for that shop currency.
     fiat_rates: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+
+
+class WithdrawAddress(BusinessEntity, Base):
+    """PLATFORM withdrawal allowlist (task-01c): withdraw is allowed ONLY to a
+    (coin, network, address) row here; CRUD is superuser-only server-side."""
+
+    __tablename__ = "addresses_withdraw"
+    __table_args__ = (
+        UniqueConstraint("coin", "network", "address", name="uq_addresses_withdraw_target"),
+    )
+
+    coin: Mapped[str] = mapped_column(Text, nullable=False)
+    network: Mapped[str] = mapped_column(Text, nullable=False)
+    address: Mapped[str] = mapped_column(Text, nullable=False)
+    address_tag: Mapped[str | None] = mapped_column(Text, nullable=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default=text("''"))
+    created_by: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+
+
+class BinanceOperation(BusinessEntity, Base):
+    """LOCAL idempotency guard (task-01c): the operation UUID is the PK and the
+    withdrawOrderId; the row is committed BEFORE the API call, a repeat submit
+    hits the PK and never issues a second call. One minimal registry for
+    withdraw|redeem|convert (params JSONB); no FKs - platform level."""
+
+    __tablename__ = "binance_operations"
+
+    op_type: Mapped[str] = mapped_column(Text, nullable=False)
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, default="CREATED", server_default=text("'CREATED'")
+    )
+    external_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    actor_id: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )

@@ -15,11 +15,11 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Start, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
-from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+from app.modules.billing.presentation.tg_master.states import BinanceOpsSG, BinancePlatformSG
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
@@ -188,6 +188,7 @@ def binance_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
                 Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
+                Start(Format(_("Операции")), id="bp_ops", state=BinanceOpsSG.menu, when="can_edit"),
             ),
             Cancel(Format(_("Закрыть"))),
             state=BinancePlatformSG.menu,

@@ -91,3 +91,29 @@
 - PENDING с txid и статусом 0 (pending) перепроверяется тем же поллингом.
 - 429 → backoff на стороне Binance; 418 (бан IP) трактуется как transient —
   поллинг повторит; при длительном бане проверьте whitelist IP.
+
+
+## Операции Owner (task-01c)
+- Раздел «Binance операции» (кнопка «Операции» в платформенном диалоге Binance) — ТОЛЬКО
+  is_superuser, серверная проверка в каждом getter/handler. Новых слагов прав нет (6a).
+- **Allowlist** (`addresses_withdraw`): вывод возможен ТОЛЬКО на адрес из allowlist
+  (coin+network+address, UNIQUE). CRUD аудируется (binance_allowlist_add/delete).
+  Формат добавления сообщением: `COIN NETWORK ADDRESS LABEL [TAG]`.
+- **Guard-реестр** (`binance_operations`): UUID операции = PK = withdrawOrderId;
+  запись коммитится ДО вызова API; повторный submit (двойной клик) упирается в PK
+  и НЕ создаёт второй вызов. Строгая идемпотентность withdrawOrderId у Binance
+  не заявлена — локальный guard обязателен.
+- **Withdraw**: минималка из config/getall (networkList.withdrawMin); отдельный экран
+  подтверждения; статусы history 0 Email Sent / 2 Awaiting Approval / 3 Rejected /
+  4 Processing / 6 Completed — отображаются и аудируются. Ручная сверка статуса:
+  GET /sapi/v1/capital/withdraw/history?withdrawOrderId=<uuid операции>.
+- **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
+  destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
+- **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,
+  walletType=SPOT, validTime=30s) → POST /sapi/v1/convert/acceptQuote (quoteId).
+  Выбран convert, НЕ dust-convert: dust конвертирует только в BNB, а задача — в USDT/USDC.
+- Аудит каждого действия (успех И ошибка): audit_logs, actions binance_withdraw /
+  binance_redeem / binance_convert; append-only партиции + retention detach→archive→
+  верифицированный экспорт S3 до DROP — долговечно для финансового аудита.
+- Сети вывода в UI — фиксированная карта 01b (COIN_NETWORKS); allowlist может хранить
+  любую сеть для будущего расширения.

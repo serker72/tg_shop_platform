@@ -1,0 +1,347 @@
+"""Owner-only Binance operations service (task-01c, decision 6a).
+
+Withdraw / redeem / convert with a LOCAL idempotency guard: the operation
+UUID is INSERTed+COMMITted into binance_operations BEFORE any API call (PK =
+withdrawOrderId); a repeated submit hits the PK and never issues a second
+call. Every action (success AND error) is audited via SqlAuditLogger into the
+append-only partitioned audit_logs (retention detach->archive->verified S3
+export before DROP - durable enough for a financial audit trail). Secrets
+never enter payloads. Superuser gating lives in the dialog layer; the service
+additionally enforces the withdrawal allowlist and network minimums.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.billing.models import BinanceOperation, WithdrawAddress
+from app.modules.billing.providers.base import ProviderError
+from app.modules.billing.providers.binance import WITHDRAW_STATUS_MAP
+from app.modules.logging.audit import SqlAuditLogger
+from app.modules.logging.events import AuditEvent
+from app.shared_kernel.domain.exceptions import DomainError, ValidationError
+
+_log = structlog.get_logger(__name__)
+
+
+def new_operation_id() -> UUID:
+    return uuid4()
+
+
+class BinanceOpsService:
+    def __init__(self, session: AsyncSession, *, audit: SqlAuditLogger | None = None) -> None:
+        self._session = session
+        self._audit = audit or SqlAuditLogger()
+
+    # ---------- allowlist CRUD (Owner-only at the dialog layer) ----------
+    async def list_allowlist(self) -> list[WithdrawAddress]:
+        return list(
+            (
+                await self._session.scalars(select(WithdrawAddress).order_by(WithdrawAddress.coin))
+            ).all()
+        )
+
+    async def get_allowlist_entry(self, entry_id: UUID) -> WithdrawAddress | None:
+        return await self._session.get(WithdrawAddress, entry_id)
+
+    async def add_allowlist(
+        self,
+        *,
+        coin: str,
+        network: str,
+        address: str,
+        address_tag: str | None,
+        label: str,
+        actor: int,
+    ) -> WithdrawAddress:
+        coin, network, address = coin.strip().upper(), network.strip().upper(), address.strip()
+        if not coin or not network or not address:
+            raise ValidationError("coin/network/address are required", code="invalid_address")
+        row = WithdrawAddress(
+            coin=coin,
+            network=network,
+            address=address,
+            address_tag=(address_tag or "").strip() or None,
+            label=label.strip(),
+            created_by=str(actor),
+        )
+        self._session.add(row)
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            raise DomainError("Address already in allowlist", code="duplicate_address") from exc
+        await self._audit.record(
+            self._session,
+            AuditEvent(
+                actor_type="user",
+                action="binance_allowlist_add",
+                actor_id=actor,
+                entity_type="withdraw_address",
+                entity_id=row.id,
+                payload={"coin": coin, "network": network, "address": address, "label": label},
+                result="success",
+            ),
+        )
+        await self._session.commit()
+        return row
+
+    async def delete_allowlist(self, entry_id: UUID, *, actor: int) -> bool:
+        row = await self._session.get(WithdrawAddress, entry_id)
+        if row is None:
+            return False
+        payload = {"coin": row.coin, "network": row.network, "address": row.address}
+        await self._session.delete(row)
+        await self._audit.record(
+            self._session,
+            AuditEvent(
+                actor_type="user",
+                action="binance_allowlist_delete",
+                actor_id=actor,
+                entity_type="withdraw_address",
+                entity_id=entry_id,
+                payload=payload,
+                result="success",
+            ),
+        )
+        await self._session.commit()
+        return True
+
+    # ---------- guard registry ----------
+    async def _register(
+        self, operation_id: UUID, op_type: str, params: dict[str, Any], actor: int
+    ) -> BinanceOperation:
+        op = BinanceOperation(
+            id=operation_id,
+            op_type=op_type,
+            params=params,
+            status="CREATED",
+            actor_id=str(actor),
+        )
+        self._session.add(op)
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            # PK collision = repeated submit: NO second API call, ever.
+            await self._session.rollback()
+            raise DomainError("Operation already submitted", code="duplicate_operation") from exc
+        await self._session.commit()  # durable guard BEFORE the API call
+        return op
+
+    async def _finish(
+        self,
+        op: BinanceOperation,
+        *,
+        action: str,
+        actor: int,
+        status: str,
+        result: dict[str, Any],
+        external_id: str | None,
+        audit_result: str,
+    ) -> None:
+        row = await self._session.get(BinanceOperation, op.id)
+        if row is None:
+            row = op
+        row.status = status
+        row.result = result
+        row.external_id = external_id
+        payload = {**row.params, "status": status, "order_id": str(row.id)}
+        if external_id:
+            payload["external_id"] = external_id
+        await self._audit.record(
+            self._session,
+            AuditEvent(
+                actor_type="user",
+                action=action,
+                actor_id=actor,
+                entity_type="binance_operation",
+                entity_id=row.id,
+                payload=payload,
+                result=audit_result,
+            ),
+        )
+        await self._session.commit()
+
+    # ---------- withdraw ----------
+    async def withdraw(
+        self,
+        *,
+        operation_id: UUID,
+        coin: str,
+        network: str,
+        address: str,
+        amount: Decimal,
+        actor: int,
+        provider: Any,
+    ) -> BinanceOperation:
+        allowed = await self._session.scalar(
+            select(WithdrawAddress).where(
+                WithdrawAddress.coin == coin,
+                WithdrawAddress.network == network,
+                WithdrawAddress.address == address,
+            )
+        )
+        if allowed is None:
+            raise DomainError("Address is not in the allowlist", code="address_not_allowed")
+        if not amount.is_finite() or amount <= 0:
+            raise ValidationError("Invalid amount", code="invalid_amount")
+        minimum = await provider.withdraw_min(coin, network)
+        if amount < minimum:
+            raise ValidationError("Amount below network minimum", code="below_minimum")
+        params = {
+            "coin": coin,
+            "network": network,
+            "address": address,
+            "amount": str(amount),
+            "address_tag": allowed.address_tag,
+        }
+        op = await self._register(operation_id, "withdraw", params, actor)
+        try:
+            result = await provider.withdraw_apply(
+                coin=coin,
+                network=network,
+                address=address,
+                amount=amount,
+                withdraw_order_id=str(operation_id),
+                address_tag=allowed.address_tag,
+            )
+        except ProviderError as exc:
+            await self._finish(
+                op,
+                action="binance_withdraw",
+                actor=actor,
+                status="ERROR",
+                result={"error": str(exc)},
+                external_id=None,
+                audit_result="error",
+            )
+            raise
+        await self._finish(
+            op,
+            action="binance_withdraw",
+            actor=actor,
+            status="SUBMITTED",
+            result=result,
+            external_id=str(result["id"]),
+            audit_result="success",
+        )
+        return op
+
+    async def refresh_withdraw_status(
+        self, operation_id: UUID, *, actor: int, provider: Any
+    ) -> str:
+        op = await self._session.get(BinanceOperation, operation_id)
+        if op is None or op.op_type != "withdraw":
+            raise DomainError("Operation not found", code="not_found")
+        records = await provider.withdraw_history(str(operation_id))
+        if not records:
+            return op.status
+        status = WITHDRAW_STATUS_MAP.get(int(records[0].get("status")), "UNKNOWN")
+        await self._finish(
+            op,
+            action="binance_withdraw",
+            actor=actor,
+            status=status,
+            result=records[0],
+            external_id=op.external_id,
+            audit_result="success",
+        )
+        return status
+
+    # ---------- redeem ----------
+    async def redeem(
+        self,
+        *,
+        operation_id: UUID,
+        product_id: str,
+        asset: str,
+        amount: Decimal | None,
+        redeem_all: bool,
+        actor: int,
+        provider: Any,
+    ) -> BinanceOperation:
+        params = {
+            "coin": asset,
+            "product_id": product_id,
+            "amount": str(amount) if amount is not None else None,
+            "redeem_all": redeem_all,
+        }
+        op = await self._register(operation_id, "redeem", params, actor)
+        try:
+            result = await provider.redeem_flexible(
+                product_id, amount=amount, redeem_all=redeem_all
+            )
+        except ProviderError as exc:
+            await self._finish(
+                op,
+                action="binance_redeem",
+                actor=actor,
+                status="ERROR",
+                result={"error": str(exc)},
+                external_id=None,
+                audit_result="error",
+            )
+            raise
+        await self._finish(
+            op,
+            action="binance_redeem",
+            actor=actor,
+            status="SUBMITTED",
+            result=result,
+            external_id=str(result["redeemId"]),
+            audit_result="success",
+        )
+        return op
+
+    # ---------- convert ----------
+    async def convert(
+        self,
+        *,
+        operation_id: UUID,
+        from_asset: str,
+        to_asset: str,
+        amount: Decimal,
+        actor: int,
+        provider: Any,
+    ) -> BinanceOperation:
+        if to_asset not in ("USDT", "USDC"):
+            raise ValidationError("to_asset must be USDT or USDC", code="invalid_asset")
+        if not amount.is_finite() or amount <= 0:
+            raise ValidationError("Invalid amount", code="invalid_amount")
+        params = {"coin": from_asset, "to_asset": to_asset, "amount": str(amount)}
+        op = await self._register(operation_id, "convert", params, actor)
+        try:
+            quote = await provider.convert_quote(from_asset, to_asset, amount)
+            result = await provider.convert_accept(str(quote["quoteId"]))
+        except ProviderError as exc:
+            await self._finish(
+                op,
+                action="binance_convert",
+                actor=actor,
+                status="ERROR",
+                result={"error": str(exc)},
+                external_id=None,
+                audit_result="error",
+            )
+            raise
+        await self._finish(
+            op,
+            action="binance_convert",
+            actor=actor,
+            status="COMPLETED",
+            result=result,
+            external_id=str(result["orderId"]),
+            audit_result="success",
+        )
+        return op
+
+    # ---------- readonly overview ----------
+    async def balances(self, provider: Any) -> dict[str, Any]:
+        return {"spot": await provider.spot_balances(), "earn": await provider.earn_positions()}

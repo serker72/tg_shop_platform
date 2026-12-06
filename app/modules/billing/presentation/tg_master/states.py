@@ -2,7 +2,7 @@
 
 from aiogram.fsm.state import State, StatesGroup
 
-__all__ = ["BillingSG", "BinancePlatformSG"]
+__all__ = ["BillingSG", "BinancePlatformSG", "BinanceOpsSG"]
 
 
 class BillingSG(StatesGroup):
@@ -22,3 +22,22 @@ class BinancePlatformSG(StatesGroup):
     secret_input = State()
     rub_input = State()
     eur_input = State()
+
+
+class BinanceOpsSG(StatesGroup):
+    """Owner-only Binance operations (task-01c, decision 6a)."""
+
+    menu = State()
+    allowlist = State()
+    allowlist_input = State()
+    withdraw_coin = State()
+    withdraw_address = State()
+    withdraw_amount = State()
+    withdraw_confirm = State()
+    redeem_list = State()
+    redeem_confirm = State()
+    convert_coin = State()
+    convert_amount = State()
+    convert_confirm = State()
+    balances = State()
+    result = State()

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-06 19:46+0300\n"
+"POT-Creation-Date: 2026-12-06 21:29+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -49,6 +49,12 @@ msgstr ""
 msgid "API-токен"
 msgstr ""
 
+msgid "Allowlist"
+msgstr ""
+
+msgid "Allowlist пуст."
+msgstr ""
+
 msgid "BTCPay не настроен. Заполните URL, Store ID и API-ключ."
 msgstr ""
 
@@ -65,13 +71,22 @@ msgstr ""
 msgid "Binance (платформа): {state}"
 msgstr ""
 
+msgid "Binance не настроен или выключен."
+msgstr ""
+
 msgid "Binance не настроен. Сохраните комиссию и включите шлюз."
 msgstr ""
 
 msgid "Binance не настроен: заполните API key и API secret."
 msgstr ""
 
+msgid "Binance операции (Owner): вывод, redeem, convert."
+msgstr ""
+
 msgid "Binance: сохраните комиссию, затем включите шлюз."
+msgstr ""
+
+msgid "Convert"
 msgstr ""
 
 msgid "CryptoBot не настроен. Заполните API-токен (URL — опционально, testnet)."
@@ -90,8 +105,27 @@ msgstr ""
 msgid "Memo (обязательно): {memo}\n"
 msgstr ""
 
+msgid "Redeem"
+msgstr ""
+
+msgid "Redeem все позиции"
+msgstr ""
+
+#, python-brace-format
+msgid "Redeem отправлен: {id}"
+msgstr ""
+
+msgid "Simple Earn позиции (redeem → Spot):"
+msgstr ""
+
+msgid "Simple Earn:"
+msgstr ""
+
 #, python-brace-format
 msgid "Slug: {slug}"
+msgstr ""
+
+msgid "Spot:"
 msgstr ""
 
 msgid "Store ID"
@@ -139,6 +173,15 @@ msgid ""
 "сессия."
 msgstr ""
 
+msgid "Адрес вывода (только allowlist):"
+msgstr ""
+
+msgid "Адрес не входит в allowlist."
+msgstr ""
+
+msgid "Адрес не найден в allowlist."
+msgstr ""
+
 msgid "Активен"
 msgstr ""
 
@@ -177,6 +220,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Баланс: {balance} {currency}"
+msgstr ""
+
+msgid "Балансы"
 msgstr ""
 
 msgid "Без изменений."
@@ -335,6 +381,9 @@ msgstr ""
 msgid "Введите сумму пополнения сообщением (от 1 до 100000):"
 msgstr ""
 
+msgid "Введите сумму сообщением:"
+msgstr ""
+
 msgid "Введите три цены через пробел (RUB USD EUR); «-» — сброс к базовой цене."
 msgstr ""
 
@@ -440,6 +489,13 @@ msgstr ""
 msgid "Выбрано: {count}"
 msgstr ""
 
+msgid "Вывод"
+msgstr ""
+
+#, python-brace-format
+msgid "Вывод отправлен: {id}"
+msgstr ""
+
 msgid "Выключить"
 msgstr ""
 
@@ -519,6 +575,9 @@ msgid "Действующие:"
 msgstr ""
 
 msgid "Депозит отклонён Binance."
+msgstr ""
+
+msgid "Добавить адрес"
 msgstr ""
 
 msgid "Добавить персональное право"
@@ -707,6 +766,16 @@ msgstr ""
 msgid "Комиссия: {fee}%"
 msgstr ""
 
+#, python-brace-format
+msgid "Конвертация выполнена: {id}"
+msgstr ""
+
+msgid "Конвертация остатков → USDT/USDC:"
+msgstr ""
+
+msgid "Конвертируемых остатков нет."
+msgstr ""
+
 msgid "Конец периода"
 msgstr ""
 
@@ -828,6 +897,9 @@ msgid "Модуль: {module}. Отметьте права и нажмите «�
 msgstr ""
 
 msgid "Мой часовой пояс"
+msgstr ""
+
+msgid "Монета вывода:"
 msgstr ""
 
 msgid "На карантине"
@@ -1011,6 +1083,9 @@ msgstr ""
 msgid "Нет"
 msgstr ""
 
+msgid "Нет адресов в allowlist для этой монеты/сети."
+msgstr ""
+
 msgid "Нет в наличии"
 msgstr ""
 
@@ -1073,6 +1148,9 @@ msgid "Одобрить"
 msgstr ""
 
 msgid "Ожидает оплаты…"
+msgstr ""
+
+msgid "Операции"
 msgstr ""
 
 msgid "Операция недоступна."
@@ -1190,6 +1268,9 @@ msgstr ""
 msgid "Очистить"
 msgstr ""
 
+msgid "Ошибка Binance. Операция записана в журнал."
+msgstr ""
+
 #, python-brace-format
 msgid "Ошибка: {error}"
 msgstr ""
@@ -1279,13 +1360,34 @@ msgstr ""
 msgid "Подключение аккаунта Telegram (1 сессия)"
 msgstr ""
 
+#, python-brace-format
+msgid "Подтвердите redeem ВСЕЙ позиции {asset} → Spot."
+msgstr ""
+
+#, python-brace-format
+msgid "Подтвердите вывод: {amount} {coin} ({network}) на {address}"
+msgstr ""
+
+#, python-brace-format
+msgid "Подтвердите конвертацию {amount} {coin} (quote 30s)."
+msgstr ""
+
 msgid "Подтвердите покупку"
 msgstr ""
 
 msgid "Подтвердить"
 msgstr ""
 
+msgid "Подтвердить redeem"
+msgstr ""
+
+msgid "Подтвердить вывод"
+msgstr ""
+
 msgid "Подтверждение устарело или уже использовано. Откройте товар заново."
+msgstr ""
+
+msgid "Позиций Simple Earn нет."
 msgstr ""
 
 msgid "Поиск"
@@ -1826,6 +1928,9 @@ msgstr ""
 msgid "Фильтры логов"
 msgstr ""
 
+msgid "Формат: COIN NETWORK ADDRESS LABEL [TAG]"
+msgstr ""
+
 msgid "Хранение audit_logs (мес.)"
 msgstr ""
 
@@ -2043,6 +2148,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "… (показаны первые {n} символов)"
+msgstr ""
+
+msgid "→ USDC"
+msgstr ""
+
+msgid "→ USDT"
 msgstr ""
 
 #, python-brace-format

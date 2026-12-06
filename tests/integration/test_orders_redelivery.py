@@ -526,6 +526,8 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
     query("DROP INDEX uq_payments_binance_pending_tail")
     query("DROP INDEX uq_payments_binance_txid")
     query("ALTER TABLE payments DROP COLUMN network, DROP COLUMN coin, DROP COLUMN crypto_amount")
+    query("DROP TABLE binance_operations")
+    query("DROP TABLE addresses_withdraw")
     query("DROP TABLE platform_payment_settings")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")

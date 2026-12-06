@@ -116,7 +116,9 @@ class BinanceProvider:
         self._client = client
         self._owns_client = client is None
 
-    async def _request(self, path: str, params: dict[str, Any], *, signed: bool) -> Any:
+    async def _request(
+        self, path: str, params: dict[str, Any], *, signed: bool, method: str = "GET"
+    ) -> Any:
         query_params = dict(params)
         if signed:
             query_params["timestamp"] = int(time.time() * 1000)
@@ -128,7 +130,7 @@ class BinanceProvider:
             url = f"{self._base}{path}?{urlencode(query_params)}"
         client = self._client or httpx.AsyncClient(timeout=_TIMEOUT)
         try:
-            response = await client.request("GET", url, headers={"X-MBX-APIKEY": self._api_key})
+            response = await client.request(method, url, headers={"X-MBX-APIKEY": self._api_key})
         except httpx.TimeoutException as exc:
             raise ProviderUnavailableError("Binance timeout") from exc
         except httpx.InvalidURL as exc:
@@ -200,3 +202,152 @@ class BinanceProvider:
             _log.warning("binance_unknown_deposit_status", status=record.get("status"))
             normalized = "PENDING"
         return InvoiceInfo(status=normalized, amount=None, currency=None, raw=record)
+
+
+#: withdraw/history statuses (official postman Wallet collection).
+WITHDRAW_STATUS_MAP: Final[dict[int, str]] = {
+    0: "EMAIL_SENT",
+    2: "AWAITING_APPROVAL",
+    3: "REJECTED",
+    4: "PROCESSING",
+    6: "COMPLETED",
+}
+
+
+class BinanceManagementMixin:
+    """Owner-only management endpoints (task-01c). Contracts verified against
+    the official binance-api-postman collections (Wallet / Simple Earn /
+    Convert): withdraw apply+history, flexible redeem, convert quote->accept.
+    Secrets never enter logs or error texts."""
+
+    async def _request(
+        self, path: str, params: dict[str, Any], *, signed: bool, method: str = "GET"
+    ) -> Any:  # pragma: no cover - provided by BinanceProvider in the MRO
+        raise NotImplementedError
+
+    async def withdraw_apply(
+        self,
+        *,
+        coin: str,
+        network: str,
+        address: str,
+        amount: Decimal,
+        withdraw_order_id: str,
+        address_tag: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "coin": coin,
+            "network": network,
+            "address": address,
+            "amount": str(amount),
+            "withdrawOrderId": withdraw_order_id,
+            "walletType": 0,
+        }
+        if address_tag:
+            params["addressTag"] = address_tag
+        data = await self._request(
+            "/sapi/v1/capital/withdraw/apply", params, signed=True, method="POST"
+        )
+        if not isinstance(data, dict) or not data.get("id"):
+            raise ProviderUnavailableError("Binance withdraw response invalid")
+        return data
+
+    async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+        data = await self._request(
+            "/sapi/v1/capital/withdraw/history",
+            {"withdrawOrderId": withdraw_order_id},
+            signed=True,
+        )
+        if not isinstance(data, list):
+            raise ProviderUnavailableError("Binance withdraw history invalid")
+        return [r for r in data if isinstance(r, dict)]
+
+    async def withdraw_min(self, coin: str, network: str) -> Decimal:
+        """config/getall -> networkList withdrawMin (mocked in autotests)."""
+        data = await self._request("/sapi/v1/capital/config/getall", {}, signed=True)
+        if not isinstance(data, list):
+            raise ProviderUnavailableError("Binance config response invalid")
+        for entry in data:
+            if not isinstance(entry, dict) or entry.get("coin") != coin:
+                continue
+            for net in entry.get("networkList", []):
+                if isinstance(net, dict) and net.get("network") == network:
+                    value = _decimal(net.get("withdrawMin"))
+                    if value is not None:
+                        return value
+        raise ProviderRejectedError("Binance coin/network not found in config")
+
+    async def earn_positions(self, asset: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"current": 1, "size": 100}
+        if asset:
+            params["asset"] = asset
+        data = await self._request("/sapi/v1/simple-earn/flexible/position", params, signed=True)
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise ProviderUnavailableError("Binance earn positions invalid")
+        return [r for r in rows if isinstance(r, dict)]
+
+    async def redeem_flexible(
+        self, product_id: str, *, amount: Decimal | None = None, redeem_all: bool = False
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "productId": product_id,
+            "redeemAll": str(redeem_all).lower(),
+            "destAccount": "SPOT",
+        }
+        if not redeem_all:
+            if amount is None:
+                raise ProviderRejectedError("amount is mandatory when redeemAll=false")
+            params["amount"] = str(amount)
+        data = await self._request(
+            "/sapi/v1/simple-earn/flexible/redeem", params, signed=True, method="POST"
+        )
+        if not isinstance(data, dict) or not data.get("redeemId"):
+            raise ProviderUnavailableError("Binance redeem response invalid")
+        return data
+
+    async def convert_quote(
+        self, from_asset: str, to_asset: str, from_amount: Decimal
+    ) -> dict[str, Any]:
+        data = await self._request(
+            "/sapi/v1/convert/getQuote",
+            {
+                "fromAsset": from_asset,
+                "toAsset": to_asset,
+                "fromAmount": str(from_amount),
+                "walletType": "SPOT",
+                "validTime": "30s",
+            },
+            signed=True,
+            method="POST",
+        )
+        if not isinstance(data, dict) or not data.get("quoteId"):
+            raise ProviderUnavailableError("Binance convert quote invalid")
+        return data
+
+    async def convert_accept(self, quote_id: str) -> dict[str, Any]:
+        data = await self._request(
+            "/sapi/v1/convert/acceptQuote", {"quoteId": quote_id}, signed=True, method="POST"
+        )
+        if not isinstance(data, dict) or not data.get("orderId"):
+            raise ProviderUnavailableError("Binance convert accept invalid")
+        return data
+
+    async def spot_balances(self) -> list[dict[str, Any]]:
+        """Readonly spot overview (GET /api/v3/account, signed)."""
+        data = await self._request("/api/v3/account", {}, signed=True)
+        balances = data.get("balances") if isinstance(data, dict) else None
+        if not isinstance(balances, list):
+            raise ProviderUnavailableError("Binance account response invalid")
+        out = []
+        for row in balances:
+            if not isinstance(row, dict):
+                continue
+            free = _decimal(row.get("free"))
+            if free is not None and free > 0:
+                out.append({"asset": str(row.get("asset")), "free": str(free)})
+        return out
+
+
+class BinanceManagementProvider(BinanceProvider, BinanceManagementMixin):
+    """BinanceProvider + Owner management endpoints (task-01c)."""
