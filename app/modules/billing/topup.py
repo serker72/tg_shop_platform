@@ -503,6 +503,15 @@ def binance_fiat_rate(platform: PlatformPaymentSettings | None, currency: str) -
     return rate
 
 
+def binance_usdt_amount(amount: Decimal, fee: Decimal, rate: Decimal) -> Decimal:
+    """fix-2: a positive finite but TINY rate (e.g. 1e-30) overflows the decimal
+    context inside quantize - surface a DomainError, never InvalidOperation."""
+    try:
+        return ((amount + fee) / rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise DomainError("Fiat rate is out of range", code="invalid_amount") from exc
+
+
 class BinanceTopupService:
     """Binance deposit flow (task-01b): quote + unique tail -> requisites ->
     txid claim -> verified credit. Attribution (decision 3a): the crypto amount
@@ -558,7 +567,7 @@ class BinanceTopupService:
         fee_percent = settings.fee_percent
         network = COIN_NETWORKS[coin]
         step = network_tail_step(coin)
-        usdt_amount = ((amount + fee) / rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        usdt_amount = binance_usdt_amount(amount, fee, rate)
         # fix-1 TP1: close the read transaction BEFORE any HTTP (the session
         # autobegins on the first query; D15 = no open tx during the HTTP call).
         await self._session.commit()

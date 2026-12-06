@@ -1746,6 +1746,9 @@ def build_catalog_router(
                 platform = await BinancePlatformService(session).get()
                 settings = await PaymentSettingsService(session).get(tenant_id, "binance")
                 if settings is None:
+                    # fix-2: the consumed GETDEL marker must survive EVERY
+                    # unsuccessful outcome (same class as TP10 not_found_tx).
+                    await _restore_txid_marker(bot_id, customer_id, raw)
                     await message.answer(_("Пополнение сейчас недоступно."))
                     return
                 provider = build_provider(settings, platform=platform)
@@ -1761,6 +1764,11 @@ def build_catalog_router(
             await _restore_txid_marker(bot_id, customer_id, raw)
             await message.answer(_("Попробуйте позже."))
             return
+        except Exception:
+            # fix-2: ANY unexpected (non-ProviderError) failure also restores
+            # the marker; the error itself propagates to the aiogram pipeline.
+            await _restore_txid_marker(bot_id, customer_id, raw)
+            raise
         if result == "not_found_tx":
             await _restore_txid_marker(bot_id, customer_id, raw)
         texts = {

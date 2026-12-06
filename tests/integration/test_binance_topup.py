@@ -23,11 +23,11 @@ import pytest
 from aiogram import Dispatcher
 from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.modules.billing import topup as topup_module
-from app.modules.billing.models import Balance, BalanceTransaction, Payment
+from app.modules.billing.models import Balance, BalanceTransaction, Payment, TenantPaymentSettings
 from app.modules.billing.presentation.tg_master import platform as binance_platform
 from app.modules.billing.providers.base import InvoiceInfo, ProviderRejectedError
 from app.modules.billing.tasks import poll_pending_payments
@@ -835,3 +835,30 @@ async def test_usdt_tail_coarse_step(
     assert first.crypto_amount == Decimal("100.000000")
     assert second.crypto_amount == Decimal("100.000001")
     assert first.crypto_amount.as_tuple().exponent == -6
+
+
+async def test_txid_marker_restored_when_settings_missing(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    redis_client: Any,
+) -> None:
+    """fix-2: the settings-is-None path must not eat the consumed GETDEL marker."""
+    seed = await _seed(maker)
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    async with maker() as session:
+        await session.execute(
+            delete(TenantPaymentSettings).where(
+                TenantPaymentSettings.tenant_id == seed.tenant_id,
+                TenantPaymentSettings.provider == "binance",
+            )
+        )
+        await session.commit()
+    dispatcher, bot = _dispatcher(maker, redis_client), AsyncMock()
+    await _feed(dispatcher, bot, f"sf:topuptxid:{payment.id.hex}", seed.tenant_id)
+    await _feed_text(dispatcher, bot, "tx-any", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and "недоступно" in sends[-1].text
+    key = f"topup:txid:{BOT_ID}:{seed.customer_id}"
+    assert await redis_client.exists(key) == 1
+    await redis_client.delete(key)
