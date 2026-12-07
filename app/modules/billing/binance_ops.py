@@ -12,18 +12,24 @@ additionally enforces the withdrawal allowlist and network minimums.
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import Any
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from typing import Any, Final
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.models import BinanceOperation, WithdrawAddress
 from app.modules.billing.providers.base import ProviderError
-from app.modules.billing.providers.binance import MEMO_REQUIRED_COINS, WITHDRAW_STATUS_MAP
+from app.modules.billing.providers.binance import (
+    MEMO_REQUIRED_COINS,
+    NETWORK_DECIMALS,
+    WITHDRAW_STATUS_MAP,
+)
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -44,6 +50,25 @@ def _history_status(record: dict[str, Any]) -> str:
         return WITHDRAW_STATUS_MAP.get(int(raw), "UNKNOWN")
     except (TypeError, ValueError):
         return "UNKNOWN"
+
+
+#: A RETRYING claim older than this may be re-claimed (worker-crash lease).
+RETRY_CLAIM_STALE_SECONDS: Final = 180
+
+
+def quantize_amount(coin: str, amount: Decimal) -> Decimal:
+    """Network-decimals quantize (ROUND_DOWN) + normalize: the registry/audit
+    must store exactly the amount the API receives (plain notation)."""
+    decimals = NETWORK_DECIMALS.get(coin)
+    if decimals is None:
+        return amount
+    return amount.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN).normalize()
+
+
+def _audit_result_for(status: str) -> str:
+    # Semantics: the audit result reflects the withdraw OUTCOME, not the fact
+    # that the reconciliation call itself worked: REJECTED/UNKNOWN/ERROR -> error.
+    return "error" if status in ("REJECTED", "UNKNOWN", "ERROR") else "success"
 
 
 class BinanceOpsService:
@@ -135,21 +160,37 @@ class BinanceOpsService:
         code: str | None = None,
         operation_id: UUID | None = None,
     ) -> None:
-        """Audit a refusal that happens BEFORE a registry row exists (own tx)."""
-        _log.warning("binance_op_refused", action=action, error=error)
-        await self._audit.record(
-            self._session,
-            AuditEvent(
-                actor_type="user",
-                action=action,
-                actor_id=actor,
-                entity_type="binance_operation",
-                entity_id=operation_id,
-                payload={**params, "status": "REFUSED", "error": error, "code": code},
-                result="error",
-            ),
+        """Audit a refusal that happens BEFORE a registry row exists (own tx).
+
+        An audit failure must never mask the original refusal: it is logged and
+        swallowed, the caller re-raises the original error.
+        """
+        _log.warning(
+            "binance_op_refused",
+            action=action,
+            error=error,
+            op_id=str(operation_id) if operation_id else None,
+            coin=params.get("coin"),
+            actor=actor,
         )
-        await self._session.commit()
+        try:
+            await self._audit.record(
+                self._session,
+                AuditEvent(
+                    actor_type="user",
+                    action=action,
+                    actor_id=actor,
+                    entity_type="binance_operation",
+                    entity_id=operation_id,
+                    payload={**params, "status": "REFUSED", "error": error, "code": code},
+                    result="error",
+                ),
+            )
+            await self._session.commit()
+        except SQLAlchemyError:
+            _log.error("binance_refusal_audit_failed", action=action, op_id=str(operation_id))
+            with suppress(SQLAlchemyError):
+                await self._session.rollback()
 
     # ---------- guard registry ----------
     async def _register(
@@ -198,7 +239,13 @@ class BinanceOpsService:
         row.result = result
         row.external_id = external_id
         if audit_result == "error":
-            _log.warning("binance_op_error", action=action, order_id=str(row.id), status=status)
+            _log.warning(
+                "binance_op_error",
+                action=action,
+                order_id=str(row.id),
+                status=status,
+                coin=(row.params or {}).get("coin"),
+            )
         payload = {**row.params, "status": status, "order_id": str(row.id)}
         if external_id:
             payload["external_id"] = external_id
@@ -255,9 +302,56 @@ class BinanceOpsService:
                 )
             if not amount.is_finite() or amount <= 0:
                 raise ValidationError("Invalid amount", code="invalid_amount")
+            try:
+                amount = quantize_amount(coin, amount)
+            except InvalidOperation as exc:
+                raise ValidationError("Invalid amount", code="invalid_amount") from exc
+            params["amount"] = format(amount, "f")
             minimum = await provider.withdraw_min(coin, network)
             if amount < minimum:
                 raise ValidationError("Amount below network minimum", code="below_minimum")
+            # Server-side guard (cross-worker / RESET_STACK safe): a NEW id for
+            # the same target is allowed only after every ERROR/RETRYING withdraw
+            # of that target is reconciled against Binance history.
+            pending = (
+                await self._session.scalars(
+                    select(BinanceOperation).where(
+                        BinanceOperation.op_type == "withdraw",
+                        BinanceOperation.status.in_(("ERROR", "RETRYING")),
+                    )
+                )
+            ).all()
+            for prev in pending:
+                p = prev.params or {}
+                if (p.get("coin"), p.get("network"), p.get("address")) != (
+                    coin,
+                    network,
+                    address,
+                ):
+                    continue
+                try:
+                    records = await provider.withdraw_history(str(prev.id))
+                except ProviderError as exc:
+                    raise DomainError(
+                        "Previous ERROR withdraw is not reconciled (history unavailable)",
+                        code="unreconciled",
+                    ) from exc
+                if records:
+                    prev_status = _history_status(records[0])
+                    await self._finish(
+                        prev,
+                        action="binance_withdraw",
+                        actor=actor,
+                        status=prev_status,
+                        result=records[0],
+                        external_id=str(records[0].get("id") or "") or None,
+                        audit_result=_audit_result_for(prev_status),
+                    )
+                    raise DomainError(
+                        "Previous withdraw found on Binance; new submit blocked",
+                        code="reconciled",
+                    )
+                # history empty: the previous attempt never reached Binance
         except (DomainError, ProviderError) as exc:
             await self._audit_refusal(
                 action="binance_withdraw",
@@ -309,15 +403,17 @@ class BinanceOpsService:
     async def _retry_withdraw(
         self, existing: BinanceOperation, *, params: dict[str, Any], actor: int, provider: Any
     ) -> BinanceOperation:
-        """Retry of an ERROR/CREATED withdraw reuses the SAME withdrawOrderId.
+        """Retry of an ERROR withdraw reuses the SAME withdrawOrderId.
 
-        Before any new apply we reconcile via withdraw/history: the previous
-        attempt may have been accepted despite a transport error (B2). The
-        ERROR->CREATED flip is a conditional UPDATE: cross-worker safe claim.
+        Exclusive cross-worker claim: ERROR -> RETRYING (RETRYING is OUTSIDE the
+        claim predicate, so a parallel retry gets rowcount=0). A RETRYING claim
+        stale beyond RETRY_CLAIM_STALE_SECONDS (worker crash) may be re-claimed.
+        Before any re-apply we reconcile via withdraw/history and re-validate
+        the stored params against the CURRENT allowlist/memo/minimum.
         """
         op_id = existing.id
         stored = dict(existing.params or {})
-        if existing.status not in ("ERROR", "CREATED"):
+        if existing.status not in ("ERROR", "RETRYING"):
             await self._audit_refusal(
                 action="binance_withdraw",
                 actor=actor,
@@ -327,13 +423,21 @@ class BinanceOpsService:
                 operation_id=op_id,
             )
             raise DomainError("Operation already submitted", code="duplicate_operation")
+        stale_before = datetime.now(UTC) - timedelta(seconds=RETRY_CLAIM_STALE_SECONDS)
         claimed: Any = await self._session.execute(
             update(BinanceOperation)
             .where(
                 BinanceOperation.id == op_id,
-                BinanceOperation.status.in_(("ERROR", "CREATED")),
+                or_(
+                    BinanceOperation.status == "ERROR",
+                    and_(
+                        BinanceOperation.status == "RETRYING",
+                        BinanceOperation.updated_at < stale_before,
+                    ),
+                ),
             )
-            .values(status="CREATED")
+            # bulk UPDATE bypasses the client-side onupdate: set explicitly
+            .values(status="RETRYING", updated_at=func.now())
         )
         await self._session.commit()
         if claimed.rowcount == 0:
@@ -363,22 +467,58 @@ class BinanceOpsService:
             )
             raise
         if records:
+            status = _history_status(records[0])
             await self._finish(
                 row,
                 action="binance_withdraw",
                 actor=actor,
-                status=_history_status(records[0]),
+                status=status,
                 result=records[0],
                 external_id=str(records[0].get("id") or "") or None,
-                audit_result="success",
+                audit_result=_audit_result_for(status),
             )
             raise DomainError(
                 "Operation found on Binance; status refreshed, resubmit blocked",
                 code="reconciled",
             )
-        # history empty: the previous attempt never reached Binance -> SAME id
+        # history empty -> re-validate stored params BEFORE the re-apply
+        submit_params = stored or params
+        try:
+            coin = str(submit_params.get("coin", ""))
+            network = str(submit_params.get("network", ""))
+            address = str(submit_params.get("address", ""))
+            allowed = await self._session.scalar(
+                select(WithdrawAddress).where(
+                    WithdrawAddress.coin == coin,
+                    WithdrawAddress.network == network,
+                    WithdrawAddress.address == address,
+                )
+            )
+            if allowed is None:
+                raise DomainError("Address is not in the allowlist", code="address_not_allowed")
+            if coin in MEMO_REQUIRED_COINS and not submit_params.get("address_tag"):
+                raise ValidationError(
+                    "addressTag/memo is required for this coin", code="memo_required"
+                )
+            amount = Decimal(str(submit_params.get("amount", "0")))
+            minimum = await provider.withdraw_min(coin, network)
+            if amount < minimum:
+                raise ValidationError("Amount below network minimum", code="below_minimum")
+        except (DomainError, ProviderError) as exc:
+            row.status = "ERROR"  # release the claim: a later retry stays possible
+            row.result = {"error": str(exc)}
+            await self._session.commit()
+            await self._audit_refusal(
+                action="binance_withdraw",
+                actor=actor,
+                params=submit_params,
+                error=str(exc),
+                code=getattr(exc, "code", None),
+                operation_id=op_id,
+            )
+            raise
         return await self._submit_withdraw(
-            row, params=stored or params, actor=actor, provider=provider
+            row, params=submit_params, actor=actor, provider=provider
         )
 
     async def refresh_withdraw_status(
@@ -398,7 +538,7 @@ class BinanceOpsService:
             status=status,
             result=records[0],
             external_id=op.external_id,
-            audit_result="success",
+            audit_result=_audit_result_for(status),
         )
         return status
 

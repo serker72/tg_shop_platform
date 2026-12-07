@@ -27,7 +27,7 @@ from app.modules.billing.binance_ops import BinanceOpsService
 from app.modules.billing.models import BinanceOperation, WithdrawAddress
 from app.modules.billing.presentation.tg_master import platform_ops
 from app.modules.billing.presentation.tg_master.states import BinanceOpsSG
-from app.modules.billing.providers.base import ProviderRejectedError
+from app.modules.billing.providers.base import ProviderRejectedError, ProviderUnavailableError
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.logging.models import AuditLog
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -44,6 +44,7 @@ class FakeOps:
         self.fail_apply = False
         self.apply_ids: list[str] = []
         self.history: list[dict[str, Any]] | None = None
+        self.fail_history = False
 
     async def withdraw_min(self, coin: str, network: str) -> Decimal:
         return Decimal("0.001")
@@ -56,6 +57,8 @@ class FakeOps:
         return {"id": f"w{self.apply_calls}"}
 
     async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+        if self.fail_history:
+            raise ProviderUnavailableError("Binance timeout")
         if self.history is not None:
             return self.history
         return [{"id": "w1", "status": 6, "withdrawOrderId": withdraw_order_id}]
@@ -719,6 +722,368 @@ async def test_non_owner_rejected_on_all_getters_and_picks(
     async with maker() as session:
         assert await session.scalar(select(BinanceOperation.id)) is None
         assert await session.scalar(select(WithdrawAddress.id)) is None
+
+
+async def _seed_error_withdraw(
+    maker: async_sessionmaker[AsyncSession], fake: FakeOps, op_id: Any
+) -> None:
+    fake.fail_apply = True
+    async with maker() as session:
+        await _allowlist(session)
+        with pytest.raises(ProviderRejectedError):
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+    fake.fail_apply = False
+
+
+async def test_parallel_retry_single_apply(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cycle-2 gr.1/6: exclusive ERROR->RETRYING claim holds a parallel retry."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    calls_before = fake.apply_calls
+
+    async def _one() -> str:
+        async with maker() as session:
+            try:
+                await BinanceOpsService(session).withdraw(
+                    operation_id=op_id,
+                    coin="BTC",
+                    network="BTC",
+                    address="ADDR-1",
+                    amount=Decimal("0.5"),
+                    actor=777,
+                    provider=fake,
+                )
+                return "ok"
+            except DomainError as exc:
+                return exc.code or "error"
+
+    results = await asyncio.gather(_one(), _one())
+    assert sorted(results) == ["duplicate_operation", "ok"]
+    assert fake.apply_calls == calls_before + 1
+
+
+async def test_retrying_lease_fresh_blocks_stale_reclaims(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    async with maker() as session:
+        await session.execute(
+            text(
+                "UPDATE binance_operations SET status='RETRYING', updated_at=now() "
+                "WHERE id = CAST(:i AS uuid)"
+            ),
+            {"i": str(op_id)},
+        )
+        await session.commit()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+        assert exc.value.code == "duplicate_operation"
+    async with maker() as session:
+        await session.execute(
+            text(
+                "UPDATE binance_operations SET updated_at=now()-interval '10 minutes' "
+                "WHERE id = CAST(:i AS uuid)"
+            ),
+            {"i": str(op_id)},
+        )
+        await session.commit()
+    async with maker() as session:
+        op = await BinanceOpsService(session).withdraw(
+            operation_id=op_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        assert op.status == "SUBMITTED"
+
+
+async def test_retry_revalidates_allowlist(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cycle-2 gr.7: a deleted allowlist address blocks the re-apply."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    async with maker() as session:
+        row = await session.scalar(select(WithdrawAddress))
+        assert row is not None
+        await BinanceOpsService(session).delete_allowlist(row.id, actor=777)
+    calls_before = fake.apply_calls
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+        assert exc.value.code == "address_not_allowed"
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None and op.status == "ERROR"  # claim released
+    assert fake.apply_calls == calls_before
+
+
+async def test_new_uuid_guard_reconciles_previous_error(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cycle-2 gr.5: server-side guard for a NEW id of the same target."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    new_id = uuid4()
+    fake.fail_history = True
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=new_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+        assert exc.value.code == "unreconciled"
+        assert await session.get(BinanceOperation, new_id) is None
+    fake.fail_history = False
+    fake.history = []
+    async with maker() as session:
+        op = await BinanceOpsService(session).withdraw(
+            operation_id=new_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        assert op.status == "SUBMITTED"  # empty history -> new id allowed
+    another_id = uuid4()
+    fake.history = [{"id": "w9", "status": 6}]
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=another_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+        assert exc.value.code == "reconciled"
+        prev = await session.get(BinanceOperation, op_id)
+        assert prev is not None and prev.status == "COMPLETED"
+        assert await session.get(BinanceOperation, another_id) is None
+
+
+async def test_context_loss_polite_no_keyerror(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle-2 gr.12: Owner callbacks without dialog context fail politely."""
+    await _seed_platform(maker)
+    fake = FakeOps()
+    async with maker() as session:
+        platform_service = BinancePlatformService(session)
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            if cls is BinanceOpsService:
+                return BinanceOpsService(session)
+            return platform_service
+
+        async def _fake_provider(m: Any) -> Any:
+            return fake
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        monkeypatch.setattr(platform_ops, "_provider", _fake_provider)
+        await platform_ops.on_status_refresh(None, None, manager)
+        assert "Контекст операции потерян" in manager.dialog_data["bo_result"]
+        await platform_ops.on_retry_withdraw(None, None, manager)
+        await platform_ops.on_redeem_confirm(None, None, manager)
+        await platform_ops.on_withdraw_confirm(None, None, manager)
+        data = await platform_ops.withdraw_confirm_getter(manager)
+        assert data["can_edit"] is False
+        assert "Контекст операции потерян" in data["text"]
+    assert fake.apply_calls == fake.redeem_calls == 0
+
+
+async def test_redeem_error_unpins_op_id(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle-2 gr.4: ERROR unpins the redeem op id; the retry uses a fresh id."""
+    await _seed_platform(maker)
+
+    class _FailRedeemOnce(FakeOps):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_redeem = True
+
+        async def redeem_flexible(self, product_id: str, **kwargs: Any) -> dict[str, Any]:
+            self.redeem_calls += 1
+            if self.fail_redeem:
+                raise ProviderRejectedError("Binance HTTP 400")
+            return {"redeemId": f"r{self.redeem_calls}"}
+
+    fake = _FailRedeemOnce()
+    async with maker() as session:
+        platform_service = BinancePlatformService(session)
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            if cls is BinanceOpsService:
+                return BinanceOpsService(session)
+            return platform_service
+
+        async def _fake_provider(m: Any) -> Any:
+            return fake
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        monkeypatch.setattr(platform_ops, "_provider", _fake_provider)
+        await platform_ops.redeem_list_getter(manager)
+        await platform_ops.on_redeem_all_confirm(None, None, manager)
+        assert "p1" not in manager.dialog_data["bo_redeem_ops"]
+        fake.fail_redeem = False
+        await platform_ops.on_redeem_all_confirm(None, None, manager)
+        assert fake.redeem_calls == 2
+        assert "Redeem отправлен" in manager.dialog_data["bo_result"]
+
+
+async def test_blocked_branch_hides_retry(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle-2 gr.3: blocked branch resets can_retry and points bo_op at prev."""
+    await _seed_platform(maker)
+    fake = FakeOps()
+    async with maker() as session:
+        row = await _allowlist(session)
+        platform_service = BinancePlatformService(session)
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            if cls is BinanceOpsService:
+                return BinanceOpsService(session)
+            return platform_service
+
+        async def _fake_provider(m: Any) -> Any:
+            return fake
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        monkeypatch.setattr(platform_ops, "_provider", _fake_provider)
+        manager.dialog_data.update(bo_address_id=str(row.id), bo_amount="0.5", bo_op=uuid4().hex)
+        fake.fail_apply = True
+        await platform_ops.on_withdraw_confirm(None, None, manager)
+        assert manager.dialog_data["bo_can_retry"] is True
+        prev_op = manager.dialog_data["bo_error_op"]
+        fake.fail_apply = False
+        fake.history = [{"id": "w9", "status": 6}]
+        manager.dialog_data["bo_op"] = uuid4().hex
+        manager.dialog_data["bo_amount"] = "1"
+        await platform_ops.on_withdraw_confirm(None, None, manager)
+        assert manager.dialog_data["bo_can_retry"] is False
+        assert manager.dialog_data["bo_op"] == prev_op
+        assert "bo_error_op" not in manager.dialog_data
+    assert fake.apply_calls == 1
+
+
+async def test_withdraw_quantized_before_register(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cycle-2 gr.10: registry/audit store exactly the amount sent to the API."""
+    fake = FakeOps()
+    op_id = uuid4()
+    async with maker() as session:
+        await _allowlist(session)
+        op = await BinanceOpsService(session).withdraw(
+            operation_id=op_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.123456789"),
+            actor=777,
+            provider=fake,
+        )
+        assert op.params["amount"] == "0.12345678"
+    async with maker() as session:
+        row = (
+            await session.scalars(select(AuditLog).where(AuditLog.action == "binance_withdraw"))
+        ).one()
+        assert row.payload is not None and row.payload["amount"] == "0.12345678"
+
+
+async def test_refresh_rejected_audited_as_error(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Cycle-2 gr.13: audit result follows the actual withdraw outcome."""
+    fake = FakeOps()
+    op_id = uuid4()
+    async with maker() as session:
+        await _allowlist(session)
+        service = BinanceOpsService(session)
+        await service.withdraw(
+            operation_id=op_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        fake.history = [{"id": "w1", "status": 3}]
+        status = await service.refresh_withdraw_status(op_id, actor=777, provider=fake)
+        assert status == "REJECTED"
+    async with maker() as session:
+        rows = (
+            await session.scalars(
+                select(AuditLog)
+                .where(AuditLog.action == "binance_withdraw")
+                .order_by(AuditLog.created_at)
+            )
+        ).all()
+        assert rows[-1].result == "error"
 
 
 async def test_redeem_provider_error_audited(

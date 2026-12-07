@@ -24,7 +24,11 @@ from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, Swit
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
-from app.modules.billing.binance_ops import BinanceOpsService, new_operation_id
+from app.modules.billing.binance_ops import (
+    BinanceOpsService,
+    new_operation_id,
+    quantize_amount,
+)
 from app.modules.billing.presentation.tg_master.states import BinanceOpsSG
 from app.modules.billing.providers.base import ProviderError
 from app.modules.billing.providers.binance import COIN_NETWORKS, BinanceManagementProvider
@@ -78,6 +82,8 @@ def _err_text(exc: DomainError) -> str:
         return _("Для этой монеты обязателен memo/tag адреса.")
     if code == "reconciled":
         return _("Операция найдена на Binance: статус обновлён, повторный вывод запрещён.")
+    if code == "unreconciled":
+        return _("Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней операции.")
     if code == "not_found":
         return _("Операция не найдена.")
     return _("Операция отклонена.")
@@ -222,7 +228,13 @@ async def on_withdraw_amount(
         manager.dialog_data["bo_notice"] = _("Некорректная сумма.")
         await manager.switch_to(BinanceOpsSG.menu)
         return
-    manager.dialog_data["bo_amount"] = str(amount)
+    try:
+        amount = quantize_amount(str(manager.dialog_data.get("bo_coin", "")), amount)
+    except InvalidOperation:
+        manager.dialog_data["bo_notice"] = _("Некорректная сумма.")
+        await manager.switch_to(BinanceOpsSG.menu)
+        return
+    manager.dialog_data["bo_amount"] = format(amount, "f")
     manager.dialog_data["bo_op"] = new_operation_id().hex
     await manager.switch_to(BinanceOpsSG.withdraw_confirm)
 
@@ -231,7 +243,10 @@ async def withdraw_confirm_getter(dialog_manager: DialogManager, **_kwargs: Any)
     if not _allowed(dialog_manager):
         return {"text": _(_DENY), "can_edit": False}
     data = dialog_manager.dialog_data
-    row = await (await _service(dialog_manager)).get_allowlist_entry(UUID(data["bo_address_id"]))
+    address_id = data.get("bo_address_id")
+    if not address_id:
+        return {"text": _("Контекст операции потерян, начните заново."), "can_edit": False}
+    row = await (await _service(dialog_manager)).get_allowlist_entry(UUID(address_id))
     if row is None:
         return {"text": _("Адрес не найден в allowlist."), "can_edit": False}
     return {
@@ -254,6 +269,10 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
         data["bo_result"] = _("Binance не настроен или выключен.")
         await manager.switch_to(BinanceOpsSG.result)
         return
+    if not data.get("bo_address_id") or not data.get("bo_op") or not data.get("bo_amount"):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
     service = await _service(manager)
     row = await service.get_allowlist_entry(UUID(data["bo_address_id"]))
     if row is None:
@@ -271,7 +290,7 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
         except DomainError:
             prev_status = "ERROR"  # no registry row: nothing ever reached the guard
         except ProviderError:
-            _log.warning("binance_prev_op_reconcile_failed")
+            _log.warning("binance_prev_op_reconcile_failed", op_id=prev)
             data["bo_result"] = _(
                 "Не удалось сверить предыдущую операцию (ERROR)."
                 " Новый вывод заблокирован до сверки."
@@ -281,6 +300,10 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
         if prev_status != "ERROR":
             data["bo_op"] = prev
             data["bo_last_type"] = "withdraw"
+            # the confirm screen would show the NEW attempt's params while the
+            # stored ones execute: never offer retry from this screen
+            data["bo_can_retry"] = False
+            data.pop("bo_error_op", None)
             data["bo_result"] = _(
                 "Предыдущая операция найдена на Binance: {status}. Новый вывод заблокирован."
             ).format(status=_status_text(prev_status))
@@ -306,7 +329,7 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
         if exc.code == "reconciled":
             data.pop("bo_error_op", None)
     except ProviderError:
-        _log.warning("binance_withdraw_dialog_error")
+        _log.warning("binance_withdraw_dialog_error", op_id=data.get("bo_op"))
         data["bo_result"] = _("Ошибка Binance. Событие записано в журнал.")
         data["bo_error_op"] = data["bo_op"]
         data["bo_can_retry"] = True
@@ -381,7 +404,10 @@ async def _do_redeem(manager: DialogManager, product_id: str, asset: str, op_hex
     except DomainError as exc:
         return _err_text(exc)
     except ProviderError:
-        _log.warning("binance_redeem_dialog_error")
+        _log.warning("binance_redeem_dialog_error", product_id=product_id)
+        # redeemAll is position-idempotent on Binance: retrying with a FRESH op
+        # id is safe; unpin so the next click is not a PK duplicate forever.
+        manager.dialog_data.get("bo_redeem_ops", {}).pop(product_id, None)
         return _("Ошибка Binance. Событие записано в журнал.")
 
 
@@ -389,6 +415,10 @@ async def on_redeem_confirm(callback: Any, widget: Any, manager: DialogManager) 
     if not _allowed(manager):
         return
     data = manager.dialog_data
+    if not data.get("bo_product") or not data.get("bo_op"):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
     data["bo_result"] = await _do_redeem(
         manager, data["bo_product"], data["bo_asset"], data["bo_op"]
     )
@@ -432,6 +462,10 @@ async def on_status_refresh(callback: Any, widget: Any, manager: DialogManager) 
     if not _allowed(manager):
         return
     data = manager.dialog_data
+    if not data.get("bo_op"):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
     provider = await _provider(manager)
     if provider is None:
         data["bo_result"] = _("Binance не настроен или выключен.")
@@ -447,13 +481,18 @@ async def on_status_refresh(callback: Any, widget: Any, manager: DialogManager) 
         except DomainError as exc:
             data["bo_result"] = _err_text(exc)
         except ProviderError:
-            _log.warning("binance_status_refresh_failed")
+            _log.warning("binance_status_refresh_failed", op_id=data.get("bo_op"))
             data["bo_result"] = _("Не удалось получить статус из Binance. Попробуйте позже.")
     await manager.switch_to(BinanceOpsSG.result)
 
 
 async def on_retry_withdraw(callback: Any, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
+        return
+    data = manager.dialog_data
+    if not data.get("bo_op") or not data.get("bo_address_id") or not data.get("bo_amount"):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
         return
     # keeps bo_op/bo_amount/bo_address_id: retry reuses the SAME withdrawOrderId
     await manager.switch_to(BinanceOpsSG.withdraw_confirm)
@@ -531,7 +570,11 @@ async def _do_convert(manager: DialogManager, to_asset: str) -> None:
         except DomainError as exc:
             data["bo_result"] = _err_text(exc)
         except ProviderError:
-            _log.warning("binance_convert_dialog_error")
+            _log.warning(
+                "binance_convert_dialog_error",
+                from_asset=data.get("bo_from"),
+                to_asset=to_asset,
+            )
             data["bo_result"] = _("Ошибка Binance. Событие записано в журнал.")
     data["bo_last_type"] = "convert"
     await manager.switch_to(BinanceOpsSG.result)

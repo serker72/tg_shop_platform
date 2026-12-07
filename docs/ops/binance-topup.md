@@ -112,9 +112,14 @@
 - **ERROR-операции (таймаут/transport)**: вывод мог быть принят Binance несмотря на
   ошибку. Кнопка «Повторить вывод» переиспользует ТОТ ЖЕ withdrawOrderId и сначала
   сверяет history: запись найдена → статус обновлён, повторный apply запрещён;
-  history пуст → повторный apply с тем же id (claim ERROR→CREATED атомарный UPDATE).
-  Новый вывод с новым UUID после ERROR блокируется до сверки предыдущей операции.
-  Отказы до регистрации (allowlist/минималка/memo/дубль) аудируются отдельной tx.
+  history пуст → ре-валидация (allowlist/memo/минималка) и повторный apply с тем же
+  id (эксклюзивный claim ERROR→RETRYING; зависший RETRYING пере-клеимится только
+  через RETRY_CLAIM_STALE_SECONDS=180с). Новый UUID для того же coin+network+address
+  серверно блокируется до сверки всех ERROR/RETRYING операций этого таргета
+  (недоступная сверка → отказ, новая операция НЕ создаётся). ВАЖНО: пустая history
+  не гарантирует, что apply не был получен (лаг записи Binance) — при сомнениях
+  выждите ≥60с и повторите сверку. Отказы до регистрации (allowlist/минималка/memo/
+  дубль) аудируются отдельной tx.
 - **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
   destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
 - **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 10:40+0300\n"
+"POT-Creation-Date: 2026-12-07 11:42+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -833,6 +833,9 @@ msgstr "Конвертируемых остатков нет."
 msgid "Конец периода"
 msgstr "Конец периода"
 
+msgid "Контекст операции потерян, начните заново."
+msgstr "Контекст операции потерян, начните заново."
+
 msgid "Копировать в подкатегории"
 msgstr "Копировать в подкатегории"
 
@@ -1626,6 +1629,13 @@ msgstr "Предзаказы"
 
 msgid "Предпросмотр отправлен выше. Запустить рассылку?"
 msgstr "Предпросмотр отправлен выше. Запустить рассылку?"
+
+msgid ""
+"Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней "
+"операции."
+msgstr ""
+"Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней "
+"операции."
 
 #, python-brace-format
 msgid ""
