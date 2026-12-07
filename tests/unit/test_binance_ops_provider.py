@@ -13,7 +13,8 @@ from typing import Any
 import httpx
 import pytest
 
-from app.modules.billing.providers.base import ProviderRejectedError
+from app.modules.billing.binance_ops import _history_status
+from app.modules.billing.providers.base import ProviderRejectedError, ProviderUnavailableError
 from app.modules.billing.providers.binance import (
     WITHDRAW_STATUS_MAP,
     BinanceManagementProvider,
@@ -218,3 +219,76 @@ async def test_secret_not_in_error_texts() -> None:
             withdraw_order_id="op",
         )
     assert "S" not in str(exc.value).replace("Binance HTTP 400", "")
+
+
+async def test_withdraw_apply_invalid_response() -> None:
+    """B7: apply response without a usable id -> transient error, never success."""
+    payloads: list[Any] = [{}, {"id": ""}, []]
+    for payload in payloads:
+
+        def handler(request: httpx.Request, _p: Any = payload) -> httpx.Response:
+            return httpx.Response(200, json=_p)
+
+        with pytest.raises(ProviderUnavailableError):
+            await _provider(handler).withdraw_apply(
+                coin="BTC",
+                network="BTC",
+                address="A",
+                amount=Decimal("1"),
+                withdraw_order_id="op",
+            )
+
+
+async def test_redeem_invalid_response() -> None:
+    """B7: redeem response without redeemId -> transient error."""
+    payloads: list[Any] = [{}, {"redeemId": None}]
+    for payload in payloads:
+
+        def handler(request: httpx.Request, _p: Any = payload) -> httpx.Response:
+            return httpx.Response(200, json=_p)
+
+        with pytest.raises(ProviderUnavailableError):
+            await _provider(handler).redeem_flexible("p1", redeem_all=True)
+
+
+async def test_convert_invalid_response() -> None:
+    """B7: getQuote without quoteId / acceptQuote without orderId -> transient error."""
+
+    def no_quote(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ratio": "100000"})
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(no_quote).convert_quote("BTC", "USDT", Decimal("0.01"))
+
+    def no_order(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"orderStatus": "SUCCESS"})
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(no_order).convert_accept("q1")
+
+
+async def test_withdraw_history_invalid_payload_and_garbage_rows() -> None:
+    """B7: non-list history -> transient error; non-dict rows filtered, no crash."""
+
+    def not_list(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    with pytest.raises(ProviderUnavailableError):
+        await _provider(not_list).withdraw_history("op-1")
+
+    def mixed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["x", 3, None, {"id": "w1", "status": "abc"}])
+
+    records = await _provider(mixed).withdraw_history("op-1")
+    assert records == [{"id": "w1", "status": "abc"}]
+
+
+def test_history_status_garbage_is_unknown() -> None:
+    """B7: _history_status never raises on non-numeric / missing / garbage status."""
+    assert _history_status({}) == "UNKNOWN"
+    assert _history_status({"status": None}) == "UNKNOWN"
+    assert _history_status({"status": "abc"}) == "UNKNOWN"
+    assert _history_status({"status": []}) == "UNKNOWN"
+    assert _history_status({"status": 99}) == "UNKNOWN"
+    assert _history_status({"status": "6"}) == "COMPLETED"
+    assert _history_status({"status": 3}) == "REJECTED"
