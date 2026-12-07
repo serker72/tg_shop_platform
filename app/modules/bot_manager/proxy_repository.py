@@ -154,12 +154,20 @@ class ProxyRepository:
         The row lock is held until the service commits, so parallel reservations of the
         same proxy never both succeed; ``SKIP LOCKED`` moves contenders to the next row.
         """
+        from app.modules.userbot.models import UserbotSession
+
+        bound = (
+            select(UserbotSession.id)
+            .where(UserbotSession.proxy_id == Proxy.id, UserbotSession.is_deleted.is_(false()))
+            .exists()
+        )
         stmt = (
             select(Proxy)
             .where(
                 Proxy.purpose == PROXY_PURPOSE_USERBOT,
                 Proxy.status == PROXY_STATUS_ACTIVE,
                 Proxy.reserved_by.is_(None),
+                ~bound,
                 Proxy.is_deleted.is_(false()),
             )
             .order_by(Proxy.id)

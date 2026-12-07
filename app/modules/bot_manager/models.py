@@ -157,6 +157,8 @@ class Proxy(BusinessEntity, Base):
         CheckConstraint(
             "purpose = 'userbot' OR reserved_by IS NULL", name="reserved_by_userbot_only"
         ),
+        # Composite FK target of tenant_userbot_sessions (proxy_id, proxy_purpose).
+        UniqueConstraint("id", "purpose", name="uq_proxies_id_purpose"),
     )
 
     url: Mapped[str] = mapped_column(EncryptedString(), nullable=False)

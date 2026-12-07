@@ -32,6 +32,7 @@ dependencies = [
     "sentry-sdk>=2.20",
     "sqlalchemy[asyncio]>=2.1.8",
     "structlog>=26.1.0",
+    "telethon~=1.45.0",
     "tzdata>=2026.6",
 ]
 
@@ -56,6 +57,10 @@ known-first-party = ["app"]
 python_version = "3.13"
 strict = true
 exclude = ["^migrations/"]
+
+[[tool.mypy.overrides]]
+module = ["telethon.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

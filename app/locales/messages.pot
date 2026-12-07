@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 12:09+0300\n"
+"POT-Creation-Date: 2026-12-07 13:34+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -2111,6 +2111,12 @@ msgid "Этот slug уже занят (в том числе удалённым 
 msgstr ""
 
 msgid "Этот txid уже использован."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Юзербот-сессия {phone} остановлена ({status}). Рассылки приостановлены, "
+"прокси переведён в карантин. Автоматическое возобновление отключено."
 msgstr ""
 
 msgid "Язык"

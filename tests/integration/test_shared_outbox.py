@@ -718,11 +718,13 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     from app.entrypoints.bot_worker.scheduler import RELAY_QUEUES
     from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
     from app.modules.mailings.publisher import MAILING_COMMAND_TYPE, MAILING_QUEUE
+    from app.modules.userbot.publisher import USERBOT_QUEUE
     from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE
 
     assert OUTBOX_QUEUE in RELAY_QUEUES
     assert MAILING_QUEUE in RELAY_QUEUES
     assert BILLING_EVENTS_QUEUE in RELAY_QUEUES
+    assert USERBOT_QUEUE in RELAY_QUEUES
 
     guarded_rabbit_url(settings)
     broker = guarded_rabbit_broker(build_rabbit_broker(settings), settings)

@@ -293,6 +293,28 @@ services:
         source: ${LOGS_DATA_DIR:?LOGS_DATA_DIR не задан — скопируйте .env.example в .env и укажите каталог данных}
         target: /app/logs
 
+  userbot_worker:
+    <<: *app
+    command: ["python", "-m", "app.entrypoints.userbot_worker"]
+    healthcheck: *bot-healthcheck
+    # Lease heartbeat + scheduler/relay + broker stop margins (bot_worker pattern).
+    stop_grace_period: 65s
+    depends_on:
+      db_update:
+        condition: service_completed_successfully
+      minio_init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ${LOGS_DATA_DIR:?LOGS_DATA_DIR не задан — скопируйте .env.example в .env и укажите каталог данных}
+        target: /app/logs
+
   # Collection agent (Stage 2): Docker logs -> Loki, exporters/app metrics -> Prometheus
   # remote write. Starts only with the `observability` profile (make agent-up).
   # Single host: make agent-up with ALLOY_SINGLE_HOST=1 adds

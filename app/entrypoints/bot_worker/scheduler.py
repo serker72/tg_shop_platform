@@ -42,6 +42,7 @@ from app.modules.bot_manager.worker import BotWorker
 from app.modules.mailings.metrics import MailingsMetrics
 from app.modules.mailings.publisher import MAILING_QUEUE
 from app.modules.orders.tasks import register_orders_tasks
+from app.modules.userbot.publisher import USERBOT_QUEUE
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE, SharedOutboxRelay
 
@@ -50,7 +51,7 @@ BOT_RUNTIME_READINESS = "bot_runtime"
 #: Every queue the single production relay must fetch (task-18 step 14 regression):
 #: bot.commands (fanout via ``exchanges``) AND bot.mailings (durable shared queue,
 #: direct publish). Omitting bot.mailings left mailing outbox rows unclaimed forever.
-RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE, BILLING_EVENTS_QUEUE)
+RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE, BILLING_EVENTS_QUEUE, USERBOT_QUEUE)
 
 
 @asynccontextmanager
