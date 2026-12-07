@@ -19,6 +19,7 @@ connecting and verifies ``current_database()`` after connecting (see ``_guards``
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
@@ -33,6 +34,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Table, make_url, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -64,6 +66,19 @@ __all__ = [
 #: Tables ``clean_db`` never truncates: Alembic bookkeeping and the ``system_settings``
 #: singleton row inserted by the migration (TRUNCATE would delete it for good).
 CLEAN_DB_PRESERVED_TABLES: frozenset[str] = frozenset({"alembic_version", "system_settings"})
+
+#: Bounded attempts of the ``clean_db`` teardown transaction on transient lock contention.
+CLEAN_DB_TEARDOWN_ATTEMPTS = 3
+#: SQLSTATEs retried by the teardown: ``40P01`` deadlock_detected (PostgreSQL already
+#: rolled the victim transaction back) and ``55P03`` lock_not_available (our lock_timeout).
+_TEARDOWN_RETRY_SQLSTATES = frozenset({"40P01", "55P03"})
+
+
+def _error_sqlstate(error: DBAPIError) -> str | None:
+    """SQLSTATE of the wrapped driver error (asyncpg/psycopg expose ``sqlstate``)."""
+    orig = error.orig
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = ROOT / "alembic.ini"
@@ -238,6 +253,17 @@ async def clean_db(
     truncates all its partitions as well, so pg_partman children need no separate handling.
     Tables created by the test itself are the test's responsibility. No model tables ->
     no-op.
+
+    The teardown transaction is retried up to :data:`CLEAN_DB_TEARDOWN_ATTEMPTS` times on
+    ``40P01``/``55P03``. Root cause of the rare flaky ``DeadlockDetected``: the test stack
+    runs the pg_partman background worker on the test database (``pg_partman_bgw.dbname``,
+    hourly ``run_maintenance``), which takes ACCESS EXCLUSIVE on the partitioned parents
+    (``audit_logs``, ``user_activity``) while creating partitions, in ``part_config`` order.
+    ``TRUNCATE`` locks the same parents in ``Base.metadata`` order, so the two multi-table
+    lock sequences can rarely form a cycle; PostgreSQL then aborts one of them. Retrying is
+    safe and deterministic: the deadlock victim's transaction is already rolled back by
+    PostgreSQL, and TRUNCATE + reseed (``ON CONFLICT DO NOTHING`` / ``SET DEFAULT``) is
+    idempotent; the hourly maintenance finishes in milliseconds, so the next attempt passes.
     """
     assert_clean_db_compatible(request.fixturenames)
     yield engine
@@ -251,13 +277,21 @@ async def clean_db(
         return
     preparer = engine.dialect.identifier_preparer
     names = ", ".join(preparer.format_table(table) for table in tables)
-    async with engine.begin() as connection:
-        await connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        await connection.execute(text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
-        await connection.execute(text(reset_system_settings_sql()))
-        await connection.execute(text(reseed_languages_sql()))
-        for statement in reseed_rbac_sql():
-            await connection.execute(text(statement))
+    for attempt in range(1, CLEAN_DB_TEARDOWN_ATTEMPTS + 1):
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+                await connection.execute(text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
+                await connection.execute(text(reset_system_settings_sql()))
+                await connection.execute(text(reseed_languages_sql()))
+                for statement in reseed_rbac_sql():
+                    await connection.execute(text(statement))
+            break
+        except DBAPIError as error:
+            retryable = _error_sqlstate(error) in _TEARDOWN_RETRY_SQLSTATES
+            if attempt >= CLEAN_DB_TEARDOWN_ATTEMPTS or not retryable:
+                raise
+            await asyncio.sleep(0.2 * attempt)
 
 
 def reseed_languages_sql() -> str:
