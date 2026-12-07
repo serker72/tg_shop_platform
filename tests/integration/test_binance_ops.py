@@ -857,8 +857,9 @@ async def test_retry_revalidates_allowlist(
 async def test_new_uuid_guard_reconciles_previous_error(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Cycle-2 gr.5: server-side guard for a NEW id of the same target."""
-    fake = FakeOps()
+    """Cycle-2 gr.5: server-side guard for a NEW id of the same target.
+    W3 (C3-7): an ERROR reconciled EMPTY is marked and later skipped."""
+    fake = _CountingOps()
     op_id = uuid4()
     await _seed_error_withdraw(maker, fake, op_id)
     new_id = uuid4()
@@ -891,10 +892,35 @@ async def test_new_uuid_guard_reconciles_previous_error(
         assert op.status == "SUBMITTED"  # empty history -> new id allowed
     another_id = uuid4()
     fake.history = [{"id": "w9", "status": 6}]
+    calls_before = fake.history_calls
+    async with maker() as session:
+        op2 = await BinanceOpsService(session).withdraw(
+            operation_id=another_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        # C3-7: the marked ERROR is skipped - no repeat history call
+        assert op2.status == "SUBMITTED"
+    assert fake.history_calls == calls_before
+    # an UNMARKED ERROR still reconciles against a found history record
+    async with maker() as session:
+        await session.execute(
+            text(
+                "UPDATE binance_operations SET params = params - 'reconciled_empty' "
+                "WHERE id = CAST(:i AS uuid)"
+            ),
+            {"i": str(op_id)},
+        )
+        await session.commit()
+    third_id = uuid4()
     async with maker() as session:
         with pytest.raises(DomainError) as exc:
             await BinanceOpsService(session).withdraw(
-                operation_id=another_id,
+                operation_id=third_id,
                 coin="BTC",
                 network="BTC",
                 address="ADDR-1",
@@ -905,7 +931,7 @@ async def test_new_uuid_guard_reconciles_previous_error(
         assert exc.value.code == "reconciled"
         prev = await session.get(BinanceOperation, op_id)
         assert prev is not None and prev.status == "COMPLETED"
-        assert await session.get(BinanceOperation, another_id) is None
+        assert await session.get(BinanceOperation, third_id) is None
 
 
 async def test_context_loss_polite_no_keyerror(
@@ -1496,3 +1522,389 @@ async def test_history_garbage_status_is_unknown(
         assert status == "COMPLETED"
         op = await session.get(BinanceOperation, op_id)
         assert op is not None and op.status == "COMPLETED"
+
+
+async def _set_status(maker: async_sessionmaker[AsyncSession], op_id: Any, sql: str) -> None:
+    async with maker() as session:
+        await session.execute(text(sql), {"i": str(op_id)})
+        await session.commit()
+
+
+class _CountingOps(FakeOps):
+    def __init__(self) -> None:
+        super().__init__()
+        self.history_calls = 0
+
+    async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+        self.history_calls += 1
+        return await super().withdraw_history(withdraw_order_id)
+
+
+async def test_stale_worker_retry_finish_is_fenced(
+    maker: async_sessionmaker[AsyncSession], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """C3-2: a revived W1 (stale context) must not overwrite W2's state.
+
+    Two sequential service calls: (1) history-found path, (2) history-error
+    path - in both the final UPDATE is fenced on status='RETRYING' and no-ops
+    after W2 re-claimed and completed; the audit still records the attempt.
+    """
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+
+    async def _w2_wins(new_status: str) -> None:
+        async with maker() as session:
+            await session.execute(
+                text(
+                    "UPDATE binance_operations SET status=:s, "
+                    "result='{\"id\": \"w2\"}'::jsonb, external_id='w2', updated_at=now() "
+                    "WHERE id = CAST(:i AS uuid)"
+                ),
+                {"i": str(op_id), "s": new_status},
+            )
+            await session.commit()
+
+    class _StaleFound(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            await _w2_wins("SUBMITTED")
+            return [{"id": "w1", "status": 6}]
+
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=_StaleFound(),
+            )
+        assert exc.value.code == "reconciled"
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None
+        assert op.status == "SUBMITTED" and op.external_id == "w2"
+        assert op.result == {"id": "w2"}
+    assert "binance_op_fence_noop" in capsys.readouterr().out
+
+    class _StaleError(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            await _w2_wins("COMPLETED")
+            raise ProviderUnavailableError("Binance timeout")
+
+    await _set_status(
+        maker, op_id, "UPDATE binance_operations SET status='ERROR' WHERE id = CAST(:i AS uuid)"
+    )
+    async with maker() as session:
+        with pytest.raises(ProviderUnavailableError):
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=_StaleError(),
+            )
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None
+        assert op.status == "COMPLETED" and op.external_id == "w2"
+        rows = (
+            await session.scalars(
+                select(AuditLog)
+                .where(AuditLog.action == "binance_withdraw")
+                .order_by(AuditLog.created_at)
+            )
+        ).all()
+        # audit is honest history: the fenced attempt is still recorded
+        assert any((r.payload or {}).get("status") == "ERROR" for r in rows)
+    assert "binance_op_fence_noop" in capsys.readouterr().out
+
+
+async def test_stale_worker_release_in_error_is_fenced(
+    maker: async_sessionmaker[AsyncSession], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """C3-2: the re-validation release-in-ERROR is fenced as well."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+
+    class _StaleRelease(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            await _set_status(
+                maker,
+                op_id,
+                "UPDATE binance_operations SET status='COMPLETED', external_id='w2', "
+                "updated_at=now() WHERE id = CAST(:i AS uuid)",
+            )
+            async with maker() as session:
+                await session.execute(text("DELETE FROM addresses_withdraw"))
+                await session.commit()
+            return []
+
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=_StaleRelease(),
+            )
+        assert exc.value.code == "address_not_allowed"
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None and op.status == "COMPLETED" and op.external_id == "w2"
+    assert "binance_op_fence_noop" in capsys.readouterr().out
+
+
+async def test_ui_reclaim_stale_retrying_restores_stored_params(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C3-6: stale RETRYING -> re-claim button; confirm shows STORED params
+    (cycle-2 Gr.3 invariant) and executes the SAME bo_op."""
+    await _seed_platform(maker)
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET status='RETRYING', "
+        "updated_at=now()-interval '10 minutes' WHERE id = CAST(:i AS uuid)",
+    )
+    async with maker() as session:
+        entry = await session.scalar(select(WithdrawAddress))
+        assert entry is not None
+        other = await _allowlist(session, address="ADDR-2")
+        platform_service = BinancePlatformService(session)
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            if cls is BinanceOpsService:
+                return BinanceOpsService(session)
+            return platform_service
+
+        async def _fake_provider(m: Any) -> Any:
+            return fake
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        monkeypatch.setattr(platform_ops, "_provider", _fake_provider)
+        # the screen currently holds DIFFERENT params (B) - must be replaced
+        manager.dialog_data.update(
+            bo_op=op_id.hex,
+            bo_last_type="withdraw",
+            bo_amount="9",
+            bo_address_id=str(other.id),
+            bo_coin="BTC",
+            bo_network="BTC",
+        )
+        result = await platform_ops.result_getter(manager)
+        assert result["can_reclaim"] is True
+        await platform_ops.on_reclaim_withdraw(None, None, manager)
+        data = manager.dialog_data
+        assert data["bo_op"] == op_id.hex
+        assert data["bo_amount"] == "0.5"
+        assert data["bo_address_id"] == str(entry.id)
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.withdraw_confirm)
+        assert "binance_withdraw_reclaim" in capsys.readouterr().out
+        fake.history = []
+        await platform_ops.on_withdraw_confirm(None, None, manager)
+        assert "Вывод отправлен" in manager.dialog_data["bo_result"]
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None and op.status == "SUBMITTED"
+    assert fake.apply_ids[-1] == str(op_id)
+
+
+async def test_ui_reclaim_fresh_retrying_hidden_and_refused(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C3-6: a FRESH RETRYING claim has no button; a forged click is refused
+    by the existing stale-only claim (duplicate_operation), no second apply."""
+    await _seed_platform(maker)
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET status='RETRYING', updated_at=now() "
+        "WHERE id = CAST(:i AS uuid)",
+    )
+    calls_before = fake.apply_calls
+    async with maker() as session:
+        platform_service = BinancePlatformService(session)
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            if cls is BinanceOpsService:
+                return BinanceOpsService(session)
+            return platform_service
+
+        async def _fake_provider(m: Any) -> Any:
+            return fake
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        monkeypatch.setattr(platform_ops, "_provider", _fake_provider)
+        manager.dialog_data.update(bo_op=op_id.hex, bo_last_type="withdraw")
+        result = await platform_ops.result_getter(manager)
+        assert result["can_reclaim"] is False
+        # forged direct handler call: confirm is offered but the claim refuses
+        await platform_ops.on_reclaim_withdraw(None, None, manager)
+        fake.history = []
+        await platform_ops.on_withdraw_confirm(None, None, manager)
+        assert "дубль" in manager.dialog_data["bo_result"]
+    assert fake.apply_calls == calls_before
+
+
+async def test_ui_reclaim_non_owner_forced_refused(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET status='RETRYING', "
+        "updated_at=now()-interval '10 minutes' WHERE id = CAST(:i AS uuid)",
+    )
+    async with maker() as session:
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=False)
+        )
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            return BinanceOpsService(session)
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        manager.dialog_data.update(bo_op=op_id.hex, bo_last_type="withdraw")
+        result = await platform_ops.result_getter(manager)
+        assert result["can_reclaim"] is False and "Недостаточно прав" in result["text"]
+        await platform_ops.on_reclaim_withdraw(None, None, manager)
+        assert manager.switch_to.await_count == 0
+        assert "bo_amount" not in manager.dialog_data
+
+
+async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[AsyncSession]) -> None:
+    """C3-7: an ERROR reconciled against EMPTY history is marked and later
+    new-UUID submits skip the repeat history call; other targets never scan it."""
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 1
+    async with maker() as session:
+        prev = await session.get(BinanceOperation, op_id)
+        assert prev is not None and prev.params.get("reconciled_empty") is True
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 1  # marked ERROR: no repeat history call
+    async with maker() as session:
+        await _allowlist(session, address="ADDR-2")
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-2",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 1  # SQL target filter excludes other targets
+
+
+async def test_reclaim_clears_empty_marker(maker: async_sessionmaker[AsyncSession]) -> None:
+    """C3-7 safety: the marker is dropped on every re-claim - a failed re-apply
+    leaves an UNMARKED ERROR, so a new UUID must reconcile it again."""
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET params = params || '{\"reconciled_empty\": true}'::jsonb "
+        "WHERE id = CAST(:i AS uuid)",
+    )
+    fake.history = []
+    async with maker() as session:
+        op = await BinanceOpsService(session).withdraw(
+            operation_id=op_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        assert op.status == "SUBMITTED"
+    async with maker() as session:
+        row = await session.get(BinanceOperation, op_id)
+        assert row is not None and "reconciled_empty" not in (row.params or {})
+    fake.fail_apply = True
+    await _set_status(
+        maker, op_id, "UPDATE binance_operations SET status='ERROR' WHERE id = CAST(:i AS uuid)"
+    )
+    async with maker() as session:
+        with pytest.raises(ProviderRejectedError):
+            await BinanceOpsService(session).withdraw(
+                operation_id=op_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+    fake.fail_apply = False
+    async with maker() as session:
+        row = await session.get(BinanceOperation, op_id)
+        assert row is not None and row.status == "ERROR"
+        assert "reconciled_empty" not in (row.params or {})
+    calls_before = fake.history_calls
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == calls_before + 1  # unmarked ERROR reconciled again

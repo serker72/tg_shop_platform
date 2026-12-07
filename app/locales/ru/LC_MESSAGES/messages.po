@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 19:41+0300\n"
+"POT-Creation-Date: 2026-12-07 20:29+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -1588,6 +1588,9 @@ msgstr "Перенести в раздел"
 msgid "Переопределения: {rub} / {usd} / {eur}"
 msgstr "Переопределения: {rub} / {usd} / {eur}"
 
+msgid "Переподхватить вывод (re-claim)"
+msgstr "Переподхватить вывод (re-claim)"
+
 msgid "Период"
 msgstr "Период"
 
@@ -1745,6 +1748,9 @@ msgstr "Пополнение баланса"
 
 msgid "Пополнение сейчас недоступно."
 msgstr "Пополнение сейчас недоступно."
+
+msgid "Пополнение уже зачислено."
+msgstr "Пополнение уже зачислено."
 
 msgid "Пополнение уже обрабатывается…"
 msgstr "Пополнение уже обрабатывается…"

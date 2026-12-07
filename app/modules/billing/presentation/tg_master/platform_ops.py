@@ -508,6 +508,53 @@ async def on_retry_withdraw(callback: Any, widget: Any, manager: DialogManager) 
     await manager.switch_to(BinanceOpsSG.withdraw_confirm)
 
 
+async def on_reclaim_withdraw(callback: Any, widget: Any, manager: DialogManager) -> None:
+    """C3-6: UI re-claim of a hung RETRYING withdraw (stale lease, worker crash).
+
+    Restores the STORED operation params (never the screen's current ones -
+    cycle-2 Gr.3 invariant) and reuses the SAME withdrawOrderId; the service
+    claim stays stale-only (a fresh RETRYING is refused as a duplicate).
+    """
+    if not _allowed(manager):
+        return
+    data = manager.dialog_data
+    if not data.get("bo_op"):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
+    service = await _service(manager)
+    op = await service.get_operation(UUID(data["bo_op"]))
+    if op is None or op.op_type != "withdraw" or op.status != "RETRYING":
+        data["bo_result"] = _("Операция не найдена.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
+    stored = dict(op.params or {})
+    entry = next(
+        (
+            r
+            for r in await service.list_allowlist()
+            if r.coin == stored.get("coin")
+            and r.network == stored.get("network")
+            and r.address == stored.get("address")
+        ),
+        None,
+    )
+    if entry is None:
+        data["bo_result"] = _("Адрес не входит в allowlist.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
+    # the confirm screen must show exactly the STORED params that execute
+    data["bo_op"] = op.id.hex
+    data["bo_coin"] = stored.get("coin")
+    data["bo_network"] = stored.get("network")
+    data["bo_amount"] = stored.get("amount")
+    data["bo_address_id"] = str(entry.id)
+    data.pop("bo_error_op", None)
+    data["bo_can_retry"] = False
+    _log.info("binance_withdraw_reclaim", op_id=data["bo_op"], actor=actor_id(manager) or 0)
+    await manager.switch_to(BinanceOpsSG.withdraw_confirm)
+
+
 async def convert_coin_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
         return {"text": _(_DENY), "can_edit": False, "items": []}
@@ -618,12 +665,19 @@ async def balances_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict
 
 async def result_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
-        return {"text": _(_DENY), "can_status": False, "can_retry": False}
+        return {"text": _(_DENY), "can_status": False, "can_retry": False, "can_reclaim": False}
     data = dialog_manager.dialog_data
+    can_reclaim = False
+    if data.get("bo_op") and data.get("bo_last_type") == "withdraw":
+        try:
+            can_reclaim = await (await _service(dialog_manager)).is_reclaimable(UUID(data["bo_op"]))
+        except (TypeError, ValueError):
+            can_reclaim = False
     return {
         "text": str(data.get("bo_result", "")),
         "can_status": bool(data.get("bo_op")) and data.get("bo_last_type") == "withdraw",
         "can_retry": bool(data.get("bo_can_retry")) and bool(data.get("bo_op")),
+        "can_reclaim": can_reclaim,
     }
 
 
@@ -842,6 +896,12 @@ def binance_ops_dialog() -> Dialog:
                 id="bo_retry",
                 on_click=on_retry_withdraw,
                 when="can_retry",
+            ),
+            Button(
+                Format(_("Переподхватить вывод (re-claim)")),
+                id="bo_reclaim",
+                on_click=on_reclaim_withdraw,
+                when="can_reclaim",
             ),
             back,
             state=BinanceOpsSG.result,

@@ -252,7 +252,8 @@ async def test_parallel_submit_single_credit(
     clean_db: AsyncEngine,
 ) -> None:
     """fix-1 TP3: two concurrent submits of the same txid (double-click across
-    workers) - exactly ONE credit, the loser gets already_used/pending."""
+    workers) - exactly ONE credit; the loser gets already_credited (W3: the
+    same txid already credited) or already_used/pending."""
     seed = await _seed(maker)
     fake = FakeBinance()
     payment = await _deposit(maker, seed, fake, monkeypatch)
@@ -271,8 +272,107 @@ async def test_parallel_submit_single_credit(
 
     results = await asyncio.gather(_one(), _one())
     assert results.count("paid") == 1
-    assert all(r in ("paid", "already_used", "pending") for r in results)
+    assert all(r in ("paid", "already_credited", "already_used", "pending") for r in results)
     async with maker() as session:
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.reference == f"payment:{payment.id}")
+            )
+        ) == 1
+    await _cleanup_outbox(clean_db, payment.id)
+
+
+async def test_submit_lost_claim_paid_shows_credited(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """W3 cosmetic (01b): the loser of a parallel claim sees the CREDITED
+    status for the same txid, not 'already used' / 'awaiting confirmations'."""
+    seed = await _seed(maker)
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    fake.records["txw"] = _record(payment, "txw")
+    winner_fake = FakeBinance()
+    winner_fake.records["txw"] = dict(fake.records["txw"])
+    original_find = fake.find_deposit
+
+    async def _racing_find(txid: str) -> dict[str, Any] | None:
+        # a parallel winner credits the SAME payment while our hisrec runs
+        async with maker() as session:
+            service = BinanceTopupService(
+                session,
+                outbox=build_outbox_broker(cast("Any", session.bind)),
+                audit=SqlAuditLogger(),
+            )
+            assert (
+                await service.submit_txid(
+                    seed.tenant_id, seed.customer_id, payment.id, txid, provider=winner_fake
+                )
+                == "paid"
+            )
+        return await original_find(txid)
+
+    monkeypatch.setattr(fake, "find_deposit", _racing_find)
+    assert await _submit(maker, seed, payment, fake, "txw") == "already_credited"
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID"
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.reference == f"payment:{payment.id}")
+            )
+        ) == 1
+    await _cleanup_outbox(clean_db, payment.id)
+
+
+async def test_submit_confirm_refused_paid_not_pending(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """W3 cosmetic (01b): claim won, but confirm_paid refuses because a winner
+    already credited the payment - the answer is 'already_credited', never
+    'pending' (awaiting confirmations)."""
+    seed = await _seed(maker)
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    fake.records["txl"] = _record(payment, "txl")
+    async with maker() as session:
+        service = BinanceTopupService(
+            session,
+            outbox=build_outbox_broker(cast("Any", session.bind)),
+            audit=SqlAuditLogger(),
+        )
+
+        original_confirm = service._topup.confirm_paid
+
+        async def _late_winner(payment_id: UUID, *, invoice: InvoiceInfo) -> bool:
+            async with maker() as other:
+                winner = TopupService(
+                    other,
+                    outbox=build_outbox_broker(cast("Any", other.bind)),
+                    audit=SqlAuditLogger(),
+                )
+                assert await winner.confirm_paid(payment_id, invoice=invoice)
+            # the REAL confirm_paid now refuses (already PAID) and refreshes
+            # the identity map via populate_existing - exactly like production
+            return await original_confirm(payment_id, invoice=invoice)
+
+        monkeypatch.setattr(service._topup, "confirm_paid", _late_winner)
+        result = await service.submit_txid(
+            seed.tenant_id, seed.customer_id, payment.id, "txl", provider=fake
+        )
+    assert result == "already_credited"
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID"
         assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
         assert (
             await session.scalar(

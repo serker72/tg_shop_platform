@@ -126,14 +126,35 @@
   БЕЗ вызова history: пустая history в этот момент не доказывает неполучение apply.
   Пустая history считается безопасной только для ERROR; протухшая RETRYING сначала
   гасится в ERROR (fenced UPDATE), затем новый UUID допускается.
-- **Ручной re-claim зависшей RETRYING (C3-6, UI-кнопки нет)**: если воркер умер после
-  claim, операция висит в RETRYING. Через RETRY_CLAIM_STALE_SECONDS=180с повторный
-  retry с ТЕМ ЖЕ withdrawOrderId автоматически пере-клеимит её (lease). Вручную:
+- **Re-claim зависшей RETRYING (C3-6, followup W3: UI-кнопка есть)**: если воркер умер
+  после claim, операция висит в RETRYING. Через RETRY_CLAIM_STALE_SECONDS=180с на
+  экране результата появляется кнопка «Переподхватить вывод (re-claim)» (structlog
+  `binance_withdraw_reclaim`): она восстанавливает STORED-параметры операции
+  (amount/coin/network/адрес allowlist — никогда не текущие параметры экрана) и
+  ведёт в подтверждение с ТЕМ ЖЕ withdrawOrderId; серверный claim остаётся
+  stale-only. Свежая RETRYING кнопку не показывает, forged-клик отклоняется
+  claim'ом (duplicate_operation). Аварийная SQL-процедура сохраняется:
   1) сверить GET /sapi/v1/capital/withdraw/history?withdrawOrderId=<uuid>; 2) если
   запись найдена — обновить статус реестра по истории (повторный apply запрещён);
   3) если пуста и прошло >180с — `UPDATE binance_operations SET status='ERROR',
   updated_at=now() WHERE id='<uuid>' AND status='RETRYING' AND updated_at <
   now()-interval '180 seconds'`, затем повторить операцию с тем же id из UI.
+- **Fencing финальных записей retry (C3-2, followup W3)**: терминальные UPDATE
+  retry-пути выполняются с условием `WHERE status='RETRYING'`; «оживший» воркер
+  после stale re-claim не затирает состояние новой попытки (rowcount=0 → no-op,
+  structlog `binance_op_fence_noop`). Аудит пишет историю попыток честно в любом
+  случае. Обычный apply-путь не fence-ится (там guard — PK).
+- **Guard-скан и кэш-маркер (C3-7, followup W3)**: фильтр таргета в guard выполняется
+  в SQL (partial expression index `ix_binance_operations_withdraw_guard`, ревизия
+  `binance_guard_perf`: ключи (params->>'coin'), (params->>'network'),
+  (params->>'address'), predicate op_type='withdraw' AND status IN
+  ('CREATED','ERROR','RETRYING')). ERROR, сверенная с ПУСТОЙ history, помечается
+  `params.reconciled_empty=true` — повторные history-вызовы по ней не делаются;
+  маркер снимается при каждом re-claim (повторный apply мог дойти до Binance).
+- **Косметика 01b (followup W3)**: проигравший параллельный submit txid, чей платёж
+  уже зачислен победителем (тот же txid), видит «Пополнение уже зачислено.»
+  (результат `already_credited`, structlog `binance_submit_already_credited`),
+  а не «ожидает подтверждений».
 - **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
   destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
 - **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,

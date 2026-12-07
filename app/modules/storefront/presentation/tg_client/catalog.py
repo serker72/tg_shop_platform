@@ -1773,6 +1773,7 @@ def build_catalog_router(
             await _restore_txid_marker(bot_id, customer_id, raw)
         texts = {
             "paid": _("Баланс пополнен!"),
+            "already_credited": _("Пополнение уже зачислено."),
             "pending": _("Транзакция найдена, ожидает подтверждений…"),
             "already_used": _("Этот txid уже использован."),
             "mismatch": _("Сумма, монета или адрес не совпадают с платежом."),

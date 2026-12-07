@@ -322,6 +322,19 @@ class BinanceOperation(BusinessEntity, Base):
     withdraw|redeem|convert (params JSONB); no FKs - platform level."""
 
     __tablename__ = "binance_operations"
+    __table_args__ = (
+        # C3-7: serves the SQL target filter of the withdraw() in-flight guard
+        # (migration binance_guard_perf; expressions + partial predicate).
+        Index(
+            "ix_binance_operations_withdraw_guard",
+            text("(params->>'coin')"),
+            text("(params->>'network')"),
+            text("(params->>'address')"),
+            postgresql_where=text(
+                "op_type = 'withdraw' AND status IN ('CREATED', 'ERROR', 'RETRYING')"
+            ),
+        ),
+    )
 
     op_type: Mapped[str] = mapped_column(Text, nullable=False)
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)

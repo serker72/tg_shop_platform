@@ -734,7 +734,11 @@ class BinanceTopupService:
             .execution_options(populate_existing=True)
         )
         if locked is None or locked.status != "PENDING":
-            return "already_used" if locked is not None and locked.status == "PAID" else "expired"
+            if locked is not None and locked.status == "PAID":
+                # 01b cosmetic: the SAME txid already credited by a parallel
+                # winner/polling - show the credited status, not a refusal.
+                return "already_credited" if locked.external_id == txid else "already_used"
+            return "expired"
         locked.external_id = txid
         try:
             await self._session.commit()
@@ -759,6 +763,15 @@ class BinanceTopupService:
                     crypto_amount=str(locked.crypto_amount),
                     status=fresh.status if fresh is not None else None,
                 )
+                if fresh is not None and fresh.status == "PAID":
+                    # 01b cosmetic: a parallel winner already credited this
+                    # payment - never show "awaiting confirmations".
+                    _log.info(
+                        "binance_submit_already_credited",
+                        payment_id=str(payment.id),
+                        txid=txid,
+                    )
+                    return "already_credited"
                 return "expired" if fresh is not None and fresh.status == "EXPIRED" else "pending"
             return "paid"
         if verdict == "FAILED":

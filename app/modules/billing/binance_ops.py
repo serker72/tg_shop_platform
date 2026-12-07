@@ -87,6 +87,22 @@ class BinanceOpsService:
     async def get_allowlist_entry(self, entry_id: UUID) -> WithdrawAddress | None:
         return await self._session.get(WithdrawAddress, entry_id)
 
+    async def get_operation(self, operation_id: UUID) -> BinanceOperation | None:
+        return await self._session.get(BinanceOperation, operation_id)
+
+    async def is_reclaimable(self, operation_id: UUID) -> bool:
+        """C3-6: a withdraw RETRYING claim whose lease expired (worker crash)
+        may be re-claimed from the UI; a fresh claim is still in flight."""
+        found = await self._session.scalar(
+            select(BinanceOperation.id).where(
+                BinanceOperation.id == operation_id,
+                BinanceOperation.op_type == "withdraw",
+                BinanceOperation.status == "RETRYING",
+                BinanceOperation.updated_at < func.now() - _LEASE_INTERVAL,
+            )
+        )
+        return found is not None
+
     async def add_allowlist(
         self,
         *,
@@ -231,13 +247,41 @@ class BinanceOpsService:
         result: dict[str, Any],
         external_id: str | None,
         audit_result: str,
+        expect_status: str | None = None,
     ) -> None:
         row = await self._session.get(BinanceOperation, op.id)
         if row is None:
             row = op
-        row.status = status
-        row.result = result
-        row.external_id = external_id
+        if expect_status is not None:
+            # C3-2 fencing: the final write lands ONLY if the row still holds
+            # our claim status; a revived stale worker must not overwrite the
+            # state a newer claim wrote. The audit still records the attempt.
+            fenced: Any = await self._session.execute(
+                update(BinanceOperation)
+                .where(
+                    BinanceOperation.id == op.id,
+                    BinanceOperation.status == expect_status,
+                )
+                .values(
+                    status=status,
+                    result=result,
+                    external_id=external_id,
+                    updated_at=func.now(),
+                )
+            )
+            if fenced.rowcount == 0:
+                _log.warning(
+                    "binance_op_fence_noop",
+                    action=action,
+                    order_id=str(op.id),
+                    expected=expect_status,
+                    attempted=status,
+                )
+            await self._session.refresh(row)
+        else:
+            row.status = status
+            row.result = result
+            row.external_id = external_id
         if audit_result == "error":
             _log.warning(
                 "binance_op_error",
@@ -318,17 +362,21 @@ class BinanceOpsService:
                     select(BinanceOperation).where(
                         BinanceOperation.op_type == "withdraw",
                         BinanceOperation.status.in_(("CREATED", "ERROR", "RETRYING")),
+                        # C3-7: target filter in SQL (expression partial index
+                        # ix_binance_operations_withdraw_guard), not in Python.
+                        BinanceOperation.params["coin"].astext == coin,
+                        BinanceOperation.params["network"].astext == network,
+                        BinanceOperation.params["address"].astext == address,
                     )
                 )
             ).all()
             lease_cutoff = func.now() - _LEASE_INTERVAL
             for prev in pending:
                 p = prev.params or {}
-                if (p.get("coin"), p.get("network"), p.get("address")) != (
-                    coin,
-                    network,
-                    address,
-                ):
+                # C3-7: an ERROR already reconciled against an EMPTY history
+                # carries a marker (cleared on every re-claim) - no repeat
+                # history calls for the same dead UUID.
+                if prev.status == "ERROR" and p.get("reconciled_empty"):
                     continue
                 # C3-1: a fresh in-flight attempt (CREATED before/during apply,
                 # or another worker's active RETRYING claim) blocks a NEW id
@@ -379,8 +427,16 @@ class BinanceOpsService:
                             BinanceOperation.status == "RETRYING",
                             BinanceOperation.updated_at < lease_cutoff,
                         )
-                        .values(status="ERROR", updated_at=func.now())
+                        .values(
+                            status="ERROR",
+                            updated_at=func.now(),
+                            params={**p, "reconciled_empty": True},
+                        )
                     )
+                    await self._session.commit()
+                elif prev.status == "ERROR":
+                    # C3-7 cache marker: this ERROR was just reconciled empty.
+                    prev.params = {**p, "reconciled_empty": True}
                     await self._session.commit()
         except (DomainError, ProviderError) as exc:
             await self._audit_refusal(
@@ -397,7 +453,13 @@ class BinanceOpsService:
         return await self._submit_withdraw(op, params=params, actor=actor, provider=provider)
 
     async def _submit_withdraw(
-        self, op: BinanceOperation, *, params: dict[str, Any], actor: int, provider: Any
+        self,
+        op: BinanceOperation,
+        *,
+        params: dict[str, Any],
+        actor: int,
+        provider: Any,
+        expect_status: str | None = None,
     ) -> BinanceOperation:
         try:
             result = await provider.withdraw_apply(
@@ -417,6 +479,7 @@ class BinanceOpsService:
                 result={"error": str(exc)},
                 external_id=None,
                 audit_result="error",
+                expect_status=expect_status,
             )
             raise
         await self._finish(
@@ -427,6 +490,7 @@ class BinanceOpsService:
             result=result,
             external_id=str(result["id"]),
             audit_result="success",
+            expect_status=expect_status,
         )
         return op
 
@@ -465,8 +529,13 @@ class BinanceOpsService:
                     ),
                 ),
             )
-            # bulk UPDATE bypasses the client-side onupdate: set explicitly
-            .values(status="RETRYING", updated_at=func.now())
+            # bulk UPDATE bypasses the client-side onupdate: set explicitly.
+            # C3-7: a re-claim may re-apply -> drop the empty-history marker.
+            .values(
+                status="RETRYING",
+                updated_at=func.now(),
+                params=BinanceOperation.params.op("-")(text("'reconciled_empty'")),
+            )
         )
         await self._session.commit()
         if claimed.rowcount == 0:
@@ -493,6 +562,7 @@ class BinanceOpsService:
                 result={"error": str(exc)},
                 external_id=None,
                 audit_result="error",
+                expect_status="RETRYING",
             )
             raise
         if records:
@@ -505,6 +575,7 @@ class BinanceOpsService:
                 result=records[0],
                 external_id=str(records[0].get("id") or "") or None,
                 audit_result=_audit_result_for(status),
+                expect_status="RETRYING",
             )
             raise DomainError(
                 "Operation found on Binance; status refreshed, resubmit blocked",
@@ -542,8 +613,24 @@ class BinanceOpsService:
             if amount < minimum:
                 raise ValidationError("Amount below network minimum", code="below_minimum")
         except (DomainError, ProviderError) as exc:
-            row.status = "ERROR"  # release the claim: a later retry stays possible
-            row.result = {"error": str(exc)}
+            # Release the claim FENCED (C3-2): a later retry stays possible,
+            # but a stale worker never overwrites a newer claim's state.
+            released: Any = await self._session.execute(
+                update(BinanceOperation)
+                .where(
+                    BinanceOperation.id == op_id,
+                    BinanceOperation.status == "RETRYING",
+                )
+                .values(status="ERROR", result={"error": str(exc)}, updated_at=func.now())
+            )
+            if released.rowcount == 0:
+                _log.warning(
+                    "binance_op_fence_noop",
+                    action="binance_withdraw",
+                    order_id=str(op_id),
+                    expected="RETRYING",
+                    attempted="ERROR",
+                )
             await self._session.commit()
             await self._audit_refusal(
                 action="binance_withdraw",
@@ -555,7 +642,11 @@ class BinanceOpsService:
             )
             raise
         return await self._submit_withdraw(
-            row, params=submit_params, actor=actor, provider=provider
+            row,
+            params=submit_params,
+            actor=actor,
+            provider=provider,
+            expect_status="RETRYING",
         )
 
     async def refresh_withdraw_status(
