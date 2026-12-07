@@ -890,6 +890,13 @@ async def test_new_uuid_guard_reconciles_previous_error(
             provider=fake,
         )
         assert op.status == "SUBMITTED"  # empty history -> new id allowed
+    # R3b: mature the marker so the skip branch is exercised
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
     another_id = uuid4()
     fake.history = [{"id": "w9", "status": 6}]
     calls_before = fake.history_calls
@@ -1824,6 +1831,13 @@ async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[Async
     async with maker() as session:
         prev = await session.get(BinanceOperation, op_id)
         assert prev is not None and prev.params.get("reconciled_empty") is True
+    # R3b: the marker is trusted only after the hisrec lag window passed
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
     async with maker() as session:
         await BinanceOpsService(session).withdraw(
             operation_id=uuid4(),
@@ -1908,3 +1922,196 @@ async def test_reclaim_clears_empty_marker(maker: async_sessionmaker[AsyncSessio
             provider=fake,
         )
     assert fake.history_calls == calls_before + 1  # unmarked ERROR reconciled again
+
+
+async def test_stale_worker_cannot_clobber_fresh_claim(
+    maker: async_sessionmaker[AsyncSession], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """W3-fix R1/R5: W1 revived while W2's re-claim is STILL in flight - the
+    claim-generation fence (updated_at) no-ops W1's terminal write."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+
+    class _W1Stale(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            # age W1's own claim, then W2 re-claims and stays IN FLIGHT
+            await _set_status(
+                maker,
+                op_id,
+                "UPDATE binance_operations SET updated_at=now()-interval '10 minutes' "
+                "WHERE id = CAST(:i AS uuid)",
+            )
+            await _set_status(
+                maker,
+                op_id,
+                "UPDATE binance_operations SET status='RETRYING', updated_at=now() "
+                "WHERE id = CAST(:i AS uuid)",
+            )
+            return []
+
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=op_id,
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=_W1Stale(),
+        )
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None
+        assert op.status == "RETRYING"  # W2's live claim untouched
+        assert op.external_id is None
+        assert op.result == {"error": "Binance HTTP 400"}  # W1 result NOT written
+    assert "binance_op_fence_noop" in capsys.readouterr().out
+
+
+async def test_guard_marker_write_is_fenced(maker: async_sessionmaker[AsyncSession]) -> None:
+    """W3-fix R2: a re-claim during the history call makes the marker UPDATE
+    no-op (status fence) and the new UUID is refused as in_progress."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+
+    class _ReclaimDuringHistory(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            await _set_status(
+                maker,
+                op_id,
+                "UPDATE binance_operations SET status='RETRYING', updated_at=now(), "
+                "params = params - 'reconciled_empty' WHERE id = CAST(:i AS uuid)",
+            )
+            return []
+
+    new_id = uuid4()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=new_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=_ReclaimDuringHistory(),
+            )
+        assert exc.value.code == "in_progress"
+        assert await session.get(BinanceOperation, new_id) is None
+    async with maker() as session:
+        op = await session.get(BinanceOperation, op_id)
+        assert op is not None and op.status == "RETRYING"
+        assert "reconciled_empty" not in (op.params or {})
+
+
+async def test_retire_noop_blocks_new_uuid(maker: async_sessionmaker[AsyncSession]) -> None:
+    """W3-fix S3: a parallel re-claim refreshes the lease during the history
+    call - the stale-RETRYING retire no-ops and the new UUID is refused."""
+    fake = FakeOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET status='RETRYING', "
+        "updated_at=now()-interval '10 minutes' WHERE id = CAST(:i AS uuid)",
+    )
+
+    class _RefreshDuringHistory(FakeOps):
+        async def withdraw_history(self, withdraw_order_id: str) -> list[dict[str, Any]]:
+            await _set_status(
+                maker,
+                op_id,
+                "UPDATE binance_operations SET updated_at=now() WHERE id = CAST(:i AS uuid)",
+            )
+            return []
+
+    new_id = uuid4()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=new_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=_RefreshDuringHistory(),
+            )
+        assert exc.value.code == "in_progress"
+        assert await session.get(BinanceOperation, new_id) is None
+
+
+async def test_immature_marker_reconciles_again(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """W3-fix R3b: a YOUNG empty-history marker is not trusted - the guard
+    re-reconciles against history (hisrec lag window)."""
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET params = params || '{\"reconciled_empty\": true}'::jsonb "
+        "WHERE id = CAST(:i AS uuid)",
+    )
+    fake.history = []
+    async with maker() as session:
+        op = await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+        assert op.status == "SUBMITTED"
+    assert fake.history_calls == 1  # young marker -> history re-called
+
+
+async def test_ui_reclaim_forged_op_uuid(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W3-fix F2: a forged non-UUID bo_op is refused politely, no exception."""
+    async with maker() as session:
+        manager = SimpleNamespace(
+            dialog_data={"bo_op": "not-a-uuid", "bo_last_type": "withdraw"},
+            switch_to=AsyncMock(),
+            start_data={},
+        )
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            return BinanceOpsService(session)
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        await platform_ops.on_reclaim_withdraw(None, None, manager)
+        assert "Контекст операции потерян" in manager.dialog_data["bo_result"]
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.result)
+
+
+async def test_explain_guard_index_generic_plan(clean_db: AsyncEngine) -> None:
+    """W3-fix S5: the guard target filter uses the partial expression index
+    even under a GENERIC plan with bind parameters (purchase_pick precedent)."""
+    async with clean_db.connect() as connection:
+        await connection.execute(text("SET enable_seqscan = off"))
+        await connection.execute(text("SET plan_cache_mode = force_generic_plan"))
+        await connection.execute(
+            text(
+                "PREPARE guard_q(text,text,text) AS SELECT id FROM binance_operations "
+                "WHERE op_type='withdraw' AND status IN ('CREATED','ERROR','RETRYING') "
+                "AND params->>'coin'=$1 AND params->>'network'=$2 AND params->>'address'=$3"
+            )
+        )
+        rows = (
+            await connection.execute(text("EXPLAIN EXECUTE guard_q('BTC','BTC','ADDR-1')"))
+        ).all()
+    plan = "\n".join(str(row[0]) for row in rows)
+    assert "Index Scan" in plan, plan
+    assert "ix_binance_operations_withdraw_guard" in plan, plan

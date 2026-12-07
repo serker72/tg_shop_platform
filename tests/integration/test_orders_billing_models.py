@@ -18,8 +18,10 @@ from sqlalchemy import MetaData, Table, create_engine, text
 from app.modules.billing.models import (
     Balance,
     BalanceTransaction,
+    BinanceOperation,
     Payment,
     TenantPaymentSettings,
+    WithdrawAddress,
 )
 from app.modules.bot_manager.models import Bot, Customer, Proxy
 from app.modules.catalog.models import Product, ProductItem
@@ -49,6 +51,9 @@ TABLES = (
     "customers",
     "products",
     "product_items",
+    # W3-fix S4: the guard partial index must be indexdef-equal too
+    "binance_operations",
+    "addresses_withdraw",
 )
 MODELS = (
     Balance,
@@ -64,6 +69,8 @@ MODELS = (
     Customer,
     Product,
     ProductItem,
+    BinanceOperation,
+    WithdrawAddress,
 )
 
 
@@ -117,6 +124,8 @@ def test_billing_orders_model_check(migrated_scratch_db: tuple[str, Query]) -> N
     assert "UNIQUE" not in migrated_indexes["ix_order_items_product_item_id"]
     assert "WHERE" in migrated_indexes["ix_product_items_purchase_pick"]
     assert "is_published" in migrated_indexes["ix_product_items_purchase_pick"]
+    assert "WHERE" in migrated_indexes["ix_binance_operations_withdraw_guard"]
+    assert "RETRYING" in migrated_indexes["ix_binance_operations_withdraw_guard"]
     assert migrated_indexes == model_indexes
 
     def constraints(schema: str) -> dict[str, str]:

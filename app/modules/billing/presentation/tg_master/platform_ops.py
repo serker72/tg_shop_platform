@@ -522,8 +522,14 @@ async def on_reclaim_withdraw(callback: Any, widget: Any, manager: DialogManager
         data["bo_result"] = _("Контекст операции потерян, начните заново.")
         await manager.switch_to(BinanceOpsSG.result)
         return
+    try:
+        op_uuid = UUID(data["bo_op"])
+    except (TypeError, ValueError):
+        data["bo_result"] = _("Контекст операции потерян, начните заново.")
+        await manager.switch_to(BinanceOpsSG.result)
+        return
     service = await _service(manager)
-    op = await service.get_operation(UUID(data["bo_op"]))
+    op = await service.get_operation(op_uuid)
     if op is None or op.op_type != "withdraw" or op.status != "RETRYING":
         data["bo_result"] = _("Операция не найдена.")
         await manager.switch_to(BinanceOpsSG.result)

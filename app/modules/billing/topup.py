@@ -702,6 +702,10 @@ class BinanceTopupService:
         if payment is None or payment.provider != "binance":
             return "not_found"
         if payment.status == "PAID":
+            # W3-fix F1/S6: the SAME txid already credited (case-insensitive)
+            # - show the credited status, not "already used".
+            if str(payment.external_id or "").casefold() == txid.casefold():
+                return "already_credited"
             return "already_used"
         if payment.status != "PENDING":
             return "expired"
@@ -737,7 +741,14 @@ class BinanceTopupService:
             if locked is not None and locked.status == "PAID":
                 # 01b cosmetic: the SAME txid already credited by a parallel
                 # winner/polling - show the credited status, not a refusal.
-                return "already_credited" if locked.external_id == txid else "already_used"
+                if str(locked.external_id or "").casefold() == txid.casefold():
+                    _log.info(
+                        "binance_submit_already_credited",
+                        payment_id=str(payment.id),
+                        txid=txid,
+                    )
+                    return "already_credited"
+                return "already_used"
             return "expired"
         locked.external_id = txid
         try:

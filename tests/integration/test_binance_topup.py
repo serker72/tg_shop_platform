@@ -384,6 +384,34 @@ async def test_submit_confirm_refused_paid_not_pending(
     await _cleanup_outbox(clean_db, payment.id)
 
 
+async def test_resubmit_paid_same_txid_shows_credited(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """W3-fix F1/S6: a SEQUENTIAL resubmit of the already-credited txid (any
+    case) shows the credited status, consistent with the parallel loser."""
+    seed = await _seed(maker)
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    fake.records["txr"] = _record(payment, "txr")
+    assert await _submit(maker, seed, payment, fake, "txr") == "paid"
+    assert await _submit(maker, seed, payment, fake, "txr") == "already_credited"
+    assert await _submit(maker, seed, payment, fake, "TXR") == "already_credited"
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID"
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.reference == f"payment:{payment.id}")
+            )
+        ) == 1
+    await _cleanup_outbox(clean_db, payment.id)
+
+
 async def test_duplicate_txid_second_tenant_rejected(
     maker: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,

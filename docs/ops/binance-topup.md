@@ -139,18 +139,23 @@
   3) если пуста и прошло >180с — `UPDATE binance_operations SET status='ERROR',
   updated_at=now() WHERE id='<uuid>' AND status='RETRYING' AND updated_at <
   now()-interval '180 seconds'`, затем повторить операцию с тем же id из UI.
-- **Fencing финальных записей retry (C3-2, followup W3)**: терминальные UPDATE
-  retry-пути выполняются с условием `WHERE status='RETRYING'`; «оживший» воркер
-  после stale re-claim не затирает состояние новой попытки (rowcount=0 → no-op,
-  structlog `binance_op_fence_noop`). Аудит пишет историю попыток честно в любом
-  случае. Обычный apply-путь не fence-ится (там guard — PK).
+- **Fencing финальных записей retry (C3-2, followup W3; W3-fix R1)**: терминальные
+  UPDATE retry-пути выполняются с условием `WHERE status='RETRYING' AND
+  updated_at=<время claim>` (поколение claim захватывается через RETURNING);
+  «оживший» воркер не затирает ни состояние новой попытки, ни её ЖИВОЙ claim
+  (rowcount=0 → no-op, structlog `binance_op_fence_noop`). Аудит пишет историю
+  попыток честно в любом случае. Обычный apply-путь не fence-ится (там guard — PK).
 - **Guard-скан и кэш-маркер (C3-7, followup W3)**: фильтр таргета в guard выполняется
   в SQL (partial expression index `ix_binance_operations_withdraw_guard`, ревизия
   `binance_guard_perf`: ключи (params->>'coin'), (params->>'network'),
   (params->>'address'), predicate op_type='withdraw' AND status IN
   ('CREATED','ERROR','RETRYING')). ERROR, сверенная с ПУСТОЙ history, помечается
-  `params.reconciled_empty=true` — повторные history-вызовы по ней не делаются;
-  маркер снимается при каждом re-claim (повторный apply мог дойти до Binance).
+  `params.reconciled_empty=true` — повторные history-вызовы по ней не делаются
+  ТОЛЬКО после окна лага hisrec (RECONCILED_EMPTY_TRUST_SECONDS=600с от записи
+  ERROR, W3-fix R3b); молодой маркер переспрашивает history. Маркер снимается
+  при каждом re-claim (повторный apply мог дойти до Binance); запись маркера
+  fenced по status='ERROR' (W3-fix R2), retire stale RETRYING при no-op отказывает
+  новому UUID с in_progress (W3-fix S3).
 - **Косметика 01b (followup W3)**: проигравший параллельный submit txid, чей платёж
   уже зачислен победителем (тот же txid), видит «Пополнение уже зачислено.»
   (результат `already_credited`, structlog `binance_submit_already_credited`),

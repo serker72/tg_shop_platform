@@ -13,6 +13,7 @@ additionally enforces the withdrawal allowlist and network minimums.
 from __future__ import annotations
 
 from contextlib import suppress
+from datetime import datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any, Final
 from uuid import UUID, uuid4
@@ -54,6 +55,12 @@ def _history_status(record: dict[str, Any]) -> str:
 #: A RETRYING claim older than this may be re-claimed (worker-crash lease).
 RETRY_CLAIM_STALE_SECONDS: Final = 180
 _LEASE_INTERVAL = text(f"interval '{RETRY_CLAIM_STALE_SECONDS} seconds'")
+
+#: W3-fix R3b: an empty-history marker is trusted only after this many seconds
+#: (Binance hisrec write-lag bound); a younger marker is re-reconciled.
+RECONCILED_EMPTY_TRUST_SECONDS: Final = 600
+_MARKER_TRUST_INTERVAL = text(f"interval '{RECONCILED_EMPTY_TRUST_SECONDS} seconds'")
+_EMPTY_MARKER_JSONB = text("""'{"reconciled_empty": true}'::jsonb""")
 
 
 def quantize_amount(coin: str, amount: Decimal) -> Decimal:
@@ -248,20 +255,25 @@ class BinanceOpsService:
         external_id: str | None,
         audit_result: str,
         expect_status: str | None = None,
+        expect_updated_at: datetime | None = None,
     ) -> None:
         row = await self._session.get(BinanceOperation, op.id)
         if row is None:
             row = op
         if expect_status is not None:
             # C3-2 fencing: the final write lands ONLY if the row still holds
-            # our claim status; a revived stale worker must not overwrite the
+            # our claim status AND our claim generation (updated_at captured
+            # at claim time); a revived stale worker must not overwrite the
             # state a newer claim wrote. The audit still records the attempt.
+            fence = [
+                BinanceOperation.id == op.id,
+                BinanceOperation.status == expect_status,
+            ]
+            if expect_updated_at is not None:
+                fence.append(BinanceOperation.updated_at == expect_updated_at)
             fenced: Any = await self._session.execute(
                 update(BinanceOperation)
-                .where(
-                    BinanceOperation.id == op.id,
-                    BinanceOperation.status == expect_status,
-                )
+                .where(*fence)
                 .values(
                     status=status,
                     result=result,
@@ -377,7 +389,16 @@ class BinanceOpsService:
                 # carries a marker (cleared on every re-claim) - no repeat
                 # history calls for the same dead UUID.
                 if prev.status == "ERROR" and p.get("reconciled_empty"):
-                    continue
+                    # R3b: trust the marker only once the hisrec lag window
+                    # passed; a young marker is re-reconciled below.
+                    matured = await self._session.scalar(
+                        select(BinanceOperation.id).where(
+                            BinanceOperation.id == prev.id,
+                            BinanceOperation.updated_at < func.now() - _MARKER_TRUST_INTERVAL,
+                        )
+                    )
+                    if matured is not None:
+                        continue
                 # C3-1: a fresh in-flight attempt (CREATED before/during apply,
                 # or another worker's active RETRYING claim) blocks a NEW id
                 # unconditionally: empty history is NOT proof of non-delivery
@@ -420,7 +441,7 @@ class BinanceOpsService:
                 # RETRYING claim is retired to ERROR (fenced) so a later same-id
                 # retry re-claims cleanly; the new id may then proceed.
                 if prev.status == "RETRYING":
-                    await self._session.execute(
+                    retired: Any = await self._session.execute(
                         update(BinanceOperation)
                         .where(
                             BinanceOperation.id == prev.id,
@@ -430,13 +451,33 @@ class BinanceOpsService:
                         .values(
                             status="ERROR",
                             updated_at=func.now(),
-                            params={**p, "reconciled_empty": True},
+                            params=BinanceOperation.params.op("||")(_EMPTY_MARKER_JSONB),
                         )
                     )
+                    if retired.rowcount == 0:
+                        # S3: a parallel re-claim refreshed the lease during
+                        # the history call - the target is in flight again.
+                        raise DomainError(
+                            "A withdraw of this target is in flight", code="in_progress"
+                        )
                     await self._session.commit()
                 elif prev.status == "ERROR":
-                    # C3-7 cache marker: this ERROR was just reconciled empty.
-                    prev.params = {**p, "reconciled_empty": True}
+                    # C3-7 cache marker, FENCED (R2): SQL-side jsonb concat,
+                    # never a blind ORM read-modify-write; updated_at is NOT
+                    # bumped (bulk UPDATE) so R3b maturity is measured from
+                    # the ERROR write (~apply time), not from reconciliation.
+                    marked: Any = await self._session.execute(
+                        update(BinanceOperation)
+                        .where(
+                            BinanceOperation.id == prev.id,
+                            BinanceOperation.status == "ERROR",
+                        )
+                        .values(params=BinanceOperation.params.op("||")(_EMPTY_MARKER_JSONB))
+                    )
+                    if marked.rowcount == 0:
+                        raise DomainError(
+                            "A withdraw of this target is in flight", code="in_progress"
+                        )
                     await self._session.commit()
         except (DomainError, ProviderError) as exc:
             await self._audit_refusal(
@@ -460,6 +501,7 @@ class BinanceOpsService:
         actor: int,
         provider: Any,
         expect_status: str | None = None,
+        expect_updated_at: datetime | None = None,
     ) -> BinanceOperation:
         try:
             result = await provider.withdraw_apply(
@@ -480,6 +522,7 @@ class BinanceOpsService:
                 external_id=None,
                 audit_result="error",
                 expect_status=expect_status,
+                expect_updated_at=expect_updated_at,
             )
             raise
         await self._finish(
@@ -491,6 +534,7 @@ class BinanceOpsService:
             external_id=str(result["id"]),
             audit_result="success",
             expect_status=expect_status,
+            expect_updated_at=expect_updated_at,
         )
         return op
 
@@ -536,9 +580,13 @@ class BinanceOpsService:
                 updated_at=func.now(),
                 params=BinanceOperation.params.op("-")(text("'reconciled_empty'")),
             )
+            # R1: capture OUR claim generation - every fenced terminal write
+            # below must match this exact updated_at, not just the status.
+            .returning(BinanceOperation.updated_at)
         )
+        claim_ts = claimed.scalar_one_or_none()
         await self._session.commit()
-        if claimed.rowcount == 0:
+        if claim_ts is None:
             await self._audit_refusal(
                 action="binance_withdraw",
                 actor=actor,
@@ -563,6 +611,7 @@ class BinanceOpsService:
                 external_id=None,
                 audit_result="error",
                 expect_status="RETRYING",
+                expect_updated_at=claim_ts,
             )
             raise
         if records:
@@ -576,6 +625,7 @@ class BinanceOpsService:
                 external_id=str(records[0].get("id") or "") or None,
                 audit_result=_audit_result_for(status),
                 expect_status="RETRYING",
+                expect_updated_at=claim_ts,
             )
             raise DomainError(
                 "Operation found on Binance; status refreshed, resubmit blocked",
@@ -620,6 +670,7 @@ class BinanceOpsService:
                 .where(
                     BinanceOperation.id == op_id,
                     BinanceOperation.status == "RETRYING",
+                    BinanceOperation.updated_at == claim_ts,
                 )
                 .values(status="ERROR", result={"error": str(exc)}, updated_at=func.now())
             )
@@ -647,6 +698,7 @@ class BinanceOpsService:
             actor=actor,
             provider=provider,
             expect_status="RETRYING",
+            expect_updated_at=claim_ts,
         )
 
     async def refresh_withdraw_status(
