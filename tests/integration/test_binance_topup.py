@@ -72,10 +72,18 @@ class FakeBinance:
         return {"address": self.address, "tag": self.memo}
 
     async def find_deposit(self, txid: str) -> dict[str, Any] | None:
-        return self.records.get(txid)
+        # the real hisrec txId filter is case-insensitive for hex txids
+        # (W3-fix2 I3: submit normalizes to lower before the API call)
+        for key, record in self.records.items():
+            if key.lower() == txid.lower():
+                return record
+        return None
 
     async def get_invoice(self, external_id: str) -> InvoiceInfo:
-        record = self.records.get(external_id)
+        record = next(
+            (v for k, v in self.records.items() if k.lower() == external_id.lower()),
+            None,
+        )
         if record is None:
             raise ProviderRejectedError("Binance deposit not found")
         normalized = {
@@ -401,6 +409,46 @@ async def test_resubmit_paid_same_txid_shows_credited(
     async with maker() as session:
         row = await session.get(Payment, payment.id)
         assert row is not None and row.status == "PAID"
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(BalanceTransaction)
+                .where(BalanceTransaction.reference == f"payment:{payment.id}")
+            )
+        ) == 1
+    await _cleanup_outbox(clean_db, payment.id)
+
+
+async def test_txid_case_normalized_single_claim(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    clean_db: AsyncEngine,
+) -> None:
+    """W3-fix2 I3: the same txid in different case normalizes to ONE canonical
+    claim - exactly one credit even under a parallel double submit."""
+    seed = await _seed(maker)
+    fake = FakeBinance()
+    payment = await _deposit(maker, seed, fake, monkeypatch)
+    fake.records["txc"] = _record(payment, "txc")
+
+    async def _one(tx: str) -> str:
+        async with maker() as session:
+            service = BinanceTopupService(
+                session,
+                outbox=build_outbox_broker(cast("Any", session.bind)),
+                audit=SqlAuditLogger(),
+            )
+            return await service.submit_txid(
+                seed.tenant_id, seed.customer_id, payment.id, tx, provider=fake
+            )
+
+    results = await asyncio.gather(_one("txc"), _one("TXC"))
+    assert results.count("paid") == 1
+    assert all(r in ("paid", "already_credited", "already_used") for r in results)
+    async with maker() as session:
+        row = await session.get(Payment, payment.id)
+        assert row is not None and row.status == "PAID" and row.external_id == "txc"
         assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
         assert (
             await session.scalar(

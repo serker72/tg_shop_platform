@@ -56,11 +56,22 @@ def _history_status(record: dict[str, Any]) -> str:
 RETRY_CLAIM_STALE_SECONDS: Final = 180
 _LEASE_INTERVAL = text(f"interval '{RETRY_CLAIM_STALE_SECONDS} seconds'")
 
-#: W3-fix R3b: an empty-history marker is trusted only after this many seconds
-#: (Binance hisrec write-lag bound); a younger marker is re-reconciled.
+#: W3-fix2 I1/I2: maturity of an empty-history marker is FROZEN at the moment
+#: of the empty reconciliation (updated_at < now() - this interval THEN); the
+#: guard skips repeat history calls only for a mature marker.
 RECONCILED_EMPTY_TRUST_SECONDS: Final = 600
 _MARKER_TRUST_INTERVAL = text(f"interval '{RECONCILED_EMPTY_TRUST_SECONDS} seconds'")
-_EMPTY_MARKER_JSONB = text("""'{"reconciled_empty": true}'::jsonb""")
+
+
+def _empty_marker_expr() -> Any:
+    """jsonb_build_object evaluated by PG against the OLD row: the maturity
+    flag reflects the lag window at reconciliation time, not at read time."""
+    return func.jsonb_build_object(
+        "reconciled_empty",
+        True,
+        "reconciled_empty_mature",
+        BinanceOperation.updated_at < func.now() - _MARKER_TRUST_INTERVAL,
+    )
 
 
 def quantize_amount(coin: str, amount: Decimal) -> Decimal:
@@ -385,20 +396,15 @@ class BinanceOpsService:
             lease_cutoff = func.now() - _LEASE_INTERVAL
             for prev in pending:
                 p = prev.params or {}
-                # C3-7: an ERROR already reconciled against an EMPTY history
-                # carries a marker (cleared on every re-claim) - no repeat
-                # history calls for the same dead UUID.
-                if prev.status == "ERROR" and p.get("reconciled_empty"):
-                    # R3b: trust the marker only once the hisrec lag window
-                    # passed; a young marker is re-reconciled below.
-                    matured = await self._session.scalar(
-                        select(BinanceOperation.id).where(
-                            BinanceOperation.id == prev.id,
-                            BinanceOperation.updated_at < func.now() - _MARKER_TRUST_INTERVAL,
-                        )
-                    )
-                    if matured is not None:
-                        continue
+                # C3-7/I1/I2: skip repeat history calls ONLY for a marker
+                # whose maturity was frozen TRUE at the empty reconciliation;
+                # an immature (or legacy flag-less) marker is re-reconciled.
+                if (
+                    prev.status == "ERROR"
+                    and p.get("reconciled_empty")
+                    and p.get("reconciled_empty_mature") is True
+                ):
+                    continue
                 # C3-1: a fresh in-flight attempt (CREATED before/during apply,
                 # or another worker's active RETRYING claim) blocks a NEW id
                 # unconditionally: empty history is NOT proof of non-delivery
@@ -451,7 +457,7 @@ class BinanceOpsService:
                         .values(
                             status="ERROR",
                             updated_at=func.now(),
-                            params=BinanceOperation.params.op("||")(_EMPTY_MARKER_JSONB),
+                            params=BinanceOperation.params.op("||")(_empty_marker_expr()),
                         )
                     )
                     if retired.rowcount == 0:
@@ -463,16 +469,19 @@ class BinanceOpsService:
                     await self._session.commit()
                 elif prev.status == "ERROR":
                     # C3-7 cache marker, FENCED (R2): SQL-side jsonb concat,
-                    # never a blind ORM read-modify-write; updated_at is NOT
-                    # bumped (bulk UPDATE) so R3b maturity is measured from
-                    # the ERROR write (~apply time), not from reconciliation.
+                    # never a blind ORM read-modify-write. Core UPDATE DOES
+                    # apply the column onupdate - pin updated_at explicitly so
+                    # the marker never bumps the lease/age of the row (I2).
                     marked: Any = await self._session.execute(
                         update(BinanceOperation)
                         .where(
                             BinanceOperation.id == prev.id,
                             BinanceOperation.status == "ERROR",
                         )
-                        .values(params=BinanceOperation.params.op("||")(_EMPTY_MARKER_JSONB))
+                        .values(
+                            params=BinanceOperation.params.op("||")(_empty_marker_expr()),
+                            updated_at=BinanceOperation.updated_at,
+                        )
                     )
                     if marked.rowcount == 0:
                         raise DomainError(
@@ -573,12 +582,15 @@ class BinanceOpsService:
                     ),
                 ),
             )
-            # bulk UPDATE bypasses the client-side onupdate: set explicitly.
-            # C3-7: a re-claim may re-apply -> drop the empty-history marker.
+            # Core UPDATE applies the column onupdate - set updated_at
+            # explicitly. C3-7: a re-claim may re-apply -> drop BOTH marker
+            # keys (empty flag + frozen maturity).
             .values(
                 status="RETRYING",
                 updated_at=func.now(),
-                params=BinanceOperation.params.op("-")(text("'reconciled_empty'")),
+                params=BinanceOperation.params.op("-")(text("'reconciled_empty'")).op("-")(
+                    text("'reconciled_empty_mature'")
+                ),
             )
             # R1: capture OUR claim generation - every fenced terminal write
             # below must match this exact updated_at, not just the status.

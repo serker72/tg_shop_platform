@@ -695,7 +695,9 @@ class BinanceTopupService:
         self, tenant_id: UUID, customer_id: UUID, payment_id: UUID, txid: str, *, provider: Any
     ) -> str:
         """Client txid submission: verify -> GLOBAL claim -> credit/pending."""
-        txid = txid.strip()
+        # W3-fix2 I3: canonical lower-case txid BEFORE any comparison/claim -
+        # the partial UNIQUE(provider, external_id) then sees one value per tx.
+        txid = txid.strip().lower()
         if not txid or len(txid) > 128:
             return "invalid"
         payment = await self._topup.get_payment(tenant_id, payment_id, customer_id)
@@ -705,6 +707,11 @@ class BinanceTopupService:
             # W3-fix F1/S6: the SAME txid already credited (case-insensitive)
             # - show the credited status, not "already used".
             if str(payment.external_id or "").casefold() == txid.casefold():
+                _log.info(
+                    "binance_submit_already_credited",
+                    payment_id=str(payment.id),
+                    txid=txid,
+                )
                 return "already_credited"
             return "already_used"
         if payment.status != "PENDING":

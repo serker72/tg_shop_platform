@@ -879,6 +879,13 @@ async def test_new_uuid_guard_reconciles_previous_error(
         assert await session.get(BinanceOperation, new_id) is None
     fake.fail_history = False
     fake.history = []
+    # I1/I2: age the ERROR before the empty reconciliation -> mature marker
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
     async with maker() as session:
         op = await BinanceOpsService(session).withdraw(
             operation_id=new_id,
@@ -890,13 +897,6 @@ async def test_new_uuid_guard_reconciles_previous_error(
             provider=fake,
         )
         assert op.status == "SUBMITTED"  # empty history -> new id allowed
-    # R3b: mature the marker so the skip branch is exercised
-    await _set_status(
-        maker,
-        op_id,
-        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
-        "WHERE id = CAST(:i AS uuid)",
-    )
     another_id = uuid4()
     fake.history = [{"id": "w9", "status": 6}]
     calls_before = fake.history_calls
@@ -1816,6 +1816,14 @@ async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[Async
     fake = _CountingOps()
     op_id = uuid4()
     await _seed_error_withdraw(maker, fake, op_id)
+    # I1/I2: maturity is frozen at reconciliation - age the ERROR BEFORE the
+    # empty check so the marker is written mature=true
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
     fake.history = []
     async with maker() as session:
         await BinanceOpsService(session).withdraw(
@@ -1830,14 +1838,11 @@ async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[Async
     assert fake.history_calls == 1
     async with maker() as session:
         prev = await session.get(BinanceOperation, op_id)
-        assert prev is not None and prev.params.get("reconciled_empty") is True
-    # R3b: the marker is trusted only after the hisrec lag window passed
-    await _set_status(
-        maker,
-        op_id,
-        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
-        "WHERE id = CAST(:i AS uuid)",
-    )
+        assert (
+            prev is not None
+            and prev.params.get("reconciled_empty") is True
+            and prev.params.get("reconciled_empty_mature") is True
+        )
     async with maker() as session:
         await BinanceOpsService(session).withdraw(
             operation_id=uuid4(),
@@ -2115,3 +2120,108 @@ async def test_explain_guard_index_generic_plan(clean_db: AsyncEngine) -> None:
     plan = "\n".join(str(row[0]) for row in rows)
     assert "Index Scan" in plan, plan
     assert "ix_binance_operations_withdraw_guard" in plan, plan
+
+
+async def test_marker_maturity_frozen_at_check(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """W3-fix2 I1/I2: a YOUNG ERROR reconciled empty gets mature=false; aging
+    the row afterwards does NOT mature it - history is re-called and the
+    marker rewritten with the CURRENT maturity."""
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 1
+    async with maker() as session:
+        prev = await session.get(BinanceOperation, op_id)
+        assert prev is not None and prev.params.get("reconciled_empty_mature") is False
+    # >600s pass AFTER the marker write - the frozen flag stays false
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 2  # immature marker -> history re-called
+    async with maker() as session:
+        prev = await session.get(BinanceOperation, op_id)
+        assert prev is not None and prev.params.get("reconciled_empty_mature") is True
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    assert fake.history_calls == 2  # now mature -> skipped
+
+
+async def test_hisrec_lag_hole_reconciles_before_second_payout(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """W3-fix2 I1/I2 scenario (c): apply-timeout, empty check at +5s (immature
+    marker), the record APPEARS in hisrec later - a new UUID must reconcile
+    and refuse, never issue a second payout."""
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.history = []
+    async with maker() as session:
+        await BinanceOpsService(session).withdraw(
+            operation_id=uuid4(),
+            coin="BTC",
+            network="BTC",
+            address="ADDR-1",
+            amount=Decimal("0.5"),
+            actor=777,
+            provider=fake,
+        )
+    await _set_status(
+        maker,
+        op_id,
+        "UPDATE binance_operations SET updated_at=now()-interval '11 minutes' "
+        "WHERE id = CAST(:i AS uuid)",
+    )
+    fake.history = [{"id": "w9", "status": 6}]
+    second_id = uuid4()
+    calls_before = fake.history_calls
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await BinanceOpsService(session).withdraw(
+                operation_id=second_id,
+                coin="BTC",
+                network="BTC",
+                address="ADDR-1",
+                amount=Decimal("0.5"),
+                actor=777,
+                provider=fake,
+            )
+        assert exc.value.code == "reconciled"
+        assert await session.get(BinanceOperation, second_id) is None
+        prev = await session.get(BinanceOperation, op_id)
+        assert prev is not None and prev.status == "COMPLETED"
+    assert fake.history_calls == calls_before + 1

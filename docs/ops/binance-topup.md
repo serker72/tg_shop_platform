@@ -150,16 +150,19 @@
   `binance_guard_perf`: ключи (params->>'coin'), (params->>'network'),
   (params->>'address'), predicate op_type='withdraw' AND status IN
   ('CREATED','ERROR','RETRYING')). ERROR, сверенная с ПУСТОЙ history, помечается
-  `params.reconciled_empty=true` — повторные history-вызовы по ней не делаются
-  ТОЛЬКО после окна лага hisrec (RECONCILED_EMPTY_TRUST_SECONDS=600с от записи
-  ERROR, W3-fix R3b); молодой маркер переспрашивает history. Маркер снимается
-  при каждом re-claim (повторный apply мог дойти до Binance); запись маркера
-  fenced по status='ERROR' (W3-fix R2), retire stale RETRYING при no-op отказывает
-  новому UUID с in_progress (W3-fix S3).
+  `params.reconciled_empty=true` + `reconciled_empty_mature` — зрелость
+  ФИКСИРУЕТСЯ В МОМЕНТ пустой сверки (updated_at < now()-600с на момент записи,
+  W3-fix2 I1/I2); guard пропускает повторные history-вызовы ТОЛЬКО при
+  mature=true; незрелый/legacy-маркер переспрашивает history и перезаписывает
+  зрелость. Маркер снимается при каждом re-claim (оба ключа); запись маркера
+  fenced по status='ERROR' (W3-fix R2) и НЕ бампит updated_at; retire stale
+  RETRYING при no-op отказывает новому UUID с in_progress (W3-fix S3).
 - **Косметика 01b (followup W3)**: проигравший параллельный submit txid, чей платёж
   уже зачислен победителем (тот же txid), видит «Пополнение уже зачислено.»
   (результат `already_credited`, structlog `binance_submit_already_credited`),
-  а не «ожидает подтверждений».
+  а не «ожидает подтверждений». Txid нормализуется в lower на входе submit
+  (W3-fix2 I3) — claim/UNIQUE видят каноническое значение; лог пишется и в
+  ранней последовательной ветке (W3-fix2 I5).
 - **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
   destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
 - **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,

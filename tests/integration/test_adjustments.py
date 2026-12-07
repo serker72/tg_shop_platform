@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiogram.types import Message
+from aiogram_dialog.window import Window
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -478,8 +479,19 @@ async def test_find_customer_scoped_to_tenant(maker: async_sessionmaker[AsyncSes
 async def test_skip_clears_stale_payment_and_reselect(
     maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G1: «Пропустить» is wired to on_payment_skip; a re-picked customer drops it."""
+    """G1 (W3-fix2 I4): «Пропустить» pressed as the REAL wired dialog button
+    (adj_pay_skip), two distinct-op flows -> exactly TWO audit rows."""
     ids = await _seed(maker)
+    dialog = adj_ui.adjustment_dialog()
+    skip: Any = next(
+        (
+            b
+            for window in cast("list[Window]", list(dialog.windows.values()))
+            if (b := window.keyboard.find("adj_pay_skip")) is not None
+        ),
+        None,
+    )
+    assert skip is not None
     async with maker() as session:
         _wire(monkeypatch, session)
         manager = _manager()
@@ -491,22 +503,30 @@ async def test_skip_clears_stale_payment_and_reselect(
         await adj_ui.on_reason(cast(Message, None), None, manager, "сверка")
         await adj_ui.on_payment_input(cast(Message, None), None, manager, str(ids["payment"]))
         assert ids["payment"].hex in (await adj_ui.confirm_getter(manager))["text"]
-        # «Назад» then «Пропустить»: the stale payment reference must be dropped
-        await adj_ui.on_payment_skip(None, None, manager)
+        # REAL click of the wired button (the widget's own callback pipeline)
+        await skip.on_click.process_event(None, skip, manager)
         assert "Платёж: —" in (await adj_ui.confirm_getter(manager))["text"]
-        # re-entering a payment then re-picking the customer drops it again
+        await adj_ui.on_confirm(None, None, manager)
+        assert "70" in manager.dialog_data["adj_result"]
+        # second distinct-op flow: a re-entered payment is dropped by re-pick
+        await adj_ui.on_customer_input(cast(Message, None), None, manager, "555001")
+        await adj_ui.on_debit(None, None, manager)
+        await adj_ui.on_amount(cast(Message, None), None, manager, "30")
+        await adj_ui.on_reason(cast(Message, None), None, manager, "сверка")
         await adj_ui.on_payment_input(cast(Message, None), None, manager, str(ids["payment"]))
         await adj_ui.on_customer_input(cast(Message, None), None, manager, str(ids["customer"]))
         assert "adj_payment" not in manager.dialog_data
         await adj_ui.on_debit(None, None, manager)
         await adj_ui.on_amount(cast(Message, None), None, manager, "30")
         await adj_ui.on_reason(cast(Message, None), None, manager, "сверка")
-        await adj_ui.on_payment_skip(None, None, manager)
+        await skip.on_click.process_event(None, skip, manager)
         await adj_ui.on_confirm(None, None, manager)
-        assert "70" in manager.dialog_data["adj_result"]
+        assert "40" in manager.dialog_data["adj_result"]
     async with maker() as session:
-        row = (await _audit_rows(session))[0]
-        assert row.payload is not None and row.payload["payment_id"] is None
+        rows = await _audit_rows(session)
+        assert len(rows) == 2
+        assert all(r.payload is not None and r.payload["payment_id"] is None for r in rows)
+        assert await _balance(session, ids) == Decimal("40")
 
 
 async def test_tombstone_payment_rejected(maker: async_sessionmaker[AsyncSession]) -> None:
