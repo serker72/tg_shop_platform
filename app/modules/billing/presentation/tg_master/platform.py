@@ -19,7 +19,11 @@ from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Start, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
-from app.modules.billing.presentation.tg_master.states import BinanceOpsSG, BinancePlatformSG
+from app.modules.billing.presentation.tg_master.states import (
+    AdjustmentSG,
+    BinanceOpsSG,
+    BinancePlatformSG,
+)
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
@@ -189,6 +193,12 @@ def binance_platform_dialog() -> Dialog:
                 ),
                 Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
                 Start(Format(_("Операции")), id="bp_ops", state=BinanceOpsSG.menu, when="can_edit"),
+                Start(
+                    Format(_("Корректировка баланса")),
+                    id="bp_adj",
+                    state=AdjustmentSG.tenants,
+                    when="can_edit",
+                ),
             ),
             Cancel(Format(_("Закрыть"))),
             state=BinancePlatformSG.menu,

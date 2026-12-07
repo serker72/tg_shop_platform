@@ -215,6 +215,7 @@ async def _outside_secret_input(message: Message, **data: Any) -> bool:
 
 
 def build_menu_router() -> Router:
+    from app.modules.billing.presentation.tg_master.adjustments import adjustment_dialog
     from app.modules.billing.presentation.tg_master.platform import binance_platform_dialog
     from app.modules.billing.presentation.tg_master.platform_ops import binance_ops_dialog
 
@@ -237,6 +238,7 @@ def build_menu_router() -> Router:
     router.include_router(billing_dialog())
     router.include_router(binance_platform_dialog())
     router.include_router(binance_ops_dialog())
+    router.include_router(adjustment_dialog())
     router.include_router(userbot_dialog())
     router.include_router(userbot_platform_dialog())
     # task-10 p.3: catalog preview buttons resolve the target name; contest keeps the stub.

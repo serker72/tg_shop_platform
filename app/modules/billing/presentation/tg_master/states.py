@@ -2,7 +2,7 @@
 
 from aiogram.fsm.state import State, StatesGroup
 
-__all__ = ["BillingSG", "BinancePlatformSG", "BinanceOpsSG"]
+__all__ = ["AdjustmentSG", "BillingSG", "BinancePlatformSG", "BinanceOpsSG"]
 
 
 class BillingSG(StatesGroup):
@@ -22,6 +22,19 @@ class BinancePlatformSG(StatesGroup):
     secret_input = State()
     rub_input = State()
     eur_input = State()
+
+
+class AdjustmentSG(StatesGroup):
+    """Owner-only manual balance correction (follow-up W2)."""
+
+    tenants = State()
+    customer_input = State()
+    direction = State()
+    amount_input = State()
+    reason_input = State()
+    payment_input = State()
+    confirm = State()
+    result = State()
 
 
 class BinanceOpsSG(StatesGroup):

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 16:11+0300\n"
+"POT-Creation-Date: 2026-12-07 19:41+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -339,12 +339,18 @@ msgid ""
 "первом /start."
 msgstr ""
 
+msgid "Введите payment_id (UUID) или нажмите «Пропустить»:"
+msgstr ""
+
 msgid ""
 "Введите slug роли: латиница в нижнем регистре, цифры и «_», начинается с "
 "буквы."
 msgstr ""
 
 msgid "Введите slug: латиница в нижнем регистре, цифры и дефисы, до 64 символов"
+msgstr ""
+
+msgid "Введите telegram_user_id или UUID покупателя:"
 msgstr ""
 
 msgid "Введите txid (хеш транзакции) сообщением:"
@@ -418,6 +424,9 @@ msgid "Введите положительное число: только циф
 msgstr ""
 
 msgid "Введите причину (до 500 символов) или нажмите «Пропустить»."
+msgstr ""
+
+msgid "Введите причину корректировки (обязательно):"
 msgstr ""
 
 msgid "Введите сумму пополнения сообщением (от 1 до 100000):"
@@ -525,6 +534,9 @@ msgid "Выберите сумму пополнения:"
 msgstr ""
 
 msgid "Выберите тип кнопки:"
+msgstr ""
+
+msgid "Выберите тип корректировки:"
 msgstr ""
 
 msgid "Выберите часовой пояс"
@@ -872,6 +884,22 @@ msgstr ""
 msgid "Копировать в подкатегории"
 msgstr ""
 
+msgid "Корректировка баланса"
+msgstr ""
+
+#, python-brace-format
+msgid "Корректировка выполнена. Новый баланс: {balance} {currency}"
+msgstr ""
+
+msgid "Корректировка не выполнена: ошибка записи."
+msgstr ""
+
+msgid "Корректировка отклонена."
+msgstr ""
+
+msgid "Корректировка уже выполнена (дубль отклонён)."
+msgstr ""
+
 msgid "Купить"
 msgstr ""
 
@@ -935,6 +963,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Магазин: {name} ({slug})"
+msgstr ""
+
+msgid "Магазинов нет."
 msgstr ""
 
 msgid "Магазины"
@@ -1103,6 +1134,9 @@ msgstr ""
 msgid "Недостаточно прав для этого действия."
 msgstr ""
 
+msgid "Недостаточно средств покупателя."
+msgstr ""
+
 msgid "Недостаточно средств. Пополните баланс."
 msgstr ""
 
@@ -1150,6 +1184,9 @@ msgid "Некорректные цены: нужно три числа (RUB USD 
 msgstr ""
 
 msgid "Некорректный Telegram ID."
+msgstr ""
+
+msgid "Некорректный payment_id."
 msgstr ""
 
 msgid ""
@@ -1554,6 +1591,14 @@ msgstr ""
 msgid "Подтвердите конвертацию {amount} {coin} (quote 30s)."
 msgstr ""
 
+#, python-brace-format
+msgid ""
+"Подтвердите корректировку: {sign}{amount} {currency}\n"
+"Покупатель: {tg}\n"
+"Причина: {reason}\n"
+"Платёж: {payment}"
+msgstr ""
+
 msgid "Подтвердите покупку"
 msgstr ""
 
@@ -1567,6 +1612,9 @@ msgid "Подтвердить redeem всех"
 msgstr ""
 
 msgid "Подтвердить вывод"
+msgstr ""
+
+msgid "Подтвердить корректировку"
 msgstr ""
 
 msgid "Подтверждение устарело или уже использовано. Откройте товар заново."
@@ -1585,6 +1633,13 @@ msgid "Показать сначала новые"
 msgstr ""
 
 msgid "Показать сначала старые"
+msgstr ""
+
+#, python-brace-format
+msgid "Покупатель {tg}: баланс {balance} {currency}"
+msgstr ""
+
+msgid "Покупатель не найден."
 msgstr ""
 
 msgid "Покупка выполнена!"
@@ -1619,6 +1674,9 @@ msgid "Пополнение сейчас недоступно."
 msgstr ""
 
 msgid "Пополнение уже обрабатывается…"
+msgstr ""
+
+msgid "Пополнить"
 msgstr ""
 
 msgid "Пополнить баланс"
@@ -1982,6 +2040,9 @@ msgstr ""
 msgid "Сохранить персональное право?"
 msgstr ""
 
+msgid "Списать"
+msgstr ""
+
 msgid "Список изменился. Вернитесь на первую страницу."
 msgstr ""
 
@@ -2161,6 +2222,9 @@ msgid "Удалённые магазины: {count}"
 msgstr ""
 
 msgid "Укажите название кнопки."
+msgstr ""
+
+msgid "Укажите причину (до 500 символов)."
 msgstr ""
 
 msgid "Укажите хотя бы один корректный chat ID."
