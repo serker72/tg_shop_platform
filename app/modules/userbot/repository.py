@@ -188,13 +188,15 @@ class UserbotRepository:
         )
         return (await self._session.scalars(stmt)).first() is not None
 
-    async def incomplete_session(self, tenant_id: UUID) -> UserbotSession | None:
-        """Newest ACTIVE session of the tenant without a stored StringSession
-        (abandoned onboarding) - reused instead of reserving a new proxy."""
+    async def incomplete_session(self, tenant_id: UUID, actor_tg_id: int) -> UserbotSession | None:
+        """Newest ACTIVE session of the tenant OWNED BY THIS ACTOR without a stored
+        StringSession (abandoned onboarding) - reused instead of reserving a new
+        proxy. C2-6: never reuse another employee's incomplete session."""
         stmt = (
             select(UserbotSession)
             .where(
                 UserbotSession.tenant_id == tenant_id,
+                UserbotSession.created_by_tg_id == actor_tg_id,
                 UserbotSession.is_deleted.is_(false()),
                 UserbotSession.encrypted_session.is_(None),
                 UserbotSession.status == SESSION_STATUS_ACTIVE,

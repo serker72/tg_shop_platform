@@ -5,6 +5,7 @@ Real PostgreSQL + Redis DB15; Telethon exclusively mocked.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -140,11 +141,21 @@ async def test_storage_failure_releases_lease(clean_db: AsyncEngine, redis_clien
 async def test_heartbeat_loss_stops_without_settle(
     clean_db: AsyncEngine, redis_client: Any
 ) -> None:
+    # C2-4: two chats so the lost-check AFTER the first send actually runs.
     ids = await _seed(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text("UPDATE userbot_mailings SET chat_ids = '[-1001, -1002]'::jsonb WHERE id = :i"),
+            {"i": ids["mailing"]},
+        )
     client = _client()
+    sent: list[int] = []
 
-    async def steal(chat: int, text: str) -> None:
+    async def steal(chat: Any, text: str) -> None:
+        sent.append(1)
         await redis_client.delete(lease_key(ids["session"]))
+        # let the heartbeat task observe the stolen lease before the next chat
+        await asyncio.sleep(0.05)
 
     client.send_message.side_effect = steal
     result = await process_delivery(
@@ -155,7 +166,8 @@ async def test_heartbeat_loss_stops_without_settle(
         pause_seconds=0,
         heartbeat_seconds=0.01,
     )
-    assert result in ("lease_lost", "completed")
+    assert result == "lease_lost"
+    assert len(sent) == 1  # second chat never sent after ownership loss
     async with clean_db.connect() as conn:
         status = await conn.scalar(
             text("SELECT status FROM userbot_mailings WHERE id = :i"), {"i": ids["mailing"]}

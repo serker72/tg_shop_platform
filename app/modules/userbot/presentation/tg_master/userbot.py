@@ -14,7 +14,9 @@ the per-chat registry + CommandStart (RESET_STACK skips Dialog.on_close).
 
 from __future__ import annotations
 
+import hashlib
 import json
+from contextlib import asynccontextmanager
 from typing import Any, Final, cast
 from uuid import UUID, uuid4
 
@@ -28,6 +30,7 @@ from aiogram_dialog.widgets.text import Format
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from telethon import errors as tg_errors
 
 from app.core.i18n import gettext as _
 from app.core.proxy_url import mask_proxy_url
@@ -36,7 +39,7 @@ from app.modules.iam.models import Tenant
 from app.modules.iam.permissions import SETTINGS_MANAGE
 from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
 from app.modules.userbot.auth import AuthClient, SessionPasswordNeeded, build_auth_client
-from app.modules.userbot.lease import lease_key
+from app.modules.userbot.lease import SessionLease, lease_key
 from app.modules.userbot.models import (
     MAILING_STATUS_IDLE,
     MAILING_STATUS_PAUSED,
@@ -133,6 +136,42 @@ async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:
         return True
     repo = UserbotRepository(await resolve(manager, AsyncSession))
     return await repo.active_count(session_id) > 0
+
+
+@asynccontextmanager
+async def _ui_lease(manager: DialogManager, session_id: UUID) -> Any:
+    """C2-1: hold a short session lease around ANY UI Telethon connect so scan_due
+    / the worker cannot start a concurrent delivery (AUTH_KEY_DUPLICATED)."""
+    lease = SessionLease(await resolve(manager, Redis))
+    token = await lease.acquire(session_id, ttl_seconds=60)
+    if token is None:
+        raise DomainError("Session busy", code="userbot_session_busy")
+    try:
+        yield
+    finally:
+        await lease.release(session_id, token)
+
+
+async def _confirm_groups(client: AuthClient, chat_ids: list[int]) -> dict[str, int]:
+    """C2-3: resolve each group (warming dialogs on cache miss) and capture its
+    access_hash for the worker; reject non-group entities."""
+    access: dict[str, int] = {}
+    for chat_id in chat_ids:
+        try:
+            entity = await client.get_entity(chat_id)
+        except ValueError:
+            await client.warm_dialogs()
+            entity = await client.get_entity(chat_id)
+        if not (
+            getattr(entity, "megagroup", False)
+            or getattr(entity, "broadcast", False)
+            or getattr(entity, "title", None)
+        ):
+            raise ValueError("not a group")
+        access_hash = getattr(entity, "access_hash", None)
+        if access_hash is not None:
+            access[str(chat_id)] = int(access_hash)
+    return access
 
 
 async def cleanup_userbot_login(manager: DialogManager) -> None:
@@ -308,8 +347,11 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
         return
     manager.dialog_data["session_id"] = row.id.hex
     redis = await resolve(manager, Redis)
-    # G4: per-session code-request cooldown (~5 logins/day official limit).
-    if not await redis.set(f"userbot:cooldown:{row.id}", "1", nx=True, ex=60):
+    # C2-2: cooldown per tenant+phone (NOT per session id) so a tombstoned/reused
+    # session cannot bypass it (~5 logins/day official limit).
+    phone_hash = hashlib.sha256(phone.encode()).hexdigest()[:16]
+    cooldown_key = f"userbot:cooldown:{_tenant(manager)}:{phone_hash}"
+    if not await redis.set(cooldown_key, "1", nx=True, ex=60):
         set_notice(manager, _("Код уже запрошен. Подождите минуту перед повтором."))
         await manager.switch_to(UserbotSG.code_input)
         return
@@ -326,12 +368,23 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
     try:
         await client.connect()
         code_hash = await client.send_code_request(phone)
+    except tg_errors.FloodWaitError as exc:
+        # C2-2: the request was already counted by Telegram - keep the session for
+        # reuse and honour the flood cooldown instead of tombstoning.
+        _log.warning("userbot_send_code_flood", seconds=exc.seconds)
+        await redis.set(cooldown_key, "1", ex=max(60, exc.seconds))
+        await service.set_last_error(row.id, _tenant(manager), f"flood_wait:{exc.seconds}")  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Telegram ограничил запросы кода. Подождите и повторите."))
+        await manager.switch_to(UserbotSG.session_card)
+        return
     except Exception as error:  # noqa: BLE001 - surface type only, never the phone/code
+        # C2-2: transient failure - keep the incomplete session for reuse.
         _log.warning("userbot_send_code_failed", error_type=type(error).__name__)
-        await service.release_onboarding(row.id, _tenant(manager))  # type: ignore[arg-type]
+        await service.set_last_error(row.id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
         await _commit(manager)
         set_notice(manager, _("Не удалось отправить код. Повторите ввод номера."))
-        await manager.switch_to(UserbotSG.sessions)
+        await manager.switch_to(UserbotSG.session_card)
         return
     finally:
         try:
@@ -503,15 +556,19 @@ async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager
     if string_session and creds is not None and proxy_url is not None:
         client: AuthClient = auth_factory(creds[0], creds[1], proxy_url, string_session)
         try:
-            await client.connect()
-            await client.log_out()
-        except Exception as error:  # noqa: BLE001 - DB revoke already committed
-            _log.warning("userbot_logout_failed", error_type=type(error).__name__)
-        finally:
-            try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001
-                _log.debug("userbot_disconnect_failed")
+            async with _ui_lease(manager, session_id):
+                try:
+                    await client.connect()
+                    await client.log_out()
+                except Exception as error:  # noqa: BLE001 - DB revoke already committed
+                    _log.warning("userbot_logout_failed", error_type=type(error).__name__)
+                finally:
+                    try:
+                        await client.disconnect()
+                    except Exception:  # noqa: BLE001
+                        _log.debug("userbot_disconnect_failed")
+        except DomainError:
+            _log.info("userbot_logout_skipped_busy", session_id=str(session_id))
     await manager.switch_to(UserbotSG.sessions)
 
 
@@ -603,16 +660,15 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
         await manager.switch_to(UserbotSG.mailing_card)
         return
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
+    access: dict[str, int] = {}
     try:
-        await client.connect()
-        for chat_id in chat_ids:
-            entity = await client.get_entity(chat_id)
-            if not (
-                getattr(entity, "megagroup", False)
-                or getattr(entity, "broadcast", False)
-                or getattr(entity, "title", None)
-            ):
-                raise ValueError("not a group")
+        async with _ui_lease(manager, row.id):
+            await client.connect()
+            access = await _confirm_groups(client, chat_ids)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        await manager.switch_to(UserbotSG.mailings)
+        return
     except Exception as error:  # noqa: BLE001
         _log.warning("userbot_consent_check_failed", error_type=type(error).__name__)
         set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
@@ -628,6 +684,8 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
             UUID(str(manager.dialog_data.get("mailing_id"))),
             _tenant(manager),  # type: ignore[arg-type]
             chat_ids=chat_ids,
+            chat_access=access,
+            session_id=row.id,
         )
         await _commit(manager)
         set_notice(manager, _("Готово."))
@@ -787,16 +845,15 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
         return
     # D4 consent: runtime availability + group membership before freezing chat_ids.
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
+    access: dict[str, int] = {}
     try:
-        await client.connect()
-        for chat_id in chat_ids:
-            entity = await client.get_entity(chat_id)
-            if not (
-                getattr(entity, "megagroup", False)
-                or getattr(entity, "broadcast", False)
-                or getattr(entity, "title", None)
-            ):
-                raise ValueError("not a group")
+        async with _ui_lease(manager, row.id):
+            await client.connect()
+            access = await _confirm_groups(client, chat_ids)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        await manager.switch_to(UserbotSG.mailings)
+        return
     except Exception as error:  # noqa: BLE001
         _log.warning("userbot_consent_check_failed", error_type=type(error).__name__)
         set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
@@ -808,6 +865,7 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
         except Exception:  # noqa: BLE001
             _log.debug("userbot_disconnect_failed")
     manager.dialog_data["draft_chats"] = chat_ids
+    manager.dialog_data["draft_access"] = access
     await manager.switch_to(UserbotSG.create_text)
 
 
@@ -870,6 +928,7 @@ async def on_schedule(message: Message, widget: Any, manager: DialogManager, val
             media_ref=media.get("ref"),
             frequency_minutes=frequency,
             interval_minutes=interval,
+            chat_access=dict(manager.dialog_data.get("draft_access") or {}),
         )
         await _commit(manager)
     except DomainError as error:

@@ -23,6 +23,8 @@ from uuid import UUID
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from telethon import errors as tg_errors
+from telethon import types as tg_types
+from telethon import utils as tg_utils
 
 from app.core.config import Settings
 from app.core.i18n import DEFAULT_LOCALE, I18N_DOMAIN, LOCALES_DIR
@@ -66,9 +68,10 @@ _log = structlog.get_logger(__name__)
 class UserbotClient(Protocol):
     async def connect(self) -> None: ...
     async def disconnect(self) -> None: ...
-    async def get_entity(self, chat: int) -> Any: ...
-    async def send_message(self, chat: int, text: str) -> Any: ...
-    async def send_file(self, chat: int, file: bytes, caption: str) -> Any: ...
+    async def get_entity(self, chat: Any) -> Any: ...
+    def iter_dialogs(self, limit: int) -> Any: ...
+    async def send_message(self, chat: Any, text: str) -> Any: ...
+    async def send_file(self, chat: Any, file: bytes, caption: str) -> Any: ...
 
 
 #: (string_session, api_id, api_hash, proxy_url) -> client (connected later).
@@ -147,8 +150,21 @@ class _Outcome:
         self.settle = True
 
 
+def _input_peer(chat_id: int, access: dict[str, int]) -> Any:
+    """C2-3: build an InputPeer from the persisted access_hash so resolution does
+    not depend on the (non-persisted) StringSession entity cache. Basic chats
+    need no access_hash; channels without a stored hash return None (warm fallback)."""
+    pid, cls = tg_utils.resolve_id(chat_id)
+    if cls is tg_types.PeerChannel:
+        ah = access.get(str(chat_id))
+        return tg_types.InputPeerChannel(pid, ah) if ah is not None else None
+    if cls is tg_types.PeerChat:
+        return tg_types.InputPeerChat(pid)
+    return None
+
+
 async def _send_one(
-    client: UserbotClient, chat_id: int, text: str, media_bytes: bytes | None
+    client: UserbotClient, chat_id: Any, text: str, media_bytes: bytes | None
 ) -> None:
     if media_bytes is None:
         await client.send_message(chat_id, text)
@@ -224,6 +240,7 @@ async def process_delivery(
             string_session = session_row.encrypted_session
             proxy_url = proxy.url
             chat_ids = [int(chat) for chat in mailing.chat_ids]
+            access_map = {str(k): int(v) for k, v in (mailing.chat_access or {}).items()}
             text = mailing.text
             media_type = mailing.media_type
             media_ref = mailing.media_ref
@@ -288,8 +305,24 @@ async def process_delivery(
                 outcome.result = "lease_lost"
                 outcome.settle = False
                 break
+            if chat_id >= 0:
+                # C2-12: defensive guard - personal users are never valid targets.
+                outcome.result = "consent_refused"
+                outcome.mailing_status = MAILING_STATUS_PAUSED
+                outcome.last_error = f"chat_unavailable:{chat_id}"
+                break
+            peer = _input_peer(chat_id, access_map)
+            target: Any = chat_id
             try:
-                await client.get_entity(chat_id)
+                if peer is None:
+                    # C2-3 fallback (legacy rows without access_hash): warm the
+                    # entity cache for this connection, then resolve the marked id.
+                    async for _ in client.iter_dialogs(limit=200):
+                        pass
+                    await client.get_entity(chat_id)
+                else:
+                    await client.get_entity(peer)
+                    target = peer
             except (tg_errors.ChatWriteForbiddenError, tg_errors.ChannelPrivateError, ValueError):
                 # D4: consent revoked / chat unavailable -> stop, PAUSED.
                 outcome.result = "consent_refused"
@@ -320,13 +353,19 @@ async def process_delivery(
                 # G6: transient network/server error -> defer, NOT a consent refusal.
                 outcome.result = "transient_deferred"
                 outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
+                _log.info(
+                    "userbot_transient_deferred",
+                    session_id=str(sid),
+                    mailing_id=str(mailing_id),
+                    chat_id=chat_id,
+                )
                 break
             if lost.is_set():
                 outcome.result = "lease_lost"
                 outcome.settle = False
                 break
             try:
-                await _send_one(client, chat_id, text, media_bytes)
+                await _send_one(client, target, text, media_bytes)
             except tg_errors.FloodWaitError as exc:
                 if exc.seconds <= FLOOD_WAIT_SLEEP_MAX and not lost.is_set():
                     _log.info("userbot_flood_wait", seconds=exc.seconds)
@@ -336,7 +375,7 @@ async def process_delivery(
                         outcome.settle = False
                         break
                     try:
-                        await _send_one(client, chat_id, text, media_bytes)
+                        await _send_one(client, target, text, media_bytes)
                     except tg_errors.FloodWaitError as again:
                         outcome.result = "flood_deferred"
                         outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=again.seconds)

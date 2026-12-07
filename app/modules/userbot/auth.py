@@ -30,7 +30,8 @@ class AuthClient(Protocol):
     async def send_code_request(self, phone: str) -> str: ...
     async def sign_in(self, phone: str, code: str, phone_code_hash: str) -> str: ...
     async def sign_in_password(self, phone: str, phone_code_hash: str, password: str) -> str: ...
-    async def get_entity(self, chat: int) -> Any: ...
+    async def get_entity(self, chat: Any) -> Any: ...
+    async def warm_dialogs(self) -> None: ...
     async def log_out(self) -> None: ...
 
 
@@ -83,8 +84,15 @@ def build_auth_client(
             await client.sign_in(phone=phone, password=password, phone_code_hash=phone_code_hash)
             return str(client.session.save())
 
-        async def get_entity(self, chat: int) -> Any:
+        async def get_entity(self, chat: Any) -> Any:
             return await client.get_entity(chat)
+
+        async def warm_dialogs(self) -> None:
+            # C2-3: StringSession does not persist the entity cache; warming
+            # iter_dialogs populates it for THIS connection so marked channel
+            # ids resolve (access_hash) instead of raising ValueError.
+            async for _ in client.iter_dialogs(limit=200):
+                pass
 
         async def log_out(self) -> None:
             await client.log_out()

@@ -103,6 +103,25 @@ Binance-ключами (`PlatformPaymentSettings.upsert`); аудит есть �
 Короткий (`<= 60 c`) выдерживается на месте, длинный — рассылка переносится на
 `e.seconds`. Расписание не используется для обхода лимитов.
 
+## UI-lease, access_hash, cooldown (fix-2)
+
+Любой UI-коннект Telethon берёт короткий lease сессии (TTL 60с) — scan_due и
+воркер не начинают параллельную доставку (AUTH_KEY_DUPLICATED).
+
+StringSession НЕ сохраняет entity-cache: `get_entity(marked channel ID)` на
+свежей сессии падает (access_hash=0 fallback только для ботов). При фиксации
+согласия UI прогревает `iter_dialogs` и сохраняет `access_hash` в
+`userbot_mailings.chat_access`; воркер строит `InputPeerChannel(id, access_hash)`
+без кэш-зависимости (fallback-прогрев для старых записей). Базовые Chat — без hash.
+
+Cooldown запроса кода — per tenant+phone_hash (не per session): tombstone/reuse
+не обходит ~5 логинов/день. FloodWaitError от send_code НЕ уничтожает сессию
+(cooldown продлевается на e.seconds); transient-ошибки сохраняют сессию для reuse.
+
+При ошибке Telegram-side `log_out` БД-ключ уже уничтожен, но сеанс может быть жив:
+завершите его вручную — Telegram → Настройки → Конфиденциальность → Активные
+сеансы (устройства).
+
 ## Гарантия доставки: at-least-once (утверждено)
 
 Доставка — **at-least-once**: при crash / FloodWait-отложении / потере lease

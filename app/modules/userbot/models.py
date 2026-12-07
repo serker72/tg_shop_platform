@@ -175,6 +175,11 @@ class UserbotMailing(BusinessEntity, Base):
     chat_ids: Mapped[list[Any]] = mapped_column(
         JSONB, nullable=False, server_default=sa_text("'[]'::jsonb")
     )
+    #: C2-3: chat_id(str) -> access_hash captured at consent fixation; the worker
+    #: builds InputPeerChannel from it (StringSession persists no entity cache).
+    chat_access: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
+    )
     text: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("''"))
     media_type: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'text'"))
     media_ref: Mapped[str | None] = mapped_column(Text, nullable=True)

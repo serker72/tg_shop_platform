@@ -160,7 +160,8 @@ def _mock_auth(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     client.send_code_request.return_value = "code-hash"
     client.sign_in.return_value = _SECRET
     client.sign_in_password.return_value = _SECRET
-    client.get_entity.return_value = SimpleNamespace(megagroup=True, title="g")
+    client.get_entity.return_value = SimpleNamespace(megagroup=True, title="g", access_hash=555)
+    client.warm_dialogs = AsyncMock()
     monkeypatch.setattr(ub, "auth_factory", lambda *a: client)
     return client
 
@@ -379,7 +380,9 @@ async def test_media_delivery_uses_send_file(
         pause_seconds=0,
     )
     assert result == "completed"
-    client.send_file.assert_awaited_once_with(-1001, b"image-bytes", caption="caption")
+    client.send_file.assert_awaited_once()
+    args, kwargs = client.send_file.await_args
+    assert args[1] == b"image-bytes" and kwargs["caption"] == "caption"
     client.send_message.assert_not_awaited()
 
 

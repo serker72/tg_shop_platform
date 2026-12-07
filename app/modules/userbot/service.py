@@ -114,7 +114,7 @@ class UserbotService:
         (G4), else atomically reserve a free ACTIVE userbot proxy (FOR UPDATE
         SKIP LOCKED) and create the masked-phone session row."""
         await self.cleanup_abandoned(tenant_id)
-        existing = await self._repo.incomplete_session(tenant_id)
+        existing = await self._repo.incomplete_session(tenant_id, actor_tg_id)
         if existing is not None:
             existing.phone_masked = mask_phone(phone)
             existing.last_error = None
@@ -146,6 +146,12 @@ class UserbotService:
             if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
                 proxy.reserved_by = None
             freed += 1
+            _log.info(
+                "userbot_cleanup_abandoned",
+                session_id=str(row.id),
+                tenant_id=str(tenant_id),
+                proxy_id=str(row.proxy_id),
+            )
         await self._session.flush()
         return freed
 
@@ -160,6 +166,12 @@ class UserbotService:
         proxy = await self._proxies.get(row.proxy_id, for_update=True)
         if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
             proxy.reserved_by = None
+        _log.info(
+            "userbot_release_onboarding",
+            session_id=str(session_id),
+            tenant_id=str(tenant_id),
+            proxy_id=str(row.proxy_id),
+        )
         await self._session.flush()
 
     async def set_last_error(self, session_id: UUID, tenant_id: UUID, error: str) -> None:
@@ -231,6 +243,7 @@ class UserbotService:
         media_ref: str | None = None,
         frequency_minutes: int,
         interval_minutes: int = 0,
+        chat_access: dict[str, int] | None = None,
     ) -> UserbotMailing:
         validate_intervals(frequency_minutes, interval_minutes)
         self._validate_content(chat_ids, text, media_type, media_ref)
@@ -243,6 +256,7 @@ class UserbotService:
             tenant_id=tenant_id,
             session_id=session_id,
             chat_ids=list(chat_ids),
+            chat_access=dict(chat_access or {}),
             text=text,
             media_type=media_type,
             media_ref=media_ref,
@@ -264,9 +278,14 @@ class UserbotService:
         chat_ids: list[int] | None = None,
         frequency_minutes: int | None = None,
         interval_minutes: int | None = None,
+        chat_access: dict[str, int] | None = None,
+        session_id: UUID | None = None,
     ) -> None:
         row = await self._repo.get_mailing(mailing_id, tenant_id, for_update=True)
         if row is None:
+            raise EntityNotFoundError("Mailing not found", code=USERBOT_NOT_FOUND)
+        # C2-9: the mailing must belong to the session whose consent was checked.
+        if session_id is not None and row.session_id != session_id:
             raise EntityNotFoundError("Mailing not found", code=USERBOT_NOT_FOUND)
         if row.status in (MAILING_STATUS_QUEUED, "RUNNING"):
             raise DomainError("Mailing is in flight", code=USERBOT_MAILING_BUSY)
@@ -276,10 +295,16 @@ class UserbotService:
         new_int = row.interval_minutes if interval_minutes is None else interval_minutes
         validate_intervals(new_freq, new_int)
         self._validate_content(new_chats, new_text, row.media_type, row.media_ref)
+        schedule_changed = (new_freq, new_int) != (row.frequency_minutes, row.interval_minutes)
         row.text = new_text
         row.chat_ids = new_chats
         row.frequency_minutes = new_freq
         row.interval_minutes = new_int
+        if chat_access is not None:
+            row.chat_access = dict(chat_access)
+        # C2-7: an IDLE mailing reschedules immediately when its period changes.
+        if schedule_changed and row.status == MAILING_STATUS_IDLE:
+            row.next_run_at = compute_next_run(self._clock(), new_freq, new_int, self._randint)
         await self._session.flush()
 
     async def delete_mailing(self, mailing_id: UUID, tenant_id: UUID) -> None:
