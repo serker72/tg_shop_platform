@@ -120,6 +120,20 @@
   не гарантирует, что apply не был получен (лаг записи Binance) — при сомнениях
   выждите ≥60с и повторите сверку. Отказы до регистрации (allowlist/минималка/memo/
   дубль) аудируются отдельной tx.
+- **In-flight guard (fix-3)**: новый UUID для того же coin+network+address отвергается
+  с кодом `in_progress`, пока по таргету есть СВЕЖАЯ CREATED (apply ещё выполняется)
+  или свежая RETRYING (активный retry другого воркера, updated_at ≥ now()-180с) —
+  БЕЗ вызова history: пустая history в этот момент не доказывает неполучение apply.
+  Пустая history считается безопасной только для ERROR; протухшая RETRYING сначала
+  гасится в ERROR (fenced UPDATE), затем новый UUID допускается.
+- **Ручной re-claim зависшей RETRYING (C3-6, UI-кнопки нет)**: если воркер умер после
+  claim, операция висит в RETRYING. Через RETRY_CLAIM_STALE_SECONDS=180с повторный
+  retry с ТЕМ ЖЕ withdrawOrderId автоматически пере-клеимит её (lease). Вручную:
+  1) сверить GET /sapi/v1/capital/withdraw/history?withdrawOrderId=<uuid>; 2) если
+  запись найдена — обновить статус реестра по истории (повторный apply запрещён);
+  3) если пуста и прошло >180с — `UPDATE binance_operations SET status='ERROR',
+  updated_at=now() WHERE id='<uuid>' AND status='RETRYING' AND updated_at <
+  now()-interval '180 seconds'`, затем повторить операцию с тем же id из UI.
 - **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
   destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
 - **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,

@@ -13,13 +13,12 @@ additionally enforces the withdrawal allowlist and network minimums.
 from __future__ import annotations
 
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any, Final
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +53,7 @@ def _history_status(record: dict[str, Any]) -> str:
 
 #: A RETRYING claim older than this may be re-claimed (worker-crash lease).
 RETRY_CLAIM_STALE_SECONDS: Final = 180
+_LEASE_INTERVAL = text(f"interval '{RETRY_CLAIM_STALE_SECONDS} seconds'")
 
 
 def quantize_amount(coin: str, amount: Decimal) -> Decimal:
@@ -317,10 +317,11 @@ class BinanceOpsService:
                 await self._session.scalars(
                     select(BinanceOperation).where(
                         BinanceOperation.op_type == "withdraw",
-                        BinanceOperation.status.in_(("ERROR", "RETRYING")),
+                        BinanceOperation.status.in_(("CREATED", "ERROR", "RETRYING")),
                     )
                 )
             ).all()
+            lease_cutoff = func.now() - _LEASE_INTERVAL
             for prev in pending:
                 p = prev.params or {}
                 if (p.get("coin"), p.get("network"), p.get("address")) != (
@@ -329,11 +330,27 @@ class BinanceOpsService:
                     address,
                 ):
                     continue
+                # C3-1: a fresh in-flight attempt (CREATED before/during apply,
+                # or another worker's active RETRYING claim) blocks a NEW id
+                # unconditionally: empty history is NOT proof of non-delivery
+                # while the apply may still be running (different withdrawOrderId
+                # would mean a second real payout).
+                if prev.status in ("CREATED", "RETRYING"):
+                    fresh = await self._session.scalar(
+                        select(BinanceOperation.id).where(
+                            BinanceOperation.id == prev.id,
+                            BinanceOperation.updated_at >= lease_cutoff,
+                        )
+                    )
+                    if fresh is not None:
+                        raise DomainError(
+                            "A withdraw of this target is in flight", code="in_progress"
+                        )
                 try:
                     records = await provider.withdraw_history(str(prev.id))
                 except ProviderError as exc:
                     raise DomainError(
-                        "Previous ERROR withdraw is not reconciled (history unavailable)",
+                        "Previous withdraw is not reconciled (history unavailable)",
                         code="unreconciled",
                     ) from exc
                 if records:
@@ -351,7 +368,20 @@ class BinanceOpsService:
                         "Previous withdraw found on Binance; new submit blocked",
                         code="reconciled",
                     )
-                # history empty: the previous attempt never reached Binance
+                # Empty history is safe only for ERROR / stale CREATED. A stale
+                # RETRYING claim is retired to ERROR (fenced) so a later same-id
+                # retry re-claims cleanly; the new id may then proceed.
+                if prev.status == "RETRYING":
+                    await self._session.execute(
+                        update(BinanceOperation)
+                        .where(
+                            BinanceOperation.id == prev.id,
+                            BinanceOperation.status == "RETRYING",
+                            BinanceOperation.updated_at < lease_cutoff,
+                        )
+                        .values(status="ERROR", updated_at=func.now())
+                    )
+                    await self._session.commit()
         except (DomainError, ProviderError) as exc:
             await self._audit_refusal(
                 action="binance_withdraw",
@@ -423,7 +453,6 @@ class BinanceOpsService:
                 operation_id=op_id,
             )
             raise DomainError("Operation already submitted", code="duplicate_operation")
-        stale_before = datetime.now(UTC) - timedelta(seconds=RETRY_CLAIM_STALE_SECONDS)
         claimed: Any = await self._session.execute(
             update(BinanceOperation)
             .where(
@@ -432,7 +461,7 @@ class BinanceOpsService:
                     BinanceOperation.status == "ERROR",
                     and_(
                         BinanceOperation.status == "RETRYING",
-                        BinanceOperation.updated_at < stale_before,
+                        BinanceOperation.updated_at < func.now() - _LEASE_INTERVAL,
                     ),
                 ),
             )
@@ -500,7 +529,15 @@ class BinanceOpsService:
                 raise ValidationError(
                     "addressTag/memo is required for this coin", code="memo_required"
                 )
-            amount = Decimal(str(submit_params.get("amount", "0")))
+            if submit_params.get("address_tag") != allowed.address_tag:
+                raise DomainError(
+                    "Allowlist addressTag changed since the operation",
+                    code="address_tag_changed",
+                )
+            try:
+                amount = Decimal(str(submit_params.get("amount", "0")))
+            except InvalidOperation as exc:
+                raise ValidationError("Invalid amount", code="invalid_amount") from exc
             minimum = await provider.withdraw_min(coin, network)
             if amount < minimum:
                 raise ValidationError("Amount below network minimum", code="below_minimum")

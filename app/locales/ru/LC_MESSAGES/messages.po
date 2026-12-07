@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 11:42+0300\n"
+"POT-Creation-Date: 2026-12-07 12:09+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -114,6 +114,9 @@ msgstr "Master Bot"
 #, python-brace-format
 msgid "Memo (обязательно): {memo}\n"
 msgstr "Memo (обязательно): {memo}\n"
+
+msgid "Memo/tag адреса изменился с момента операции. Создайте новую операцию."
+msgstr "Memo/tag адреса изменился с момента операции. Создайте новую операцию."
 
 msgid "Redeem"
 msgstr "Redeem"
@@ -528,6 +531,9 @@ msgstr "Выбрано: {count}"
 
 msgid "Вывод"
 msgstr "Вывод"
+
+msgid "Вывод на этот адрес уже выполняется. Дождитесь завершения."
+msgstr "Вывод на этот адрес уже выполняется. Дождитесь завершения."
 
 #, python-brace-format
 msgid "Вывод отправлен: {id}"
@@ -1453,6 +1459,9 @@ msgstr "Персональные права сотрудника {id}"
 msgid "Платёж не найден."
 msgstr "Платёж не найден."
 
+msgid "Повтор выполняется (или завис)"
+msgstr "Повтор выполняется (или завис)"
+
 msgid "Повторить вывод"
 msgstr "Повторить вывод"
 
@@ -1635,6 +1644,10 @@ msgid ""
 msgstr ""
 "Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней "
 "операции."
+
+#, python-brace-format
+msgid "Предыдущая операция ещё в работе ({status}). Новый вывод заблокирован."
+msgstr "Предыдущая операция ещё в работе ({status}). Новый вывод заблокирован."
 
 #, python-brace-format
 msgid ""

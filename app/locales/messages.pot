@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 11:42+0300\n"
+"POT-Creation-Date: 2026-12-07 12:09+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -106,6 +106,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Memo (обязательно): {memo}\n"
+msgstr ""
+
+msgid "Memo/tag адреса изменился с момента операции. Создайте новую операцию."
 msgstr ""
 
 msgid "Redeem"
@@ -499,6 +502,9 @@ msgid "Выбрано: {count}"
 msgstr ""
 
 msgid "Вывод"
+msgstr ""
+
+msgid "Вывод на этот адрес уже выполняется. Дождитесь завершения."
 msgstr ""
 
 #, python-brace-format
@@ -1388,6 +1394,9 @@ msgstr ""
 msgid "Платёж не найден."
 msgstr ""
 
+msgid "Повтор выполняется (или завис)"
+msgstr ""
+
 msgid "Повторить вывод"
 msgstr ""
 
@@ -1565,6 +1574,10 @@ msgstr ""
 msgid ""
 "Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней "
 "операции."
+msgstr ""
+
+#, python-brace-format
+msgid "Предыдущая операция ещё в работе ({status}). Новый вывод заблокирован."
 msgstr ""
 
 #, python-brace-format

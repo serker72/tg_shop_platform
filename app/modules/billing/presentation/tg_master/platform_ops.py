@@ -84,6 +84,10 @@ def _err_text(exc: DomainError) -> str:
         return _("Операция найдена на Binance: статус обновлён, повторный вывод запрещён.")
     if code == "unreconciled":
         return _("Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней операции.")
+    if code == "in_progress":
+        return _("Вывод на этот адрес уже выполняется. Дождитесь завершения.")
+    if code == "address_tag_changed":
+        return _("Memo/tag адреса изменился с момента операции. Создайте новую операцию.")
     if code == "not_found":
         return _("Операция не найдена.")
     return _("Операция отклонена.")
@@ -99,6 +103,7 @@ def _status_text(status: str) -> str:
         "PROCESSING": _("В обработке"),
         "COMPLETED": _("Завершена"),
         "ERROR": _("Ошибка (требует сверки)"),
+        "RETRYING": _("Повтор выполняется (или завис)"),
         "UNKNOWN": _("Неизвестен"),
     }
     return labels.get(status, status)
@@ -304,9 +309,14 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
             # stored ones execute: never offer retry from this screen
             data["bo_can_retry"] = False
             data.pop("bo_error_op", None)
-            data["bo_result"] = _(
-                "Предыдущая операция найдена на Binance: {status}. Новый вывод заблокирован."
-            ).format(status=_status_text(prev_status))
+            if prev_status in ("RETRYING", "CREATED"):
+                data["bo_result"] = _(
+                    "Предыдущая операция ещё в работе ({status}). Новый вывод заблокирован."
+                ).format(status=_status_text(prev_status))
+            else:
+                data["bo_result"] = _(
+                    "Предыдущая операция найдена на Binance: {status}. Новый вывод заблокирован."
+                ).format(status=_status_text(prev_status))
             await manager.switch_to(BinanceOpsSG.result)
             return
         data.pop("bo_error_op", None)  # not on Binance -> a new id is safe
