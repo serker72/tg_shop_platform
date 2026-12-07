@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 20:29+0300\n"
+"POT-Creation-Date: 2026-12-07 21:21+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -272,6 +272,9 @@ msgid "Бесконечный: {flag}"
 msgstr ""
 
 msgid "Бессрочно"
+msgstr ""
+
+msgid "Блокировка активна (идёт операция) — подождите её завершения."
 msgstr ""
 
 msgid "Бот запускается — переоткройте карточку через пару секунд."
@@ -710,6 +713,9 @@ msgid "Заблокировать прокси?"
 msgstr ""
 
 msgid "Завершена"
+msgstr ""
+
+msgid "Зависшая блокировка сброшена. Повторите действие."
 msgstr ""
 
 msgid "Заказы"
@@ -1938,6 +1944,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Роль: {name}"
+msgstr ""
+
+msgid "Сбросить зависшую блокировку"
 msgstr ""
 
 msgid "Сессии юзербота:"

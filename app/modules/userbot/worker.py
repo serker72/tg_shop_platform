@@ -196,6 +196,7 @@ async def process_delivery(
     notify_tg_id: int | None = None
     phone_masked: str | None = None
     chat_ids: list[int] = []
+    resolved_access: dict[str, int] = {}
     text = ""
     async with session_factory() as session:
         repo = UserbotRepository(session)
@@ -322,7 +323,13 @@ async def process_delivery(
                         async for _ in client.iter_dialogs(limit=5000):
                             pass
                         warmed = True
-                    await client.get_entity(chat_id)
+                    entity = await client.get_entity(chat_id)
+                    # W4 p.7: persist the resolved hash so the NEXT delivery of
+                    # this legacy row skips the warm fallback (write-back).
+                    ah = getattr(entity, "access_hash", None)
+                    if ah is not None:
+                        access_map[str(chat_id)] = int(ah)
+                        resolved_access[str(chat_id)] = int(ah)
                 else:
                     await client.get_entity(peer)
                     target = peer
@@ -430,6 +437,7 @@ async def process_delivery(
                     phone_masked,
                     report_sender=report_sender,
                     settings=settings,
+                    resolved_access=resolved_access,
                 )
                 await session.commit()
     finally:
@@ -446,11 +454,19 @@ async def _settle(
     *,
     report_sender: ReportSender | None,
     settings: Settings | None,
+    resolved_access: dict[str, int] | None = None,
 ) -> None:
     repo = UserbotRepository(session)
     mailing = await repo.get_mailing(mailing_id)
     if mailing is None:
         return
+    if resolved_access:
+        # W4 p.7: write-back of hashes resolved via the warm fallback (legacy
+        # rows without chat_access); the next delivery builds InputPeer directly.
+        mailing.chat_access = {**(mailing.chat_access or {}), **resolved_access}
+        _log.info(
+            "userbot_access_writeback", mailing_id=str(mailing_id), chats=len(resolved_access)
+        )
     if outcome.session_status is not None:
         session_row = await repo.get_session(mailing.session_id, for_update=True)
         if session_row is not None:

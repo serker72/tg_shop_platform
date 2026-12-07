@@ -321,7 +321,7 @@ superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] 
 		$(SU_ACTION) --telegram-id '$(TG_ID)' \
 		$(if $(filter revoke,$(SU_ACTION)),$(if $(filter 1,$(FORCE)),--force),$(if $(TG_USERNAME),--username '$(TG_USERNAME)'))
 
-.PHONY: i18n-extract i18n-update i18n-compile
+.PHONY: i18n-extract i18n-update i18n-compile i18n-check
 
 i18n-extract: ## gettext: collect _() strings of app/ into app/locales/messages.pot (Babel)
 	uv run pybabel extract -F babel.cfg --no-location --sort-output -o app/locales/messages.pot .
@@ -341,7 +341,10 @@ format: ## Format code with ruff
 format-check: ## Check formatting (no changes)
 	uv run ruff format --check .
 
-check: test-unit ## Unit tests in Docker (uv not needed on the host)
+i18n-check: ## CI guard (W4 p.10): .po/.mo in sync; fuzzy header / stale .mo fail fast
+	@$(MAKE) --no-print-directory test-unit UNIT_TESTS=tests/unit/test_i18n_catalog.py
+
+check: i18n-check test-unit ## i18n po/mo gate + unit tests in Docker (uv not needed on host)
 
 check-dev: lint format-check test-unit-dev ## Lint + format check + unit tests via uv (development)
 

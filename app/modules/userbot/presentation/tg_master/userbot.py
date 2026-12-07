@@ -42,7 +42,7 @@ from app.modules.iam.models import Tenant
 from app.modules.iam.permissions import SETTINGS_MANAGE
 from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
 from app.modules.userbot.auth import AuthClient, SessionPasswordNeeded, build_auth_client
-from app.modules.userbot.lease import SessionLease, lease_key
+from app.modules.userbot.lease import STALE_RELEASE_MAX_TTL, SessionLease, lease_key
 from app.modules.userbot.models import (
     MAILING_STATUS_IDLE,
     MAILING_STATUS_PAUSED,
@@ -72,6 +72,10 @@ _LOGIN_KEY_PREFIX: Final = "userbot:login:"
 _LOGIN_TTL_SECONDS: Final = 600
 #: Per-chat preview registry OUTSIDE dialog_data (RESET_STACK cleanup pattern).
 _PREVIEWS: dict[int, list[int]] = {}
+#: W4 p.9: chat_id -> draft media key of the mailing wizard. Process-local so a
+#: RESET_STACK (/start) can compensate the upload even though it wipes
+#: dialog_data without calling Dialog.on_close (items.py pattern).
+_DRAFT_MEDIA: dict[int, str] = {}
 
 
 def _error_texts() -> dict[str, str]:
@@ -226,8 +230,38 @@ async def cleanup_userbot_previews(manager: DialogManager) -> None:
             _log.debug("userbot_preview_delete_failed")
 
 
+async def _drop_draft_media(manager: DialogManager) -> None:
+    """W4 p.9: compensating delete of the wizard's uploaded-but-uncommitted
+    media object (registry pattern: survives RESET_STACK, best-effort)."""
+    ref = _DRAFT_MEDIA.pop(_chat_id(manager), None)
+    manager.dialog_data.pop("draft_media", None)
+    if ref is None:
+        return
+    try:
+        storage = await resolve(manager, cast(Any, StorageService))
+        if storage is not None:
+            await storage.delete(ref)
+    except Exception:  # noqa: BLE001 - best-effort compensation (runbook covers leftovers)
+        _log.warning("userbot_draft_media_cleanup_failed", ref=ref)
+
+
+async def cleanup_userbot_draft_media(manager: DialogManager) -> None:
+    await _drop_draft_media(manager)
+
+
+async def _on_userbot_close(event: Any, manager: DialogManager) -> None:
+    await _drop_draft_media(manager)
+
+
+async def on_create_cancel(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    """«Назад» из первого шага wizard: компенсация медиа + выход к списку."""
+    await _drop_draft_media(manager)
+    await manager.switch_to(UserbotSG.mailings)
+
+
 register_reset_cleanup(cleanup_userbot_previews)
 register_reset_cleanup(cleanup_userbot_login)
+register_reset_cleanup(cleanup_userbot_draft_media)
 
 
 # --- tenant picker / sessions ---------------------------------------------------------------
@@ -326,11 +360,43 @@ async def session_card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> 
     ]
     if row.last_error:
         lines.append(_("Ошибка: {error}").format(error=row.last_error))
+    redis = await resolve(dialog_manager, Redis)
+    ttl = int(await redis.ttl(lease_key(row.id)))
+    can_reclaim = 0 <= ttl <= STALE_RELEASE_MAX_TTL and await repo.active_count(row.id) == 0
     return {
         "text": compose(dialog_manager, *lines),
         "can_edit": True,
         "can_mailings": row.status == SESSION_STATUS_ACTIVE and row.encrypted_session is not None,
+        "can_reclaim": can_reclaim,
     }
+
+
+async def on_reclaim_lease(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    """W4 p.8: UI re-claim зависшего lease (runbook-процедура). Серверные guard'ы:
+    нет QUEUED/RUNNING доставки И TTL ключа упал ниже горизонта renew (владелец
+    мертв/завис) — живой владелец никогда не вытесняется."""
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    session_id = UUID(str(manager.dialog_data.get("session_id")))
+    session = await resolve(manager, AsyncSession)
+    repo = UserbotRepository(session)
+    if await repo.get_session(session_id, _tenant(manager)) is None:
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    if await repo.active_count(session_id) > 0:
+        set_notice(manager, error_text("userbot_session_busy"))
+        await manager.switch_to(UserbotSG.session_card)
+        return
+    lease = SessionLease(await resolve(manager, Redis))
+    released = await lease.force_release_stale(session_id, STALE_RELEASE_MAX_TTL)
+    set_notice(
+        manager,
+        _("Зависшая блокировка сброшена. Повторите действие.")
+        if released
+        else _("Блокировка активна (идёт операция) — подождите её завершения."),
+    )
+    await manager.switch_to(UserbotSG.session_card)
 
 
 # --- onboarding -----------------------------------------------------------------------------
@@ -860,7 +926,7 @@ async def start_create(callback: CallbackQuery, widget: Any, manager: DialogMana
         return
     manager.dialog_data.pop("draft_chats", None)
     manager.dialog_data.pop("draft_text", None)
-    manager.dialog_data.pop("draft_media", None)
+    await _drop_draft_media(manager)
     await manager.switch_to(UserbotSG.create_chats)
 
 
@@ -943,8 +1009,11 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     storage = await resolve(manager, cast(Any, StorageService))
     file = await _bot(manager).get_file(file_id)
     data = await _bot(manager).download_file(file.file_path)
+    # W4 p.9: a re-upload replaces the draft — compensate the previous object.
+    await _drop_draft_media(manager)
     ref = f"userbot/{uuid4().hex}"
     await storage.save(ref, data.read() if hasattr(data, "read") else bytes(data))
+    _DRAFT_MEDIA[_chat_id(manager)] = ref
     manager.dialog_data["draft_media"] = {"type": media_type, "ref": ref}
     await manager.switch_to(UserbotSG.create_schedule)
 
@@ -952,7 +1021,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
 async def on_skip_media(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
         return
-    manager.dialog_data.pop("draft_media", None)
+    await _drop_draft_media(manager)
     await manager.switch_to(UserbotSG.create_schedule)
 
 
@@ -984,6 +1053,9 @@ async def on_schedule(message: Message, widget: Any, manager: DialogManager, val
     except DomainError as error:
         set_notice(manager, error_text(error.code))
         return
+    # W4 p.9: media ownership moved to the DB row — never compensate it now.
+    _DRAFT_MEDIA.pop(_chat_id(manager), None)
+    manager.dialog_data.pop("draft_media", None)
     manager.dialog_data["mailing_id"] = row.id.hex
     await manager.switch_to(UserbotSG.preview, show_mode=ShowMode.DELETE_AND_SEND)
 
@@ -1099,6 +1171,12 @@ def userbot_dialog() -> Dialog:
                     on_click=ask_revoke,
                     when="can_edit",
                 ),
+                Button(
+                    Format(_("Сбросить зависшую блокировку")),
+                    id="ub_reclaim",
+                    on_click=on_reclaim_lease,
+                    when="can_reclaim",
+                ),
             ),
             _back(UserbotSG.sessions, "ub_card_back"),
             state=UserbotSG.session_card,
@@ -1203,7 +1281,7 @@ def userbot_dialog() -> Dialog:
         Window(
             Format(_("Chat ID групп через запятую (аккаунт должен быть добавлен в группы):")),
             TextInput(id="ub_chats_in", type_factory=str, on_success=on_chats),
-            _back(UserbotSG.mailings, "ub_chats_back"),
+            Button(Format(_("Назад")), id="ub_chats_back", on_click=on_create_cancel),
             state=UserbotSG.create_chats,
         ),
         Window(
@@ -1257,4 +1335,5 @@ def userbot_dialog() -> Dialog:
             ),
             state=UserbotSG.confirm_delete_mailing,
         ),
+        on_close=_on_userbot_close,
     )

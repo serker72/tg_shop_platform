@@ -18,6 +18,7 @@ __all__ = [
     "LEASE_HEARTBEAT_SECONDS",
     "LEASE_KEY_PREFIX",
     "LEASE_TTL_SECONDS",
+    "STALE_RELEASE_MAX_TTL",
     "SessionLease",
     "lease_key",
 ]
@@ -30,6 +31,18 @@ LEASE_HEARTBEAT_SECONDS: Final = 60
 _COMPARE_AND_EXPIRE_LUA: Final = (
     "if redis.call('get', KEYS[1]) == ARGV[1] "
     "then return redis.call('expire', KEYS[1], ARGV[2]) end return 0"
+)
+
+#: A lease with TTL <= this has missed at least one 60 s renew (+10 s margin):
+#: the owner is dead or stuck. UI re-claim (W4 p.8) only touches such leases.
+STALE_RELEASE_MAX_TTL: Final = LEASE_TTL_SECONDS - LEASE_HEARTBEAT_SECONDS - 10
+
+#: W4 p.8: drop the key ONLY if its TTL decayed below the renew horizon;
+#: atomic against a concurrent owner renew (which resets TTL to the full 300).
+_FORCE_RELEASE_STALE_LUA: Final = (
+    "local ttl = redis.call('ttl', KEYS[1]) "
+    "if ttl >= 0 and ttl <= tonumber(ARGV[1]) then return redis.call('del', KEYS[1]) end "
+    "return 0"
 )
 
 
@@ -68,3 +81,14 @@ class SessionLease:
 
     async def exists(self, session_id: UUID | str) -> bool:
         return bool(await self._redis.exists(lease_key(session_id)))
+
+    async def force_release_stale(self, session_id: UUID | str, max_ttl_seconds: int) -> bool:
+        """W4 p.8: re-claim a hung lease (runbook procedure, now in the UI).
+        A live owner renews back to LEASE_TTL_SECONDS every heartbeat, so the
+        TTL guard never dispossesses it; the caller additionally verifies that
+        no QUEUED/RUNNING mailing exists for the session."""
+        return bool(
+            await self._redis.eval(
+                _FORCE_RELEASE_STALE_LUA, 1, lease_key(session_id), max_ttl_seconds
+            )
+        )
