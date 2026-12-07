@@ -14,9 +14,11 @@ the per-chat registry + CommandStart (RESET_STACK skips Dialog.on_close).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import hmac
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Final, cast
 from uuid import UUID, uuid4
 
@@ -32,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors as tg_errors
 
+from app.core.config import get_settings
 from app.core.i18n import gettext as _
 from app.core.proxy_url import mask_proxy_url
 from app.modules.bot_manager.proxy_repository import ProxyRepository
@@ -140,15 +143,34 @@ async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:
 
 @asynccontextmanager
 async def _ui_lease(manager: DialogManager, session_id: UUID) -> Any:
-    """C2-1: hold a short session lease around ANY UI Telethon connect so scan_due
-    / the worker cannot start a concurrent delivery (AUTH_KEY_DUPLICATED)."""
+    """C2-1/F1: hold a session lease around ANY UI Telethon connect so scan_due /
+    the worker cannot start a concurrent delivery (AUTH_KEY_DUPLICATED). TTL 300
+    with a 60s owner-checked renew heartbeat (a long _confirm_groups must not let
+    the lease expire); yields a ``lost`` event the caller checks before persisting."""
     lease = SessionLease(await resolve(manager, Redis))
-    token = await lease.acquire(session_id, ttl_seconds=60)
+    token = await lease.acquire(session_id, ttl_seconds=300)
     if token is None:
         raise DomainError("Session busy", code="userbot_session_busy")
+    lost = asyncio.Event()
+
+    async def _renew() -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                owned = await lease.renew(session_id, token, 300)
+            except Exception:  # noqa: BLE001 - Redis down => treat as lost
+                owned = False
+            if not owned:
+                lost.set()
+                return
+
+    task = asyncio.create_task(_renew(), name=f"userbot-ui-lease-{session_id}")
     try:
-        yield
+        yield lost
     finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
         await lease.release(session_id, token)
 
 
@@ -349,7 +371,10 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
     redis = await resolve(manager, Redis)
     # C2-2: cooldown per tenant+phone (NOT per session id) so a tombstoned/reused
     # session cannot bypass it (~5 logins/day official limit).
-    phone_hash = hashlib.sha256(phone.encode()).hexdigest()[:16]
+    # F6: HMAC with the platform secret (not a bare sha256 prefix) so a leaked
+    # Redis dump cannot be brute-forced over ~10^10 phone numbers. Never logged.
+    secret = get_settings().encryption_key_list[0].encode()
+    phone_hash = hmac.new(secret, phone.encode(), hashlib.sha256).hexdigest()[:16]
     cooldown_key = f"userbot:cooldown:{_tenant(manager)}:{phone_hash}"
     if not await redis.set(cooldown_key, "1", nx=True, ex=60):
         set_notice(manager, _("Код уже запрошен. Подождите минуту перед повтором."))
@@ -568,7 +593,24 @@ async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager
                     except Exception:  # noqa: BLE001
                         _log.debug("userbot_disconnect_failed")
         except DomainError:
+            # F5: busy lease -> TG session stays alive; tell the user honestly.
             _log.info("userbot_logout_skipped_busy", session_id=str(session_id))
+            set_notice(
+                manager,
+                _(
+                    "Telegram-сеанс не завершён автоматически — завершите вручную "
+                    "в приложении (Настройки → Устройства)."
+                ),
+            )
+        except Exception as error:  # noqa: BLE001 - Redis acquire error after DB commit
+            _log.warning("userbot_logout_lease_error", error_type=type(error).__name__)
+            set_notice(
+                manager,
+                _(
+                    "Telegram-сеанс не завершён автоматически — завершите вручную "
+                    "в приложении (Настройки → Устройства)."
+                ),
+            )
     await manager.switch_to(UserbotSG.sessions)
 
 
@@ -662,9 +704,18 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
     access: dict[str, int] = {}
     try:
-        async with _ui_lease(manager, row.id):
-            await client.connect()
-            access = await _confirm_groups(client, chat_ids)
+        async with _ui_lease(manager, row.id) as lost:
+            try:
+                await client.connect()
+                access = await _confirm_groups(client, chat_ids)
+                if lost.is_set():
+                    raise DomainError("Session busy", code="userbot_session_busy")
+            finally:
+                # F2: disconnect INSIDE the lease block (before release).
+                try:
+                    await client.disconnect()
+                except Exception:  # noqa: BLE001
+                    _log.debug("userbot_disconnect_failed")
     except DomainError as error:
         set_notice(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.mailings)
@@ -674,11 +725,6 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
         set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
         await manager.switch_to(UserbotSG.mailing_card)
         return
-    finally:
-        try:
-            await client.disconnect()
-        except Exception:  # noqa: BLE001
-            _log.debug("userbot_disconnect_failed")
     try:
         await service.update_mailing(
             UUID(str(manager.dialog_data.get("mailing_id"))),
@@ -847,9 +893,18 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
     access: dict[str, int] = {}
     try:
-        async with _ui_lease(manager, row.id):
-            await client.connect()
-            access = await _confirm_groups(client, chat_ids)
+        async with _ui_lease(manager, row.id) as lost:
+            try:
+                await client.connect()
+                access = await _confirm_groups(client, chat_ids)
+                if lost.is_set():
+                    raise DomainError("Session busy", code="userbot_session_busy")
+            finally:
+                # F2: disconnect INSIDE the lease block (before release).
+                try:
+                    await client.disconnect()
+                except Exception:  # noqa: BLE001
+                    _log.debug("userbot_disconnect_failed")
     except DomainError as error:
         set_notice(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.mailings)
@@ -859,11 +914,6 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
         set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
         await manager.switch_to(UserbotSG.mailings)
         return
-    finally:
-        try:
-            await client.disconnect()
-        except Exception:  # noqa: BLE001
-            _log.debug("userbot_disconnect_failed")
     manager.dialog_data["draft_chats"] = chat_ids
     manager.dialog_data["draft_access"] = access
     await manager.switch_to(UserbotSG.create_text)

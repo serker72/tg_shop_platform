@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 15:39+0300\n"
+"POT-Creation-Date: 2026-12-07 16:11+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -165,6 +165,13 @@ msgstr "Telegram ограничил запросы кода. Подождите 
 
 msgid "Telegram отклонил токен."
 msgstr "Telegram отклонил токен."
+
+msgid ""
+"Telegram-сеанс не завершён автоматически — завершите вручную в приложении"
+" (Настройки → Устройства)."
+msgstr ""
+"Telegram-сеанс не завершён автоматически — завершите вручную в приложении"
+" (Настройки → Устройства)."
 
 msgid "URL"
 msgstr "URL"

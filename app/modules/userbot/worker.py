@@ -299,6 +299,7 @@ async def process_delivery(
     hb_task = asyncio.create_task(heartbeat(), name=f"userbot-lease-hb-{mailing_id}")
     try:
         await client.connect()
+        warmed = False
         for index, chat_id in enumerate(chat_ids):
             if lost.is_set():
                 # Lost ownership: stop without touching the new owner's state.
@@ -315,10 +316,12 @@ async def process_delivery(
             target: Any = chat_id
             try:
                 if peer is None:
-                    # C2-3 fallback (legacy rows without access_hash): warm the
-                    # entity cache for this connection, then resolve the marked id.
-                    async for _ in client.iter_dialogs(limit=200):
-                        pass
+                    # C2-3/F3/F4: warm the entity cache ONCE per delivery (uncapped
+                    # pagination, safety total 5000), then resolve the marked id.
+                    if not warmed:
+                        async for _ in client.iter_dialogs(limit=5000):
+                            pass
+                        warmed = True
                     await client.get_entity(chat_id)
                 else:
                     await client.get_entity(peer)

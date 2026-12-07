@@ -37,7 +37,7 @@ from app.modules.userbot.service import UserbotService
 from app.modules.userbot.worker import process_delivery
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
-from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME
+from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME, NOTICE_KEY
 
 pytestmark = pytest.mark.integration
 
@@ -573,3 +573,127 @@ async def test_onboarding_reuse_and_cooldown(
         manager3 = _manager(request, ids["tenant"])
         await ub.on_phone(AsyncMock(), None, manager3, "+79993333333")
         manager3.switch_to.assert_awaited_with(UserbotSG.code_input)
+
+
+async def test_cooldown_same_phone_blocks_repeat(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Strengthened: repeat with the SAME phone (even via a fresh manager/session)
+    # is blocked by the per-tenant+phone cooldown, not only different phones.
+    ids = await _seed(clean_db, with_session=False)
+    client = _mock_auth(monkeypatch)
+    async with container() as request:
+        m1 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, m1, "+79991111111")
+        assert client.send_code_request.await_count == 1
+        m2 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, m2, "+79991111111")
+        assert client.send_code_request.await_count == 1  # no second code request
+        m2.switch_to.assert_awaited_with(UserbotSG.code_input)
+
+
+async def test_hmac_cooldown_key(
+    container: AsyncContainer,
+    clean_db: AsyncEngine,
+    redis: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import hmac
+
+    ids = await _seed(clean_db, with_session=False)
+    _mock_auth(monkeypatch)
+    phone = "+79991111111"
+    async with container() as request:
+        await ub.on_phone(AsyncMock(), None, _manager(request, ids["tenant"]), phone)
+    keys = [k async for k in redis.scan_iter(match=f"userbot:cooldown:{ids['tenant']}:*")]
+    assert len(keys) == 1
+    suffix = keys[0].decode().rsplit(":", 1)[1]
+    from app.core.config import get_settings
+
+    bare = hashlib.sha256(phone.encode()).hexdigest()[:16]
+    expected = hmac.new(
+        get_settings().encryption_key_list[0].encode(), phone.encode(), hashlib.sha256
+    ).hexdigest()[:16]
+    assert suffix == expected and suffix != bare
+
+
+async def test_disconnect_inside_lease_and_ttl300(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F2: disconnect happens WHILE the lease is still held; F1: TTL is 300, not 60.
+    ids = await _seed(clean_db, with_session=True)
+    client = _mock_auth(monkeypatch)
+    seen: list[bool] = []
+    ttls: list[int] = []
+
+    async def _disc() -> None:
+        seen.append(bool(await redis.exists(lease_key(ids["session"]))))
+        ttls.append(await redis.ttl(lease_key(ids["session"])))
+
+    client.disconnect.side_effect = _disc
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_chats(AsyncMock(), None, manager, "-1001")
+    assert seen == [True]  # lease still held at disconnect time
+    assert ttls[0] > 60  # F1: TTL 300
+
+
+async def test_ui_lease_loss_aborts_consent(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F1: a renew heartbeat that loses ownership sets the ``lost`` event so the
+    # caller aborts before freezing consent. Deterministic via real sleep(0).
+    import asyncio as _aio
+
+    ids = await _seed(clean_db, with_session=True)
+    _mock_auth(monkeypatch)
+    real_sleep = _aio.sleep
+
+    async def _fast_sleep(_seconds: float) -> None:
+        await real_sleep(0)
+
+    async def _lost_renew(self: Any, *a: Any, **k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(
+        "app.modules.userbot.presentation.tg_master.userbot.asyncio.sleep", _fast_sleep
+    )
+    monkeypatch.setattr(
+        "app.modules.userbot.presentation.tg_master.userbot.SessionLease.renew", _lost_renew
+    )
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        async with ub._ui_lease(manager, ids["session"]) as lost:
+            await real_sleep(0.05)  # let the renew task observe the loss
+            assert lost.is_set()
+
+
+async def test_revoke_busy_skip_notice(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F5: busy lease -> DB revoke committed, user told to terminate TG manually.
+    ids = await _seed(clean_db, with_session=True)
+    _mock_auth(monkeypatch)
+    await redis.set(lease_key(ids["session"]), "other-owner", ex=300)
+
+    async def _not_busy(*a: Any, **k: Any) -> bool:
+        return False
+
+    # early busy-check passes; the logout acquire then fails on the live lease
+    monkeypatch.setattr(
+        "app.modules.userbot.presentation.tg_master.userbot._session_busy", _not_busy
+    )
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_revoke(AsyncMock(), None, manager)
+    notice = manager.dialog_data.get(NOTICE_KEY, "")
+    assert "вручную" in notice
+    async with clean_db.connect() as conn:
+        deleted = await conn.scalar(
+            text("SELECT is_deleted FROM tenant_userbot_sessions WHERE id=:i"),
+            {"i": ids["session"]},
+        )
+    assert deleted is True

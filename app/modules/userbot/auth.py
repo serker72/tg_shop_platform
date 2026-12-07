@@ -91,7 +91,9 @@ def build_auth_client(
             # C2-3: StringSession does not persist the entity cache; warming
             # iter_dialogs populates it for THIS connection so marked channel
             # ids resolve (access_hash) instead of raising ValueError.
-            async for _ in client.iter_dialogs(limit=200):
+            # F3: no hard 200 cap - paginate (safety total 5000) so groups beyond
+            # the first page still resolve instead of a false consent refusal.
+            async for _ in client.iter_dialogs(limit=5000):
                 pass
 
         async def log_out(self) -> None:

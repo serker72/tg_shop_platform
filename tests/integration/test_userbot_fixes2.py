@@ -216,7 +216,7 @@ async def test_worker_cache_miss_fallback_warm(clean_db: AsyncEngine, redis_clie
         pause_seconds=0,
     )
     assert result == "completed"
-    assert warmed == [200]
+    assert warmed == [5000]  # F3: uncapped warm (safety total 5000, not 200)
 
 
 async def test_transient_defer_next_run_about_minute(
@@ -251,3 +251,69 @@ async def test_transient_defer_next_run_about_minute(
     assert row[0] == "IDLE"
     assert timedelta(seconds=40) < row[1] - datetime.now(UTC) <= timedelta(seconds=80)
     assert sess == "ACTIVE"
+
+
+async def test_worker_group_beyond_first_page_resolves(
+    clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    # F3: a channel outside the old top-200 cap still resolves after full warm.
+    ids = await _seed(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE userbot_mailings SET status='QUEUED', chat_ids='[-1001234567890]'::jsonb "
+                "WHERE id=:i"
+            ),
+            {"i": ids["mailing"]},
+        )
+    client = AsyncMock()
+    count: list[int] = []
+
+    async def _dialogs(limit: int) -> Any:
+        for i in range(250):  # target sits beyond the former 200 cap
+            count.append(i)
+            yield SimpleNamespace(id=-1001234567890 if i == 249 else -(i + 1))
+
+    client.iter_dialogs = _dialogs
+    client.get_entity.return_value = SimpleNamespace(megagroup=True)
+    result = await process_delivery(
+        async_sessionmaker(clean_db, expire_on_commit=False),
+        redis_client,
+        ids["mailing"],
+        client_factory=lambda *a: client,
+        pause_seconds=0,
+    )
+    assert result == "completed"
+    assert len(count) == 250
+
+
+async def test_worker_warms_once_per_delivery(clean_db: AsyncEngine, redis_client: Any) -> None:
+    # F4: two legacy chats without access_hash warm the cache only ONCE.
+    ids = await _seed(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE userbot_mailings SET status='QUEUED', "
+                "chat_ids='[-1001234567890, -1009876543210]'::jsonb WHERE id=:i"
+            ),
+            {"i": ids["mailing"]},
+        )
+    client = AsyncMock()
+    calls: list[int] = []
+
+    async def _dialogs(limit: int) -> Any:
+        calls.append(limit)
+        yield SimpleNamespace(id=-1001234567890)
+
+    client.iter_dialogs = _dialogs
+    client.get_entity.return_value = SimpleNamespace(megagroup=True)
+    result = await process_delivery(
+        async_sessionmaker(clean_db, expire_on_commit=False),
+        redis_client,
+        ids["mailing"],
+        client_factory=lambda *a: client,
+        pause_seconds=0,
+    )
+    assert result == "completed"
+    assert calls == [5000]  # warmed once, not per chat
+    assert client.get_entity.await_count == 2
