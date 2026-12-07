@@ -17,13 +17,13 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.models import BinanceOperation, WithdrawAddress
 from app.modules.billing.providers.base import ProviderError
-from app.modules.billing.providers.binance import WITHDRAW_STATUS_MAP
+from app.modules.billing.providers.binance import MEMO_REQUIRED_COINS, WITHDRAW_STATUS_MAP
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -33,6 +33,17 @@ _log = structlog.get_logger(__name__)
 
 def new_operation_id() -> UUID:
     return uuid4()
+
+
+def _history_status(record: dict[str, Any]) -> str:
+    """Safe parse of a withdraw/history status (None/garbage -> UNKNOWN)."""
+    raw = record.get("status")
+    if raw is None:
+        return "UNKNOWN"
+    try:
+        return WITHDRAW_STATUS_MAP.get(int(raw), "UNKNOWN")
+    except (TypeError, ValueError):
+        return "UNKNOWN"
 
 
 class BinanceOpsService:
@@ -114,6 +125,32 @@ class BinanceOpsService:
         await self._session.commit()
         return True
 
+    async def _audit_refusal(
+        self,
+        *,
+        action: str,
+        actor: int,
+        params: dict[str, Any],
+        error: str,
+        code: str | None = None,
+        operation_id: UUID | None = None,
+    ) -> None:
+        """Audit a refusal that happens BEFORE a registry row exists (own tx)."""
+        _log.warning("binance_op_refused", action=action, error=error)
+        await self._audit.record(
+            self._session,
+            AuditEvent(
+                actor_type="user",
+                action=action,
+                actor_id=actor,
+                entity_type="binance_operation",
+                entity_id=operation_id,
+                payload={**params, "status": "REFUSED", "error": error, "code": code},
+                result="error",
+            ),
+        )
+        await self._session.commit()
+
     # ---------- guard registry ----------
     async def _register(
         self, operation_id: UUID, op_type: str, params: dict[str, Any], actor: int
@@ -131,6 +168,14 @@ class BinanceOpsService:
         except IntegrityError as exc:
             # PK collision = repeated submit: NO second API call, ever.
             await self._session.rollback()
+            await self._audit_refusal(
+                action=f"binance_{op_type}",
+                actor=actor,
+                params=params,
+                error="Operation already submitted",
+                code="duplicate_operation",
+                operation_id=operation_id,
+            )
             raise DomainError("Operation already submitted", code="duplicate_operation") from exc
         await self._session.commit()  # durable guard BEFORE the API call
         return op
@@ -152,6 +197,8 @@ class BinanceOpsService:
         row.status = status
         row.result = result
         row.external_id = external_id
+        if audit_result == "error":
+            _log.warning("binance_op_error", action=action, order_id=str(row.id), status=status)
         payload = {**row.params, "status": status, "order_id": str(row.id)}
         if external_id:
             payload["external_id"] = external_id
@@ -181,36 +228,61 @@ class BinanceOpsService:
         actor: int,
         provider: Any,
     ) -> BinanceOperation:
-        allowed = await self._session.scalar(
-            select(WithdrawAddress).where(
-                WithdrawAddress.coin == coin,
-                WithdrawAddress.network == network,
-                WithdrawAddress.address == address,
-            )
-        )
-        if allowed is None:
-            raise DomainError("Address is not in the allowlist", code="address_not_allowed")
-        if not amount.is_finite() or amount <= 0:
-            raise ValidationError("Invalid amount", code="invalid_amount")
-        minimum = await provider.withdraw_min(coin, network)
-        if amount < minimum:
-            raise ValidationError("Amount below network minimum", code="below_minimum")
-        params = {
+        params: dict[str, Any] = {
             "coin": coin,
             "network": network,
             "address": address,
             "amount": str(amount),
-            "address_tag": allowed.address_tag,
         }
+        existing = await self._session.get(BinanceOperation, operation_id)
+        if existing is not None:
+            return await self._retry_withdraw(
+                existing, params=params, actor=actor, provider=provider
+            )
+        try:
+            allowed = await self._session.scalar(
+                select(WithdrawAddress).where(
+                    WithdrawAddress.coin == coin,
+                    WithdrawAddress.network == network,
+                    WithdrawAddress.address == address,
+                )
+            )
+            if allowed is None:
+                raise DomainError("Address is not in the allowlist", code="address_not_allowed")
+            if coin in MEMO_REQUIRED_COINS and not allowed.address_tag:
+                raise ValidationError(
+                    "addressTag/memo is required for this coin", code="memo_required"
+                )
+            if not amount.is_finite() or amount <= 0:
+                raise ValidationError("Invalid amount", code="invalid_amount")
+            minimum = await provider.withdraw_min(coin, network)
+            if amount < minimum:
+                raise ValidationError("Amount below network minimum", code="below_minimum")
+        except (DomainError, ProviderError) as exc:
+            await self._audit_refusal(
+                action="binance_withdraw",
+                actor=actor,
+                params=params,
+                error=str(exc),
+                code=getattr(exc, "code", None),
+                operation_id=operation_id,
+            )
+            raise
+        params["address_tag"] = allowed.address_tag
         op = await self._register(operation_id, "withdraw", params, actor)
+        return await self._submit_withdraw(op, params=params, actor=actor, provider=provider)
+
+    async def _submit_withdraw(
+        self, op: BinanceOperation, *, params: dict[str, Any], actor: int, provider: Any
+    ) -> BinanceOperation:
         try:
             result = await provider.withdraw_apply(
-                coin=coin,
-                network=network,
-                address=address,
-                amount=amount,
-                withdraw_order_id=str(operation_id),
-                address_tag=allowed.address_tag,
+                coin=params["coin"],
+                network=params["network"],
+                address=params["address"],
+                amount=Decimal(params["amount"]),
+                withdraw_order_id=str(op.id),
+                address_tag=params.get("address_tag"),
             )
         except ProviderError as exc:
             await self._finish(
@@ -234,6 +306,81 @@ class BinanceOpsService:
         )
         return op
 
+    async def _retry_withdraw(
+        self, existing: BinanceOperation, *, params: dict[str, Any], actor: int, provider: Any
+    ) -> BinanceOperation:
+        """Retry of an ERROR/CREATED withdraw reuses the SAME withdrawOrderId.
+
+        Before any new apply we reconcile via withdraw/history: the previous
+        attempt may have been accepted despite a transport error (B2). The
+        ERROR->CREATED flip is a conditional UPDATE: cross-worker safe claim.
+        """
+        op_id = existing.id
+        stored = dict(existing.params or {})
+        if existing.status not in ("ERROR", "CREATED"):
+            await self._audit_refusal(
+                action="binance_withdraw",
+                actor=actor,
+                params=stored or params,
+                error="Operation already submitted",
+                code="duplicate_operation",
+                operation_id=op_id,
+            )
+            raise DomainError("Operation already submitted", code="duplicate_operation")
+        claimed: Any = await self._session.execute(
+            update(BinanceOperation)
+            .where(
+                BinanceOperation.id == op_id,
+                BinanceOperation.status.in_(("ERROR", "CREATED")),
+            )
+            .values(status="CREATED")
+        )
+        await self._session.commit()
+        if claimed.rowcount == 0:
+            await self._audit_refusal(
+                action="binance_withdraw",
+                actor=actor,
+                params=stored or params,
+                error="Operation already submitted",
+                code="duplicate_operation",
+                operation_id=op_id,
+            )
+            raise DomainError("Operation already submitted", code="duplicate_operation")
+        row = await self._session.get(BinanceOperation, op_id)
+        if row is None:
+            raise DomainError("Operation not found", code="not_found")
+        try:
+            records = await provider.withdraw_history(str(op_id))
+        except ProviderError as exc:
+            await self._finish(
+                row,
+                action="binance_withdraw",
+                actor=actor,
+                status="ERROR",
+                result={"error": str(exc)},
+                external_id=None,
+                audit_result="error",
+            )
+            raise
+        if records:
+            await self._finish(
+                row,
+                action="binance_withdraw",
+                actor=actor,
+                status=_history_status(records[0]),
+                result=records[0],
+                external_id=str(records[0].get("id") or "") or None,
+                audit_result="success",
+            )
+            raise DomainError(
+                "Operation found on Binance; status refreshed, resubmit blocked",
+                code="reconciled",
+            )
+        # history empty: the previous attempt never reached Binance -> SAME id
+        return await self._submit_withdraw(
+            row, params=stored or params, actor=actor, provider=provider
+        )
+
     async def refresh_withdraw_status(
         self, operation_id: UUID, *, actor: int, provider: Any
     ) -> str:
@@ -243,7 +390,7 @@ class BinanceOpsService:
         records = await provider.withdraw_history(str(operation_id))
         if not records:
             return op.status
-        status = WITHDRAW_STATUS_MAP.get(int(records[0].get("status")), "UNKNOWN")
+        status = _history_status(records[0])
         await self._finish(
             op,
             action="binance_withdraw",
@@ -311,11 +458,22 @@ class BinanceOpsService:
         actor: int,
         provider: Any,
     ) -> BinanceOperation:
-        if to_asset not in ("USDT", "USDC"):
-            raise ValidationError("to_asset must be USDT or USDC", code="invalid_asset")
-        if not amount.is_finite() or amount <= 0:
-            raise ValidationError("Invalid amount", code="invalid_amount")
         params = {"coin": from_asset, "to_asset": to_asset, "amount": str(amount)}
+        try:
+            if to_asset not in ("USDT", "USDC"):
+                raise ValidationError("to_asset must be USDT or USDC", code="invalid_asset")
+            if not amount.is_finite() or amount <= 0:
+                raise ValidationError("Invalid amount", code="invalid_amount")
+        except DomainError as exc:
+            await self._audit_refusal(
+                action="binance_convert",
+                actor=actor,
+                params=params,
+                error=str(exc),
+                code=getattr(exc, "code", None),
+                operation_id=operation_id,
+            )
+            raise
         op = await self._register(operation_id, "convert", params, actor)
         try:
             quote = await provider.convert_quote(from_asset, to_asset, amount)

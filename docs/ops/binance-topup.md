@@ -104,9 +104,17 @@
   и НЕ создаёт второй вызов. Строгая идемпотентность withdrawOrderId у Binance
   не заявлена — локальный guard обязателен.
 - **Withdraw**: минималка из config/getall (networkList.withdrawMin); отдельный экран
-  подтверждения; статусы history 0 Email Sent / 2 Awaiting Approval / 3 Rejected /
-  4 Processing / 6 Completed — отображаются и аудируются. Ручная сверка статуса:
+  подтверждения; XLM — обязательный memo/tag адреса (без него отказ + аудит).
+  Кнопка «Статус операции» на экране результата вызывает refresh из withdraw/history
+  (0 Email Sent / 2 Awaiting Approval / 3 Rejected / 4 Processing / 6 Completed) —
+  статус обновляется в реестре и аудируется. Ручная сверка статуса:
   GET /sapi/v1/capital/withdraw/history?withdrawOrderId=<uuid операции>.
+- **ERROR-операции (таймаут/transport)**: вывод мог быть принят Binance несмотря на
+  ошибку. Кнопка «Повторить вывод» переиспользует ТОТ ЖЕ withdrawOrderId и сначала
+  сверяет history: запись найдена → статус обновлён, повторный apply запрещён;
+  history пуст → повторный apply с тем же id (claim ERROR→CREATED атомарный UPDATE).
+  Новый вывод с новым UUID после ERROR блокируется до сверки предыдущей операции.
+  Отказы до регистрации (allowlist/минималка/memo/дубль) аудируются отдельной tx.
 - **Redeem**: POST /sapi/v1/simple-earn/flexible/redeem (productId, redeemAll=true,
   destAccount=SPOT) — по позиции/все позиции; подтверждение обязательно.
 - **Convert**: POST /sapi/v1/convert/getQuote (fromAsset, toAsset USDT/USDC, fromAmount,

@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any, Final
 from urllib.parse import urlencode
 
@@ -63,6 +63,12 @@ NETWORK_DECIMALS: Final[dict[str, int]] = {
     "XLM": 7,
     "ADA": 6,
 }
+
+
+#: Coins whose withdrawal target REQUIRES an addressTag/memo (exchange
+#: deposits lose funds without it). Cross-check config/getall memoRegex on a
+#: live account before extending the network map.
+MEMO_REQUIRED_COINS: Final[frozenset[str]] = frozenset({"XLM"})
 
 
 def network_tail_step(coin: str) -> Decimal:
@@ -235,11 +241,18 @@ class BinanceManagementMixin:
         withdraw_order_id: str,
         address_tag: str | None = None,
     ) -> dict[str, Any]:
+        decimals = NETWORK_DECIMALS.get(coin)
+        if decimals is not None:
+            try:
+                amount = amount.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN)
+            except InvalidOperation as exc:
+                raise ProviderRejectedError("Binance amount precision invalid") from exc
         params: dict[str, Any] = {
             "coin": coin,
             "network": network,
             "address": address,
-            "amount": str(amount),
+            # plain notation, no trailing zeros: "1E+2"/"0.50000000" -> "100"/"0.5"
+            "amount": format(amount.normalize(), "f"),
             "withdrawOrderId": withdraw_order_id,
             "walletType": 0,
         }

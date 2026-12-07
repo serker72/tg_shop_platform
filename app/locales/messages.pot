@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-06 21:29+0300\n"
+"POT-Creation-Date: 2026-12-07 10:40+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -93,6 +93,9 @@ msgid "CryptoBot не настроен. Заполните API-токен (URL �
 msgstr ""
 
 msgid "CryptoBot не настроен: заполните API-токен."
+msgstr ""
+
+msgid "Email-подтверждение отправлено"
 msgstr ""
 
 msgid "Master"
@@ -180,6 +183,9 @@ msgid "Адрес не входит в allowlist."
 msgstr ""
 
 msgid "Адрес не найден в allowlist."
+msgstr ""
+
+msgid "Адрес уже в allowlist."
 msgstr ""
 
 msgid "Активен"
@@ -282,6 +288,9 @@ msgid "В меню"
 msgstr ""
 
 msgid "В наличии"
+msgstr ""
+
+msgid "В обработке"
 msgstr ""
 
 msgid "В разделе есть категории — сначала перенесите или удалите их."
@@ -577,6 +586,9 @@ msgstr ""
 msgid "Депозит отклонён Binance."
 msgstr ""
 
+msgid "Для этой монеты обязателен memo/tag адреса."
+msgstr ""
+
 msgid "Добавить адрес"
 msgstr ""
 
@@ -634,6 +646,9 @@ msgstr ""
 msgid "Заблокировать прокси?"
 msgstr ""
 
+msgid "Завершена"
+msgstr ""
+
 msgid "Заказы"
 msgstr ""
 
@@ -642,6 +657,9 @@ msgid "Закреплена: {f}"
 msgstr ""
 
 msgid "Закрыть"
+msgstr ""
+
+msgid "Заполните coin, network и address."
 msgstr ""
 
 msgid "Запретить"
@@ -966,6 +984,14 @@ msgstr ""
 msgid "Не удалось отправить предпросмотр. Повторите."
 msgstr ""
 
+msgid "Не удалось получить статус из Binance. Попробуйте позже."
+msgstr ""
+
+msgid ""
+"Не удалось сверить предыдущую операцию (ERROR). Новый вывод заблокирован "
+"до сверки."
+msgstr ""
+
 msgid "Не удалось скачать файл из Telegram. Повторите ввод."
 msgstr ""
 
@@ -997,6 +1023,9 @@ msgid "Недостаточно средств. Пополните баланс.
 msgstr ""
 
 msgid "Недоступно."
+msgstr ""
+
+msgid "Неизвестен"
 msgstr ""
 
 msgid "Неизвестное назначение прокси."
@@ -1150,10 +1179,25 @@ msgstr ""
 msgid "Ожидает оплаты…"
 msgstr ""
 
+msgid "Ожидает подтверждения"
+msgstr ""
+
 msgid "Операции"
 msgstr ""
 
+msgid "Операция найдена на Binance: статус обновлён, повторный вывод запрещён."
+msgstr ""
+
+msgid "Операция не найдена."
+msgstr ""
+
 msgid "Операция недоступна."
+msgstr ""
+
+msgid "Операция отклонена."
+msgstr ""
+
+msgid "Операция уже выполняется или завершена (дубль отклонён)."
 msgstr ""
 
 msgid "Описание"
@@ -1196,6 +1240,9 @@ msgstr ""
 msgid "Отзывы"
 msgstr ""
 
+msgid "Отклонена Binance"
+msgstr ""
+
 msgid "Отклонить"
 msgstr ""
 
@@ -1203,6 +1250,9 @@ msgid "Отмена"
 msgstr ""
 
 msgid "Отметьте подкатегории и нажмите «Копировать»"
+msgstr ""
+
+msgid "Отправлена"
 msgstr ""
 
 #, python-brace-format
@@ -1268,7 +1318,10 @@ msgstr ""
 msgid "Очистить"
 msgstr ""
 
-msgid "Ошибка Binance. Операция записана в журнал."
+msgid "Ошибка (требует сверки)"
+msgstr ""
+
+msgid "Ошибка Binance. Событие записано в журнал."
 msgstr ""
 
 #, python-brace-format
@@ -1332,6 +1385,9 @@ msgstr ""
 msgid "Платёж не найден."
 msgstr ""
 
+msgid "Повторить вывод"
+msgstr ""
+
 msgid "Подкатегории"
 msgstr ""
 
@@ -1365,6 +1421,10 @@ msgid "Подтвердите redeem ВСЕЙ позиции {asset} → Spot."
 msgstr ""
 
 #, python-brace-format
+msgid "Подтвердите redeem ВСЕХ позиций ({count}) → Spot."
+msgstr ""
+
+#, python-brace-format
 msgid "Подтвердите вывод: {amount} {coin} ({network}) на {address}"
 msgstr ""
 
@@ -1379,6 +1439,9 @@ msgid "Подтвердить"
 msgstr ""
 
 msgid "Подтвердить redeem"
+msgstr ""
+
+msgid "Подтвердить redeem всех"
 msgstr ""
 
 msgid "Подтвердить вывод"
@@ -1494,6 +1557,12 @@ msgid "Предзаказы"
 msgstr ""
 
 msgid "Предпросмотр отправлен выше. Запустить рассылку?"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Предыдущая операция найдена на Binance: {status}. Новый вывод "
+"заблокирован."
 msgstr ""
 
 msgid "Привязки к магазинам сняты: у роли доступ ко всем магазинам."
@@ -1683,6 +1752,9 @@ msgstr ""
 msgid "Снять роль «{name}» с сотрудника?"
 msgstr ""
 
+msgid "Создана (не отправлена)"
+msgstr ""
+
 msgid "Создать магазин"
 msgstr ""
 
@@ -1746,6 +1818,13 @@ msgstr ""
 msgid "Статистика"
 msgstr ""
 
+msgid "Статус операции"
+msgstr ""
+
+#, python-brace-format
+msgid "Статус операции: {status}"
+msgstr ""
+
 msgid "Статус прокси обновлён."
 msgstr ""
 
@@ -1761,6 +1840,9 @@ msgid "Страница {page} из {total}"
 msgstr ""
 
 msgid "Сумма должна быть от 1 до 100000."
+msgstr ""
+
+msgid "Сумма меньше минималки сети."
 msgstr ""
 
 msgid "Сумма, монета или адрес не совпадают с платежом."
@@ -1944,6 +2026,9 @@ msgid "Хранилище недоступно. Повторите предпр�
 msgstr ""
 
 msgid "Хранилище недоступно. Повторите редактирование."
+msgstr ""
+
+msgid "Целевой актив: USDT или USDC."
 msgstr ""
 
 #, python-brace-format

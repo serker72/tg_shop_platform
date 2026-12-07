@@ -36,6 +36,7 @@ class BinanceOpsSG(StatesGroup):
     withdraw_confirm = State()
     redeem_list = State()
     redeem_confirm = State()
+    redeem_all_confirm = State()
     convert_coin = State()
     convert_amount = State()
     convert_confirm = State()

@@ -178,6 +178,33 @@ async def test_earn_positions_and_spot_balances() -> None:
     assert balances == [{"asset": "BTC", "free": "0.5"}]
 
 
+async def test_withdraw_apply_quantizes_and_plain_notation() -> None:
+    """B11: network-decimals quantize (ROUND_DOWN) + no scientific notation."""
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"id": "w1"})
+
+    provider = _provider(handler)
+    await provider.withdraw_apply(
+        coin="BTC",
+        network="BTC",
+        address="A",
+        amount=Decimal("1e2"),
+        withdraw_order_id="op-1",
+    )
+    assert seen["params"]["amount"] == "100"
+    await provider.withdraw_apply(
+        coin="BTC",
+        network="BTC",
+        address="A",
+        amount=Decimal("0.123456789"),
+        withdraw_order_id="op-2",
+    )
+    assert seen["params"]["amount"] == "0.12345678"
+
+
 async def test_secret_not_in_error_texts() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(400, text="S")

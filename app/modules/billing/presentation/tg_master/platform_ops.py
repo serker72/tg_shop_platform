@@ -11,6 +11,7 @@ can hold any network for future extension).
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from html import escape as html_escape
 from typing import Any
 from uuid import UUID
 
@@ -42,8 +43,7 @@ def _allowed(manager: DialogManager) -> bool:
 
 
 async def _service(manager: DialogManager) -> BinanceOpsService:
-    platform_service = await resolve(manager, BinancePlatformService)
-    return BinanceOpsService(platform_service._session)  # noqa: SLF001
+    return await resolve(manager, BinanceOpsService)
 
 
 async def _provider(manager: DialogManager) -> Any:
@@ -59,16 +59,43 @@ async def _provider(manager: DialogManager) -> Any:
 
 
 def _err_text(exc: DomainError) -> str:
-    codes = {
-        "duplicate_operation": "Операция уже отправлена (дубль отклонён).",
-        "address_not_allowed": "Адрес не входит в allowlist.",
-        "below_minimum": "Сумма меньше минималки сети.",
-        "duplicate_address": "Адрес уже в allowlist.",
-        "invalid_amount": "Некорректная сумма.",
-        "invalid_address": "Заполните coin, network и address.",
-        "invalid_asset": "Целевой актив: USDT или USDC.",
+    code = exc.code or ""
+    if code == "duplicate_operation":
+        return _("Операция уже выполняется или завершена (дубль отклонён).")
+    if code == "address_not_allowed":
+        return _("Адрес не входит в allowlist.")
+    if code == "below_minimum":
+        return _("Сумма меньше минималки сети.")
+    if code == "duplicate_address":
+        return _("Адрес уже в allowlist.")
+    if code == "invalid_amount":
+        return _("Некорректная сумма.")
+    if code == "invalid_address":
+        return _("Заполните coin, network и address.")
+    if code == "invalid_asset":
+        return _("Целевой актив: USDT или USDC.")
+    if code == "memo_required":
+        return _("Для этой монеты обязателен memo/tag адреса.")
+    if code == "reconciled":
+        return _("Операция найдена на Binance: статус обновлён, повторный вывод запрещён.")
+    if code == "not_found":
+        return _("Операция не найдена.")
+    return _("Операция отклонена.")
+
+
+def _status_text(status: str) -> str:
+    labels = {
+        "CREATED": _("Создана (не отправлена)"),
+        "SUBMITTED": _("Отправлена"),
+        "EMAIL_SENT": _("Email-подтверждение отправлено"),
+        "AWAITING_APPROVAL": _("Ожидает подтверждения"),
+        "REJECTED": _("Отклонена Binance"),
+        "PROCESSING": _("В обработке"),
+        "COMPLETED": _("Завершена"),
+        "ERROR": _("Ошибка (требует сверки)"),
+        "UNKNOWN": _("Неизвестен"),
     }
-    return _(codes.get(exc.code or "", "Операция отклонена."))
+    return labels.get(status, status)
 
 
 async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -86,7 +113,12 @@ async def allowlist_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dic
         return {"text": _(_DENY), "can_edit": False, "items": []}
     rows = await (await _service(dialog_manager)).list_allowlist()
     items = [
-        {"id": str(r.id), "line": f"{r.coin}/{r.network} {r.address} ({r.label or '—'})"}
+        {
+            "id": str(r.id),
+            "line": (
+                f"{r.coin}/{r.network} {html_escape(r.address)} ({html_escape(r.label or '—')})"
+            ),
+        }
         for r in rows
     ]
     lines = [i["line"] for i in items] or [_("Allowlist пуст.")]
@@ -150,7 +182,7 @@ async def withdraw_address_getter(dialog_manager: DialogManager, **_kwargs: Any)
     data = dialog_manager.dialog_data
     rows = await (await _service(dialog_manager)).list_allowlist()
     items = [
-        {"id": str(r.id), "line": f"{r.address} ({r.label or '—'})"}
+        {"id": str(r.id), "line": f"{html_escape(r.address)} ({html_escape(r.label or '—')})"}
         for r in rows
         if r.coin == data.get("bo_coin") and r.network == data.get("bo_network")
     ]
@@ -204,7 +236,10 @@ async def withdraw_confirm_getter(dialog_manager: DialogManager, **_kwargs: Any)
         return {"text": _("Адрес не найден в allowlist."), "can_edit": False}
     return {
         "text": _("Подтвердите вывод: {amount} {coin} ({network}) на {address}").format(
-            amount=data.get("bo_amount"), coin=row.coin, network=row.network, address=row.address
+            amount=data.get("bo_amount"),
+            coin=row.coin,
+            network=row.network,
+            address=html_escape(row.address),
         ),
         "can_edit": True,
     }
@@ -225,6 +260,33 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
         data["bo_result"] = _("Адрес не входит в allowlist.")
         await manager.switch_to(BinanceOpsSG.result)
         return
+    actor = actor_id(manager) or 0
+    prev = data.get("bo_error_op")
+    if prev and prev != data["bo_op"]:
+        # B2: reconcile the previous ERROR attempt BEFORE submitting a NEW id.
+        try:
+            prev_status = await service.refresh_withdraw_status(
+                UUID(prev), actor=actor, provider=provider
+            )
+        except DomainError:
+            prev_status = "ERROR"  # no registry row: nothing ever reached the guard
+        except ProviderError:
+            _log.warning("binance_prev_op_reconcile_failed")
+            data["bo_result"] = _(
+                "Не удалось сверить предыдущую операцию (ERROR)."
+                " Новый вывод заблокирован до сверки."
+            )
+            await manager.switch_to(BinanceOpsSG.result)
+            return
+        if prev_status != "ERROR":
+            data["bo_op"] = prev
+            data["bo_last_type"] = "withdraw"
+            data["bo_result"] = _(
+                "Предыдущая операция найдена на Binance: {status}. Новый вывод заблокирован."
+            ).format(status=_status_text(prev_status))
+            await manager.switch_to(BinanceOpsSG.result)
+            return
+        data.pop("bo_error_op", None)  # not on Binance -> a new id is safe
     try:
         op = await service.withdraw(
             operation_id=UUID(data["bo_op"]),
@@ -232,14 +294,23 @@ async def on_withdraw_confirm(callback: Any, widget: Any, manager: DialogManager
             network=row.network,
             address=row.address,
             amount=Decimal(data["bo_amount"]),
-            actor=actor_id(manager) or 0,
+            actor=actor,
             provider=provider,
         )
         data["bo_result"] = _("Вывод отправлен: {id}").format(id=op.external_id)
+        data.pop("bo_error_op", None)
+        data["bo_can_retry"] = False
     except DomainError as exc:
         data["bo_result"] = _err_text(exc)
+        data["bo_can_retry"] = False
+        if exc.code == "reconciled":
+            data.pop("bo_error_op", None)
     except ProviderError:
-        data["bo_result"] = _("Ошибка Binance. Операция записана в журнал.")
+        _log.warning("binance_withdraw_dialog_error")
+        data["bo_result"] = _("Ошибка Binance. Событие записано в журнал.")
+        data["bo_error_op"] = data["bo_op"]
+        data["bo_can_retry"] = True
+    data["bo_last_type"] = "withdraw"
     await manager.switch_to(BinanceOpsSG.result)
 
 
@@ -259,6 +330,9 @@ async def redeem_list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> d
         for p in positions
     ]
     dialog_manager.dialog_data["bo_positions"] = items
+    ops = dialog_manager.dialog_data.setdefault("bo_redeem_ops", {})
+    for item in items:
+        ops.setdefault(item["id"], new_operation_id().hex)
     text = _("Simple Earn позиции (redeem → Spot):") if items else _("Позиций Simple Earn нет.")
     return {"text": text, "can_edit": True, "items": items}
 
@@ -272,7 +346,8 @@ async def on_redeem_pick(callback: Any, widget: Any, manager: DialogManager, ite
         return
     manager.dialog_data["bo_product"] = item_id
     manager.dialog_data["bo_asset"] = picked["asset"]
-    manager.dialog_data["bo_op"] = new_operation_id().hex
+    ops = manager.dialog_data.setdefault("bo_redeem_ops", {})
+    manager.dialog_data["bo_op"] = ops.setdefault(item_id, new_operation_id().hex)
     await manager.switch_to(BinanceOpsSG.redeem_confirm)
 
 
@@ -306,7 +381,8 @@ async def _do_redeem(manager: DialogManager, product_id: str, asset: str, op_hex
     except DomainError as exc:
         return _err_text(exc)
     except ProviderError:
-        return _("Ошибка Binance. Операция записана в журнал.")
+        _log.warning("binance_redeem_dialog_error")
+        return _("Ошибка Binance. Событие записано в журнал.")
 
 
 async def on_redeem_confirm(callback: Any, widget: Any, manager: DialogManager) -> None:
@@ -316,18 +392,71 @@ async def on_redeem_confirm(callback: Any, widget: Any, manager: DialogManager) 
     data["bo_result"] = await _do_redeem(
         manager, data["bo_product"], data["bo_asset"], data["bo_op"]
     )
+    data["bo_last_type"] = "redeem"
     await manager.switch_to(BinanceOpsSG.result)
 
 
 async def on_redeem_all(callback: Any, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
         return
+    await manager.switch_to(BinanceOpsSG.redeem_all_confirm)
+
+
+async def redeem_all_confirm_getter(
+    dialog_manager: DialogManager, **_kwargs: Any
+) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _(_DENY), "can_edit": False}
+    positions = dialog_manager.dialog_data.get("bo_positions", [])
+    text = _("Подтвердите redeem ВСЕХ позиций ({count}) → Spot.").format(count=len(positions))
+    if positions:
+        text += "\n" + "\n".join(html_escape(str(i["line"])) for i in positions)
+    return {"text": text, "can_edit": True}
+
+
+async def on_redeem_all_confirm(callback: Any, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
     data = manager.dialog_data
+    ops = data.setdefault("bo_redeem_ops", {})
     results = []
     for item in data.get("bo_positions", []):
-        results.append(await _do_redeem(manager, item["id"], item["asset"], new_operation_id().hex))
+        op_hex = ops.setdefault(item["id"], new_operation_id().hex)
+        results.append(await _do_redeem(manager, item["id"], item["asset"], op_hex))
     data["bo_result"] = "\n".join(results) or _("Позиций Simple Earn нет.")
+    data["bo_last_type"] = "redeem"
     await manager.switch_to(BinanceOpsSG.result)
+
+
+async def on_status_refresh(callback: Any, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    data = manager.dialog_data
+    provider = await _provider(manager)
+    if provider is None:
+        data["bo_result"] = _("Binance не настроен или выключен.")
+    else:
+        try:
+            status = await (await _service(manager)).refresh_withdraw_status(
+                UUID(data["bo_op"]), actor=actor_id(manager) or 0, provider=provider
+            )
+            data["bo_result"] = _("Статус операции: {status}").format(status=_status_text(status))
+            if status != "ERROR":
+                data.pop("bo_error_op", None)
+                data["bo_can_retry"] = False
+        except DomainError as exc:
+            data["bo_result"] = _err_text(exc)
+        except ProviderError:
+            _log.warning("binance_status_refresh_failed")
+            data["bo_result"] = _("Не удалось получить статус из Binance. Попробуйте позже.")
+    await manager.switch_to(BinanceOpsSG.result)
+
+
+async def on_retry_withdraw(callback: Any, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    # keeps bo_op/bo_amount/bo_address_id: retry reuses the SAME withdrawOrderId
+    await manager.switch_to(BinanceOpsSG.withdraw_confirm)
 
 
 async def convert_coin_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -342,7 +471,6 @@ async def convert_coin_getter(dialog_manager: DialogManager, **_kwargs: Any) -> 
         for b in balances
         if b["asset"] not in ("USDT", "USDC")
     ]
-    dialog_manager.dialog_data["bo_spot"] = {i["id"]: i["line"].split(": ")[1] for i in items}
     text = _("Конвертация остатков → USDT/USDC:") if items else _("Конвертируемых остатков нет.")
     return {"text": text, "can_edit": True, "items": items}
 
@@ -403,7 +531,9 @@ async def _do_convert(manager: DialogManager, to_asset: str) -> None:
         except DomainError as exc:
             data["bo_result"] = _err_text(exc)
         except ProviderError:
-            data["bo_result"] = _("Ошибка Binance. Операция записана в журнал.")
+            _log.warning("binance_convert_dialog_error")
+            data["bo_result"] = _("Ошибка Binance. Событие записано в журнал.")
+    data["bo_last_type"] = "convert"
     await manager.switch_to(BinanceOpsSG.result)
 
 
@@ -435,8 +565,13 @@ async def balances_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict
 
 async def result_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
-        return {"text": _(_DENY)}
-    return {"text": str(dialog_manager.dialog_data.get("bo_result", ""))}
+        return {"text": _(_DENY), "can_status": False, "can_retry": False}
+    data = dialog_manager.dialog_data
+    return {
+        "text": str(data.get("bo_result", "")),
+        "can_status": bool(data.get("bo_op")) and data.get("bo_last_type") == "withdraw",
+        "can_retry": bool(data.get("bo_can_retry")) and bool(data.get("bo_op")),
+    }
 
 
 def binance_ops_dialog() -> Dialog:
@@ -585,6 +720,19 @@ def binance_ops_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
+            Button(
+                Format(_("Подтвердить redeem всех")),
+                id="bo_r_all_ok",
+                on_click=on_redeem_all_confirm,
+                when="can_edit",
+            ),
+            SwitchTo(Format(_("Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list),
+            state=BinanceOpsSG.redeem_all_confirm,
+            parse_mode=ParseMode.HTML,
+            getter=redeem_all_confirm_getter,
+        ),
+        Window(
+            Format("{text}"),
             Select(
                 Format("{item[line]}"),
                 id="bo_c_pick",
@@ -630,6 +778,18 @@ def binance_ops_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
+            Button(
+                Format(_("Статус операции")),
+                id="bo_status",
+                on_click=on_status_refresh,
+                when="can_status",
+            ),
+            Button(
+                Format(_("Повторить вывод")),
+                id="bo_retry",
+                on_click=on_retry_withdraw,
+                when="can_retry",
+            ),
             back,
             state=BinanceOpsSG.result,
             parse_mode=ParseMode.HTML,
