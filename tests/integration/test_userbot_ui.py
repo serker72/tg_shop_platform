@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -17,6 +17,7 @@ from aiogram_dialog import ShowMode
 from dishka import AsyncContainer, Provider, Scope, make_async_container, provide
 from faststream_outbox import OutboxBroker
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import Settings
@@ -27,12 +28,14 @@ from app.modules.iam.models import User as IamUser
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.userbot.auth import SessionPasswordNeeded
 from app.modules.userbot.ioc import UserbotProvider
+from app.modules.userbot.lease import lease_key
 from app.modules.userbot.models import UserbotSession
 from app.modules.userbot.presentation.tg_master import platform as ub_platform
 from app.modules.userbot.presentation.tg_master import userbot as ub
 from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG, UserbotSG
 from app.modules.userbot.service import UserbotService
 from app.modules.userbot.worker import process_delivery
+from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
 from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME
 
@@ -45,6 +48,14 @@ class _OutboxProvider(Provider):
     @provide(scope=Scope.APP)
     def outbox(self, engine: AsyncEngine) -> OutboxBroker:
         return build_outbox_broker(engine)
+
+
+class _StorageProvider(Provider):
+    @provide(scope=Scope.APP)
+    def storage(self) -> StorageService:
+        mock = AsyncMock(spec=StorageService)
+        mock.get.return_value = b"img"
+        return cast(StorageService, mock)
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +78,7 @@ async def container(settings: Settings, clean_db: AsyncEngine) -> AsyncIterator[
         SystemProvider(),
         UserbotProvider(),
         _OutboxProvider(),
+        _StorageProvider(),
         context={Settings: settings},
     )
     try:
@@ -110,7 +122,11 @@ async def _seed(engine: AsyncEngine, *, with_session: bool = True) -> dict[str, 
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session:
         session.add(Tenant(id=ids["tenant"], name="ui shop", slug=f"ui-{uuid4().hex[:10]}"))
-        session.add(IamUser(telegram_user_id=777001, is_superuser=True))
+        await session.execute(
+            pg_insert(IamUser)
+            .values(id=uuid4(), telegram_user_id=777001, is_superuser=True)
+            .on_conflict_do_nothing(index_elements=["telegram_user_id"])
+        )
         session.add(
             Proxy(
                 id=ids["proxy"],
@@ -144,7 +160,7 @@ def _mock_auth(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     client.send_code_request.return_value = "code-hash"
     client.sign_in.return_value = _SECRET
     client.sign_in_password.return_value = _SECRET
-    client.get_entity.return_value = object()
+    client.get_entity.return_value = SimpleNamespace(megagroup=True, title="g")
     monkeypatch.setattr(ub, "auth_factory", lambda *a: client)
     return client
 
@@ -159,7 +175,6 @@ async def test_getters_and_forged_callbacks_denied_for_non_owner(
         assert "Недостаточно прав" in (await ub.sessions_getter(manager))["text"]
         callback = AsyncMock()
         await ub.on_tenant(callback, None, manager, ids["tenant"].hex)
-        assert "tenant_id" not in manager.dialog_data or manager.dialog_data.get(" forged") is None
         callback.answer.assert_awaited()
         await ub.on_revoke(callback, None, manager)
         assert manager.switch_to.await_count == 0
@@ -366,3 +381,192 @@ async def test_media_delivery_uses_send_file(
     assert result == "completed"
     client.send_file.assert_awaited_once_with(-1001, b"image-bytes", caption="caption")
     client.send_message.assert_not_awaited()
+
+
+async def test_ui_connect_refused_while_lease_live(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    await redis.set(lease_key(ids["session"]), "worker-owner", ex=300)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_chats(AsyncMock(), None, manager, "-1001")
+        assert "draft_chats" not in manager.dialog_data
+
+
+async def test_revoke_refused_while_running(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    client = _mock_auth(monkeypatch)
+    async with async_sessionmaker(clean_db, expire_on_commit=False)() as session:
+        service = UserbotService(session)
+        row = await service.create_mailing(
+            ids["tenant"], ids["session"], chat_ids=[-1001], text="hi", frequency_minutes=60
+        )
+        await session.commit()
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text("UPDATE userbot_mailings SET status = 'RUNNING' WHERE id = :i"), {"i": row.id}
+        )
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_revoke(AsyncMock(), None, manager)
+    client.log_out.assert_not_awaited()
+    async with clean_db.connect() as conn:
+        assert (
+            await conn.scalar(
+                text("SELECT status FROM userbot_mailings WHERE id = :i"), {"i": row.id}
+            )
+        ) == "RUNNING"
+        assert (
+            await conn.scalar(
+                text("SELECT is_deleted FROM tenant_userbot_sessions WHERE id = :i"),
+                {"i": ids["session"]},
+            )
+        ) is False
+
+
+async def test_reonboarding_same_proxy_after_revoke(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_revoke(AsyncMock(), None, manager)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text("UPDATE proxies SET status = 'active', reserved_by = NULL WHERE id = :i"),
+            {"i": ids["proxy"]},
+        )
+    async with async_sessionmaker(clean_db, expire_on_commit=False)() as session:
+        service = UserbotService(session)
+        row = await service.start_onboarding(ids["tenant"], "+79990000000", 777001)
+        await session.commit()
+        assert row.proxy_id == ids["proxy"]
+
+
+async def test_forged_session_and_code_cross_tenant(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    other = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    await redis.set(f"userbot:login:{other['session']}", '{"phone":"+7","hash":"h"}', ex=600)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        callback = AsyncMock()
+        await ub.on_session(callback, None, manager, other["session"].hex)
+        assert manager.dialog_data.get("session_id") != other["session"].hex
+        manager.dialog_data["session_id"] = other["session"].hex
+        await ub.on_code(AsyncMock(), None, manager, "12345")
+    assert await redis.exists(f"userbot:login:{other['session']}")
+
+
+async def test_positive_chat_id_refused(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_chats(AsyncMock(), None, manager, "12345")
+        assert "draft_chats" not in manager.dialog_data
+
+
+async def test_edit_chats_and_schedule_windows(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    async with async_sessionmaker(clean_db, expire_on_commit=False)() as session:
+        service = UserbotService(session)
+        row = await service.create_mailing(
+            ids["tenant"], ids["session"], chat_ids=[-1001], text="hi", frequency_minutes=60
+        )
+        await session.commit()
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        manager.dialog_data["mailing_id"] = row.id.hex
+        await ub.on_edit_schedule(AsyncMock(), None, manager, "30 5")
+        await ub.on_edit_chats(AsyncMock(), None, manager, "-1009")
+        await ub.on_edit_text(AsyncMock(), None, manager, "new text")
+    async with clean_db.connect() as conn:
+        freq, interval, chats, body = (
+            await conn.execute(
+                text(
+                    "SELECT frequency_minutes, interval_minutes, chat_ids, text "
+                    "FROM userbot_mailings WHERE id = :i"
+                ),
+                {"i": row.id},
+            )
+        ).one()
+    assert (freq, interval) == (30, 5)
+    assert chats == [-1009] and body == "new text"
+
+
+async def test_media_preview_sends_file(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any
+) -> None:
+    ids = await _seed(clean_db)
+    async with async_sessionmaker(clean_db, expire_on_commit=False)() as session:
+        service = UserbotService(session)
+        row = await service.create_mailing(
+            ids["tenant"],
+            ids["session"],
+            chat_ids=[-1001],
+            text="cap",
+            media_type="photo",
+            media_ref="userbot/m",
+            frequency_minutes=60,
+        )
+        await session.commit()
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["mailing_id"] = row.id.hex
+        data = await ub.preview_getter(manager)
+        assert data["can_now"] is True
+        manager.bot.send_photo.assert_awaited_once()
+        manager.bot.send_message.assert_not_awaited()
+
+
+async def test_expired_code_and_no_proxy(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+    _mock_auth(monkeypatch)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await ub.on_code(AsyncMock(), None, manager, "12345")
+        manager.switch_to.assert_awaited_with(UserbotSG.session_card)
+    async with clean_db.begin() as conn:
+        await conn.execute(text("UPDATE proxies SET reserved_by = gen_random_uuid()"))
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, manager, "+79990000000")
+        manager.switch_to.assert_awaited_with(UserbotSG.sessions)
+
+
+async def test_onboarding_reuse_and_cooldown(
+    container: AsyncContainer, clean_db: AsyncEngine, redis: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db, with_session=False)
+    _mock_auth(monkeypatch)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, manager, "+79991111111")
+        first = manager.dialog_data["session_id"]
+        manager2 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, manager2, "+79992222222")
+        assert manager2.dialog_data["session_id"] == first
+        manager3 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, manager3, "+79993333333")
+        manager3.switch_to.assert_awaited_with(UserbotSG.code_input)

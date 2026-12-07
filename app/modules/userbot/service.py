@@ -110,8 +110,16 @@ class UserbotService:
     async def start_onboarding(
         self, tenant_id: UUID, phone: str, actor_tg_id: int
     ) -> UserbotSession:
-        """UI onboarding step 1: atomically reserve a free ACTIVE userbot proxy
-        (FOR UPDATE SKIP LOCKED) and create the masked-phone session row."""
+        """UI onboarding step 1: reuse an abandoned incomplete session if any
+        (G4), else atomically reserve a free ACTIVE userbot proxy (FOR UPDATE
+        SKIP LOCKED) and create the masked-phone session row."""
+        await self.cleanup_abandoned(tenant_id)
+        existing = await self._repo.incomplete_session(tenant_id)
+        if existing is not None:
+            existing.phone_masked = mask_phone(phone)
+            existing.last_error = None
+            await self._session.flush()
+            return existing
         proxy = await self._proxies.reserve_userbot(uuid4())
         if proxy is None:
             raise DomainError("No free userbot proxy", code="no_proxy_available")
@@ -125,6 +133,34 @@ class UserbotService:
         proxy.reserved_by = row.id
         await self._session.flush()
         return row
+
+    async def cleanup_abandoned(self, tenant_id: UUID) -> int:
+        """G4: tombstone incomplete sessions older than 1h and free their proxies
+        back to ACTIVE (no ban happened)."""
+        cutoff = self._clock() - timedelta(hours=1)
+        freed = 0
+        for row in await self._repo.abandoned_sessions(tenant_id, cutoff):
+            row.is_deleted = True
+            row.is_active = False
+            proxy = await self._proxies.get(row.proxy_id, for_update=True)
+            if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
+                proxy.reserved_by = None
+            freed += 1
+        await self._session.flush()
+        return freed
+
+    async def release_onboarding(self, session_id: UUID, tenant_id: UUID) -> None:
+        """G4: failed send_code/sign_in - tombstone the incomplete session and free
+        its proxy (back to ACTIVE, no quarantine: no ban occurred)."""
+        row = await self._repo.get_session(session_id, tenant_id, for_update=True)
+        if row is None or row.encrypted_session is not None:
+            return
+        row.is_deleted = True
+        row.is_active = False
+        proxy = await self._proxies.get(row.proxy_id, for_update=True)
+        if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
+            proxy.reserved_by = None
+        await self._session.flush()
 
     async def set_last_error(self, session_id: UUID, tenant_id: UUID, error: str) -> None:
         row = await self._repo.get_session(session_id, tenant_id, for_update=True)
@@ -149,6 +185,9 @@ class UserbotService:
         row = await self._repo.get_session(session_id, tenant_id, for_update=True)
         if row is None:
             raise EntityNotFoundError("Session not found", code=USERBOT_NOT_FOUND)
+        # G2: refuse while a delivery is in flight (never overwrite RUNNING).
+        if await self._repo.active_count(session_id) > 0:
+            raise DomainError("Session has a delivery in flight", code=USERBOT_SESSION_BUSY)
         row.is_deleted = True
         row.is_active = False
         row.encrypted_session = None
@@ -166,10 +205,12 @@ class UserbotService:
     def _validate_content(
         chat_ids: list[int], text: str, media_type: str, media_ref: str | None
     ) -> None:
+        # G5: consent-only GROUPS - negative chat ids (basic group / supergroup /
+        # channel). Positive ids are personal users and must never be targeted.
         if (
             not chat_ids
             or len(set(chat_ids)) != len(chat_ids)
-            or any(not isinstance(chat, int) or chat == 0 for chat in chat_ids)
+            or any(not isinstance(chat, int) or chat >= 0 for chat in chat_ids)
         ):
             raise ValidationError("Invalid chat_ids", code=INVALID_CHAT_IDS)
         if media_type not in MEDIA_TYPES:
@@ -276,11 +317,16 @@ class UserbotService:
         return await self._enqueue_locked(row)
 
     async def _enqueue_locked(self, row: UserbotMailing) -> datetime:
-        if row.status != MAILING_STATUS_IDLE:
-            raise DomainError("Mailing is not idle", code=USERBOT_MAILING_BUSY)
         session_row = await self._repo.get_session(row.session_id, for_update=True)
         if session_row is None or session_row.status != SESSION_STATUS_ACTIVE:
             raise DomainError("Session is not ready", code=USERBOT_SESSION_NOT_READY)
+        # G18: re-read the mailing UNDER the session lock (no stale-status window).
+        locked = await self._repo.get_mailing(row.id, for_update=True)
+        if locked is None:
+            raise EntityNotFoundError("Mailing not found", code=USERBOT_NOT_FOUND)
+        row = locked
+        if row.status != MAILING_STATUS_IDLE:
+            raise DomainError("Mailing is not idle", code=USERBOT_MAILING_BUSY)
         if await self._repo.active_count(row.session_id) > 0:
             raise DomainError("Session already has a delivery in flight", code=USERBOT_SESSION_BUSY)
         next_at = compute_next_run(

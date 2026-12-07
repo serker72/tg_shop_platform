@@ -16,6 +16,7 @@ from app.modules.userbot.models import (
     MAILING_STATUS_PAUSED,
     MAILING_STATUS_QUEUED,
     MAILING_STATUS_RUNNING,
+    SESSION_STATUS_ACTIVE,
     USERBOT_SETTINGS_ID,
     UserbotMailing,
     UserbotPlatformSettings,
@@ -187,12 +188,38 @@ class UserbotRepository:
         )
         return (await self._session.scalars(stmt)).first() is not None
 
+    async def incomplete_session(self, tenant_id: UUID) -> UserbotSession | None:
+        """Newest ACTIVE session of the tenant without a stored StringSession
+        (abandoned onboarding) - reused instead of reserving a new proxy."""
+        stmt = (
+            select(UserbotSession)
+            .where(
+                UserbotSession.tenant_id == tenant_id,
+                UserbotSession.is_deleted.is_(false()),
+                UserbotSession.encrypted_session.is_(None),
+                UserbotSession.status == SESSION_STATUS_ACTIVE,
+            )
+            .order_by(UserbotSession.created_at.desc(), UserbotSession.id.desc())
+            .limit(1)
+        )
+        return (await self._session.scalars(stmt)).first()
+
+    async def abandoned_sessions(self, tenant_id: UUID, cutoff: datetime) -> list[UserbotSession]:
+        stmt = select(UserbotSession).where(
+            UserbotSession.tenant_id == tenant_id,
+            UserbotSession.is_deleted.is_(false()),
+            UserbotSession.encrypted_session.is_(None),
+            UserbotSession.created_at < cutoff,
+        )
+        return list(await self._session.scalars(stmt))
+
     async def pause_all(self, session_id: UUID) -> int:
+        # G2: never overwrite a RUNNING delivery (the active owner settles it).
         stmt = (
             update(UserbotMailing)
             .where(
                 UserbotMailing.session_id == session_id,
-                UserbotMailing.status != MAILING_STATUS_PAUSED,
+                UserbotMailing.status.in_((MAILING_STATUS_IDLE, MAILING_STATUS_QUEUED)),
                 UserbotMailing.is_deleted.is_(false()),
             )
             .values(status=MAILING_STATUS_PAUSED, updated_at=func.now())

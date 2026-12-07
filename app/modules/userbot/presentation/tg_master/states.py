@@ -11,6 +11,8 @@ class UserbotSG(StatesGroup):
     mailings = State()
     mailing_card = State()
     edit_text = State()
+    edit_chats = State()
+    edit_schedule = State()
     create_chats = State()
     create_text = State()
     create_media = State()

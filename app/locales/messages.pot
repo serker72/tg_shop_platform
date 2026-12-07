@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 14:06+0300\n"
+"POT-Creation-Date: 2026-12-07 15:01+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -740,6 +740,12 @@ msgstr ""
 msgid "Изменить текст"
 msgstr ""
 
+msgid "Изменить частоту"
+msgstr ""
+
+msgid "Изменить чаты"
+msgstr ""
+
 msgid "Инвойс истёк. Создайте новый."
 msgstr ""
 
@@ -823,6 +829,9 @@ msgid "Кнопки рассылок"
 msgstr ""
 
 msgid "Код истёк. Повторите ввод номера."
+msgstr ""
+
+msgid "Код уже запрошен. Подождите минуту перед повтором."
 msgstr ""
 
 #, python-brace-format
@@ -1209,6 +1218,9 @@ msgstr ""
 msgid "Ничего не выбрано."
 msgstr ""
 
+msgid "Новая частота и разброс в минутах, например 60 10:"
+msgstr ""
+
 msgid "Новое название категории"
 msgstr ""
 
@@ -1216,6 +1228,11 @@ msgid "Новое название подкатегории"
 msgstr ""
 
 msgid "Новое название раздела"
+msgstr ""
+
+msgid ""
+"Новые chat ID групп через запятую (только группы, аккаунт должен быть в "
+"них):"
 msgstr ""
 
 msgid "Новый текст уведомления:"

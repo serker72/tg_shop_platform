@@ -231,16 +231,23 @@ async def process_delivery(
             phone_masked = session_row.phone_masked
             api_id, api_hash = creds_row.api_id, creds_row.api_hash
             await session.commit()
-            if media_type != "text":
-                if storage is None or not media_ref:
-                    outcome.result = "not_ready"
-                    outcome.mailing_status = MAILING_STATUS_PAUSED
-                    outcome.last_error = "media_unavailable"
-                else:
-                    media_bytes = await storage.get(media_ref)
-            if outcome.result == "completed":
-                factory = client_factory if client_factory is not None else default_client_factory
-                client = factory(string_session, api_id, api_hash, proxy_url)
+            # G11: a failure here must not leave the lease hanging (release + raise).
+            try:
+                if media_type != "text":
+                    if storage is None or not media_ref:
+                        outcome.result = "not_ready"
+                        outcome.mailing_status = MAILING_STATUS_PAUSED
+                        outcome.last_error = "media_unavailable"
+                    else:
+                        media_bytes = await storage.get(media_ref)
+                if outcome.result == "completed":
+                    factory = (
+                        client_factory if client_factory is not None else default_client_factory
+                    )
+                    client = factory(string_session, api_id, api_hash, proxy_url)
+            except Exception:
+                await lease.release(sid, token)
+                raise
 
     if client is None:
         try:
@@ -283,11 +290,40 @@ async def process_delivery(
                 break
             try:
                 await client.get_entity(chat_id)
-            except Exception:
+            except (tg_errors.ChatWriteForbiddenError, tg_errors.ChannelPrivateError, ValueError):
                 # D4: consent revoked / chat unavailable -> stop, PAUSED.
                 outcome.result = "consent_refused"
                 outcome.mailing_status = MAILING_STATUS_PAUSED
                 outcome.last_error = f"chat_unavailable:{chat_id}"
+                break
+            except tg_errors.FloodWaitError as exc:
+                outcome.result = "flood_deferred"
+                outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=exc.seconds)
+                break
+            except tg_errors.AuthKeyUnregisteredError:
+                outcome.result = "invalid_session"
+                outcome.session_status = SESSION_STATUS_INVALID
+                outcome.mailing_status = MAILING_STATUS_PAUSED
+                outcome.last_error = "auth_key_unregistered"
+                break
+            except (
+                tg_errors.UserDeactivatedBanError,
+                tg_errors.UserDeactivatedError,
+                tg_errors.PeerFloodError,
+            ):
+                outcome.result = "banned"
+                outcome.session_status = SESSION_STATUS_BANNED
+                outcome.mailing_status = MAILING_STATUS_PAUSED
+                outcome.last_error = "account_banned"
+                break
+            except Exception:
+                # G6: transient network/server error -> defer, NOT a consent refusal.
+                outcome.result = "transient_deferred"
+                outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
+                break
+            if lost.is_set():
+                outcome.result = "lease_lost"
+                outcome.settle = False
                 break
             try:
                 await _send_one(client, chat_id, text, media_bytes)
@@ -295,6 +331,10 @@ async def process_delivery(
                 if exc.seconds <= FLOOD_WAIT_SLEEP_MAX and not lost.is_set():
                     _log.info("userbot_flood_wait", seconds=exc.seconds)
                     await asyncio.sleep(exc.seconds)
+                    if lost.is_set():
+                        outcome.result = "lease_lost"
+                        outcome.settle = False
+                        break
                     try:
                         await _send_one(client, chat_id, text, media_bytes)
                     except tg_errors.FloodWaitError as again:
@@ -334,20 +374,24 @@ async def process_delivery(
             await hb_task
         with contextlib.suppress(Exception):
             await client.disconnect()
-        await lease.release(sid, token)
 
-    if outcome.settle:
-        async with session_factory() as session:
-            await _settle(
-                session,
-                mailing_id,
-                outcome,
-                notify_tg_id,
-                phone_masked,
-                report_sender=report_sender,
-                settings=settings,
-            )
-            await session.commit()
+    # G9: settle BEFORE releasing the lease so recover_stale cannot reset the
+    # row in the release->settle window; release still runs if settle fails.
+    try:
+        if outcome.settle:
+            async with session_factory() as session:
+                await _settle(
+                    session,
+                    mailing_id,
+                    outcome,
+                    notify_tg_id,
+                    phone_masked,
+                    report_sender=report_sender,
+                    settings=settings,
+                )
+                await session.commit()
+    finally:
+        await lease.release(sid, token)
     return outcome.result
 
 

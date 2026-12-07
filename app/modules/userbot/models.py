@@ -26,6 +26,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
@@ -107,6 +108,13 @@ class UserbotSession(BusinessEntity, Base):
             name="fk_userbot_sessions_proxy_purpose",
             ondelete="RESTRICT",
         ),
+        # G8: partial UNIQUE - tombstoned sessions free the proxy for re-onboarding.
+        Index(
+            "uq_tenant_userbot_sessions_proxy_id",
+            "proxy_id",
+            unique=True,
+            postgresql_where=sa_text("is_deleted = false"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -116,7 +124,7 @@ class UserbotSession(BusinessEntity, Base):
     #: StringSession, encrypted at rest; never logged / never in repr.
     encrypted_session: Mapped[str | None] = mapped_column(EncryptedString(), nullable=True)
     #: Dedicated userbot proxy, strictly 1:1 (UNIQUE). FK is the composite one above.
-    proxy_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, unique=True)
+    proxy_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     proxy_purpose: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=PROXY_PURPOSE_USERBOT, index=True
     )

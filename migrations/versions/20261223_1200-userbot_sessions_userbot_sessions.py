@@ -45,7 +45,6 @@ def upgrade() -> None:
         sa.Column("last_error", sa.Text(), nullable=True),
         sa.Column("created_by_tg_id", sa.BigInteger(), nullable=True),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_tenant_userbot_sessions")),
-        sa.UniqueConstraint("proxy_id", name=op.f("uq_tenant_userbot_sessions_proxy_id")),
         sa.UniqueConstraint("id", "tenant_id", name="uq_userbot_sessions_id_tenant"),
         sa.ForeignKeyConstraint(
             ["tenant_id"], ["tenants.id"],
@@ -65,6 +64,14 @@ def upgrade() -> None:
         op.f("ix_tenant_userbot_sessions_proxy_purpose"),
         "tenant_userbot_sessions",
         ["proxy_purpose"],
+    )
+    # G8: partial UNIQUE - a tombstoned session frees its proxy for re-onboarding.
+    op.create_index(
+        "uq_tenant_userbot_sessions_proxy_id",
+        "tenant_userbot_sessions",
+        ["proxy_id"],
+        unique=True,
+        postgresql_where=sa.text("is_deleted = false"),
     )
     op.create_table(
         "userbot_mailings",
@@ -127,6 +134,7 @@ def downgrade() -> None:
     op.drop_index(
         op.f("ix_tenant_userbot_sessions_proxy_purpose"), table_name="tenant_userbot_sessions"
     )
+    op.drop_index("uq_tenant_userbot_sessions_proxy_id", table_name="tenant_userbot_sessions")
     op.drop_index(op.f("ix_tenant_userbot_sessions_status"), table_name="tenant_userbot_sessions")
     op.drop_index(op.f("ix_tenant_userbot_sessions_tenant_id"), table_name="tenant_userbot_sessions")
     op.drop_index(op.f("ix_tenant_userbot_sessions_is_deleted"), table_name="tenant_userbot_sessions")
