@@ -84,9 +84,12 @@ class SessionLease:
 
     async def force_release_stale(self, session_id: UUID | str, max_ttl_seconds: int) -> bool:
         """W4 p.8: re-claim a hung lease (runbook procedure, now in the UI).
-        A live owner renews back to LEASE_TTL_SECONDS every heartbeat, so the
-        TTL guard never dispossesses it; the caller additionally verifies that
-        no QUEUED/RUNNING mailing exists for the session."""
+        A healthy renewing owner resets TTL to LEASE_TTL_SECONDS every heartbeat
+        and is never dispossessed. Residual window (accepted, see runbook): an
+        owner stuck >70 s without a heartbeat (blocked event loop) IS evicted
+        while its Telethon connection may still be open — a narrow
+        AUTH_KEY_DUPLICATED risk. The caller additionally verifies that no
+        QUEUED/RUNNING mailing exists for the session."""
         return bool(
             await self._redis.eval(
                 _FORCE_RELEASE_STALE_LUA, 1, lease_key(session_id), max_ttl_seconds

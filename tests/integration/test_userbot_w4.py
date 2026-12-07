@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 from dishka import AsyncContainer, Provider, Scope, make_async_container, provide
 from faststream_outbox import OutboxBroker
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -25,7 +26,7 @@ from app.modules.iam.models import Tenant
 from app.modules.iam.models import User as IamUser
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.userbot.ioc import UserbotProvider
-from app.modules.userbot.lease import lease_key
+from app.modules.userbot.lease import STALE_RELEASE_MAX_TTL, SessionLease, lease_key
 from app.modules.userbot.models import UserbotSession
 from app.modules.userbot.presentation.tg_master import userbot as ub
 from app.modules.userbot.presentation.tg_master.states import UserbotSG
@@ -361,3 +362,173 @@ async def test_created_mailing_media_not_compensated(
             {"t": ids["tenant"]},
         )
     assert media_ref == ref
+
+
+# --- W4-fix: zero-hash guard, Redis-down card, UUID guard, boundaries -------------------------
+
+
+async def test_worker_zero_hash_not_written_back(clean_db: AsyncEngine, redis_client: Any) -> None:
+    ids = await _seed(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE userbot_mailings SET status='QUEUED', "
+                "chat_ids='[-1001234567890]'::jsonb WHERE id=:i"
+            ),
+            {"i": ids["mailing"]},
+        )
+    client = AsyncMock()
+    warmed: list[int] = []
+
+    async def _dialogs(limit: int) -> Any:
+        warmed.append(limit)
+        yield SimpleNamespace(id=-1001234567890)
+
+    client.iter_dialogs = _dialogs
+    client.get_entity.return_value = SimpleNamespace(megagroup=True, access_hash=0)
+    result = await process_delivery(
+        async_sessionmaker(clean_db, expire_on_commit=False),
+        redis_client,
+        ids["mailing"],
+        client_factory=lambda *a: client,
+        pause_seconds=0,
+    )
+    assert result == "completed"
+    assert warmed == [5000]
+    async with clean_db.connect() as conn:
+        access = await conn.scalar(
+            text("SELECT chat_access FROM userbot_mailings WHERE id=:i"), {"i": ids["mailing"]}
+        )
+    assert not access  # zero hash is unusable (min Channel) — never persisted
+
+
+async def test_worker_heals_stored_zero_hash(clean_db: AsyncEngine, redis_client: Any) -> None:
+    ids = await _seed(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE userbot_mailings SET status='QUEUED', "
+                "chat_ids='[-1001234567890]'::jsonb, "
+                "chat_access='{\"-1001234567890\": 0}'::jsonb WHERE id=:i"
+            ),
+            {"i": ids["mailing"]},
+        )
+    client = AsyncMock()
+    warmed: list[int] = []
+
+    async def _dialogs(limit: int) -> Any:
+        warmed.append(limit)
+        yield SimpleNamespace(id=-1001234567890)
+
+    client.iter_dialogs = _dialogs
+    client.get_entity.return_value = SimpleNamespace(megagroup=True, access_hash=777)
+    result = await process_delivery(
+        async_sessionmaker(clean_db, expire_on_commit=False),
+        redis_client,
+        ids["mailing"],
+        client_factory=lambda *a: client,
+        pause_seconds=0,
+    )
+    assert result == "completed"
+    assert warmed == [5000]  # stored 0 -> peer None -> warm fallback re-enabled
+    async with clean_db.connect() as conn:
+        access = await conn.scalar(
+            text("SELECT chat_access FROM userbot_mailings WHERE id=:i"), {"i": ids["mailing"]}
+        )
+    assert access == {"-1001234567890": 777}
+
+
+async def test_session_card_opens_when_redis_down(
+    container: AsyncContainer, clean_db: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = await _seed(clean_db)
+
+    async def _boom(self: Any, *args: Any, **kwargs: Any) -> int:
+        raise RedisError("down")
+
+    monkeypatch.setattr("redis.asyncio.Redis.ttl", _boom)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        data = await ub.session_card_getter(manager)
+    assert data["can_reclaim"] is False
+    assert "Телефон" in data["text"]
+
+
+async def test_reclaim_broken_session_id(container: AsyncContainer, clean_db: AsyncEngine) -> None:
+    ids = await _seed(clean_db)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = "not-a-uuid"
+        callback = AsyncMock()
+        await ub.on_reclaim_lease(callback, None, manager)
+        callback.answer.assert_awaited()
+        manager.switch_to.assert_not_awaited()
+
+
+async def test_reclaim_persistent_key_refused(
+    container: AsyncContainer, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    ids = await _seed(clean_db)
+    await redis_client.set(lease_key(ids["session"]), "no-ttl-owner")  # TTL=-1
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        data = await ub.session_card_getter(manager)
+        assert data["can_reclaim"] is False
+        await ub.on_reclaim_lease(AsyncMock(), None, manager)
+    assert await redis_client.exists(lease_key(ids["session"]))
+    await redis_client.delete(lease_key(ids["session"]))
+
+
+async def test_reclaim_missing_key_noop(
+    container: AsyncContainer, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    ids = await _seed(clean_db)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        data = await ub.session_card_getter(manager)
+        assert data["can_reclaim"] is False
+        await ub.on_reclaim_lease(AsyncMock(), None, manager)
+        manager.switch_to.assert_awaited_with(UserbotSG.session_card)
+    assert not await redis_client.exists(lease_key(ids["session"]))
+
+
+async def test_force_release_threshold_deterministic(
+    clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    ids = await _seed(clean_db)
+    lease = SessionLease(redis_client)
+    await redis_client.set(lease_key(ids["session"]), "x", ex=100)
+    assert await lease.force_release_stale(ids["session"], 50) is False
+    assert await redis_client.exists(lease_key(ids["session"]))
+    assert await lease.force_release_stale(ids["session"], STALE_RELEASE_MAX_TTL) is True
+    assert not await redis_client.exists(lease_key(ids["session"]))
+
+
+async def test_reclaim_getter_threshold_margins(
+    container: AsyncContainer, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    ids = await _seed(clean_db)
+    async with container() as request:
+        manager = _manager(request, ids["tenant"])
+        manager.dialog_data["session_id"] = ids["session"].hex
+        await redis_client.set(lease_key(ids["session"]), "x", ex=280)
+        assert (await ub.session_card_getter(manager))["can_reclaim"] is False
+        await redis_client.set(lease_key(ids["session"]), "x", ex=200)
+        assert (await ub.session_card_getter(manager))["can_reclaim"] is True
+    await redis_client.delete(lease_key(ids["session"]))
+
+
+async def test_drop_draft_media_delete_failure_is_best_effort(
+    container: AsyncContainer, clean_db: AsyncEngine, storage_mock: AsyncMock
+) -> None:
+    ids = await _seed(clean_db)
+    storage_mock.delete.side_effect = RuntimeError("minio down")
+    manager = _manager(container, ids["tenant"])
+    await ub.on_media(_media_message(), None, manager)
+    await ub.on_create_cancel(AsyncMock(), None, manager)  # must not raise
+    assert not ub._DRAFT_MEDIA
+    assert "draft_media" not in manager.dialog_data
+    manager.switch_to.assert_awaited_with(UserbotSG.mailings)

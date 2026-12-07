@@ -153,11 +153,13 @@ class _Outcome:
 def _input_peer(chat_id: int, access: dict[str, int]) -> Any:
     """C2-3: build an InputPeer from the persisted access_hash so resolution does
     not depend on the (non-persisted) StringSession entity cache. Basic chats
-    need no access_hash; channels without a stored hash return None (warm fallback)."""
+    need no access_hash; channels without a stored NON-ZERO hash return None
+    (warm fallback): access_hash=0 (min Channel) is unusable and must not
+    disable the fallback forever (W4-fix)."""
     pid, cls = tg_utils.resolve_id(chat_id)
     if cls is tg_types.PeerChannel:
         ah = access.get(str(chat_id))
-        return tg_types.InputPeerChannel(pid, ah) if ah is not None else None
+        return tg_types.InputPeerChannel(pid, ah) if ah else None
     if cls is tg_types.PeerChat:
         return tg_types.InputPeerChat(pid)
     return None
@@ -327,7 +329,7 @@ async def process_delivery(
                     # W4 p.7: persist the resolved hash so the NEXT delivery of
                     # this legacy row skips the warm fallback (write-back).
                     ah = getattr(entity, "access_hash", None)
-                    if ah is not None:
+                    if ah:  # W4-fix: never persist 0 — it would poison _input_peer
                         access_map[str(chat_id)] = int(ah)
                         resolved_access[str(chat_id)] = int(ah)
                 else:

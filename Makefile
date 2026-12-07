@@ -344,7 +344,8 @@ format-check: ## Check formatting (no changes)
 i18n-check: ## CI guard (W4 p.10): .po/.mo in sync; fuzzy header / stale .mo fail fast
 	@$(MAKE) --no-print-directory test-unit UNIT_TESTS=tests/unit/test_i18n_catalog.py
 
-check: i18n-check test-unit ## i18n po/mo gate + unit tests in Docker (uv not needed on host)
+check: ## i18n po/mo gate FIRST, then unit tests in Docker (sequential even with -j)
+	@$(MAKE) --no-print-directory i18n-check && $(MAKE) --no-print-directory test-unit
 
 check-dev: lint format-check test-unit-dev ## Lint + format check + unit tests via uv (development)
 

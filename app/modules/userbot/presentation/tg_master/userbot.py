@@ -30,6 +30,7 @@ from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import errors as tg_errors
@@ -195,7 +196,7 @@ async def _confirm_groups(client: AuthClient, chat_ids: list[int]) -> dict[str, 
         ):
             raise ValueError("not a group")
         access_hash = getattr(entity, "access_hash", None)
-        if access_hash is not None:
+        if access_hash:  # W4-fix: 0 (min Channel) is unusable — keep the warm fallback
             access[str(chat_id)] = int(access_hash)
     return access
 
@@ -360,9 +361,14 @@ async def session_card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> 
     ]
     if row.last_error:
         lines.append(_("Ошибка: {error}").format(error=row.last_error))
-    redis = await resolve(dialog_manager, Redis)
-    ttl = int(await redis.ttl(lease_key(row.id)))
-    can_reclaim = 0 <= ttl <= STALE_RELEASE_MAX_TTL and await repo.active_count(row.id) == 0
+    try:
+        redis = await resolve(dialog_manager, Redis)
+        ttl = int(await redis.ttl(lease_key(row.id)))
+        can_reclaim = 0 <= ttl <= STALE_RELEASE_MAX_TTL and await repo.active_count(row.id) == 0
+    except (OSError, RedisError):
+        # W4-fix: a Redis outage must not break the DB-only session card.
+        can_reclaim = False
+        _log.debug("userbot_reclaim_probe_failed")
     return {
         "text": compose(dialog_manager, *lines),
         "can_edit": True,
@@ -374,11 +380,16 @@ async def session_card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> 
 async def on_reclaim_lease(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     """W4 p.8: UI re-claim зависшего lease (runbook-процедура). Серверные guard'ы:
     нет QUEUED/RUNNING доставки И TTL ключа упал ниже горизонта renew (владелец
-    мертв/завис) — живой владелец никогда не вытесняется."""
+    мертв/завис) — здоровый продлевающийся владелец не вытесняется; остаточное
+    окно зависшего >70с владельца описано в docs/ops/userbot-mailings.md."""
     if not _allowed(manager):
         await callback.answer(_("Недостаточно прав для этого действия."))
         return
-    session_id = UUID(str(manager.dialog_data.get("session_id")))
+    try:
+        session_id = UUID(str(manager.dialog_data.get("session_id")))
+    except ValueError:
+        await callback.answer(error_text("userbot_not_found"))
+        return
     session = await resolve(manager, AsyncSession)
     repo = UserbotRepository(session)
     if await repo.get_session(session_id, _tenant(manager)) is None:
