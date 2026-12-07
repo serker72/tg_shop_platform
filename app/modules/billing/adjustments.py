@@ -45,6 +45,9 @@ _log = structlog.get_logger(__name__)
 ADJUSTMENT_MAX_AMOUNT: Final = Decimal("1000000")
 #: Max length of the mandatory reason stored in the audit payload.
 REASON_MAX_LENGTH: Final = 500
+#: Exclusive upper bound of a telegram_user_id (bigint); mirrors iam BIGINT_MAX
+#: (the service layer must not import the iam presentation module).
+_TG_ID_MAX: Final = 2**63
 
 
 def validate_adjustment_amount(amount: Decimal) -> None:
@@ -86,8 +89,11 @@ class AdjustmentService:
         """Lookup by telegram_user_id (digits) or customer UUID, tenant-scoped."""
         ident = ident.strip()
         stmt = select(Customer).where(Customer.tenant_id == tenant_id)
-        if ident.isdigit():
-            stmt = stmt.where(Customer.telegram_user_id == int(ident))
+        if ident.isascii() and ident.isdigit():
+            number = int(ident)
+            if not 0 < number < _TG_ID_MAX:
+                return None
+            stmt = stmt.where(Customer.telegram_user_id == number)
         else:
             try:
                 customer_id = UUID(ident)
@@ -107,8 +113,14 @@ class AdjustmentService:
         return balance.amount if balance is not None else Decimal("0")
 
     async def payment_exists(self, tenant_id: UUID, payment_id: UUID) -> bool:
-        payment = await self._session.get(Payment, payment_id)
-        return payment is not None and payment.tenant_id == tenant_id
+        row = await self._session.scalar(
+            select(Payment.id).where(
+                Payment.id == payment_id,
+                Payment.tenant_id == tenant_id,
+                Payment.is_deleted.is_(False),
+            )
+        )
+        return row is not None
 
     # ---------- the correction ----------
     async def adjust(
@@ -177,13 +189,29 @@ class AdjustmentService:
                 ),
             )
             await self._session.commit()
-        except DomainError:
+        except DomainError as exc:
             # minus guard / duplicate reference: nothing of this attempt survives
+            _log.warning(
+                "balance_adjustment_refused",
+                code=exc.code,
+                actor=actor,
+                tenant_id=str(tenant_id),
+                customer_id=str(customer_id),
+                amount=format(amount, "f"),
+                reference=reference,
+            )
             await self._session.rollback()
             raise
         except SQLAlchemyError as exc:
             # audit/ledger write failure: roll back EVERYTHING (atomicity)
-            _log.error("balance_adjustment_failed", actor=actor, tenant_id=str(tenant_id))
+            _log.error(
+                "balance_adjustment_failed",
+                actor=actor,
+                tenant_id=str(tenant_id),
+                customer_id=str(customer_id),
+                amount=format(amount, "f"),
+                reference=reference,
+            )
             await self._session.rollback()
             raise DomainError("Adjustment write failed", code="adjustment_failed") from exc
         return new_amount

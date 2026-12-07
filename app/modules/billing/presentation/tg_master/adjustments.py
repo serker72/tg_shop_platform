@@ -121,6 +121,8 @@ async def on_customer_input(
         data["adj_notice"] = _("Покупатель не найден.")
         await manager.switch_to(AdjustmentSG.customer_input)
         return
+    # a re-picked customer must never inherit the previous payment reference
+    data.pop("adj_payment", None)
     data["adj_customer"] = customer.id.hex
     data["adj_customer_tg"] = str(customer.telegram_user_id)
     data["adj_currency"] = await service.get_currency(tenant_id)
@@ -299,7 +301,9 @@ async def on_confirm(callback: Any, widget: Any, manager: DialogManager) -> None
         await manager.switch_to(AdjustmentSG.result)
         return
     if not _wizard_ready(data):
-        data["adj_result"] = _(_LOST)
+        # keep a previous success/error text: a double click must not erase it
+        if not data.get("adj_result"):
+            data["adj_result"] = _(_LOST)
         await manager.switch_to(AdjustmentSG.result)
         return
     amount = Decimal(data["adj_amount"])
@@ -395,7 +399,7 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="adj_payment_in", type_factory=str, on_success=on_payment_input),
-            SwitchTo(Format(_("Пропустить")), id="adj_pay_skip", state=AdjustmentSG.confirm),
+            Button(Format(_("Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
             SwitchTo(Format(_("Назад")), id="adj_pay_back", state=AdjustmentSG.reason_input),
             state=AdjustmentSG.payment_input,
             parse_mode=ParseMode.HTML,

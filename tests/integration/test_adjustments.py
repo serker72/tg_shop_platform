@@ -10,6 +10,7 @@ re-check on confirm, and the full wizard flow with a double-click no-op.
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
@@ -44,7 +45,9 @@ def maker(clean_db: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(clean_db, expire_on_commit=False)
 
 
-async def _seed(maker: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
+async def _seed(
+    maker: async_sessionmaker[AsyncSession], *, with_deposit: bool = True
+) -> dict[str, Any]:
     ids: dict[str, Any] = {
         "tenant": uuid4(),
         "customer": uuid4(),
@@ -86,14 +89,15 @@ async def _seed(maker: async_sessionmaker[AsyncSession]) -> dict[str, Any]:
             .values(id=uuid4(), telegram_user_id=777001, is_superuser=True)
             .on_conflict_do_nothing(index_elements=["telegram_user_id"])
         )
-        await BalanceService(session).append(
-            tenant_id=ids["tenant"],
-            customer_id=ids["customer"],
-            entry_type="DEPOSIT",
-            amount=Decimal("100"),
-            currency="RUB",
-            reference=ledger_reference("payment", uuid4()),
-        )
+        if with_deposit:
+            await BalanceService(session).append(
+                tenant_id=ids["tenant"],
+                customer_id=ids["customer"],
+                entry_type="DEPOSIT",
+                amount=Decimal("100"),
+                currency="RUB",
+                reference=ledger_reference("payment", uuid4()),
+            )
         await session.commit()
     return ids
 
@@ -283,7 +287,9 @@ async def test_audit_failure_rolls_back_everything(
         assert await _balance(session, ids) == Decimal("100")
         assert await _adjustment_rows(session) == 0
         assert await _audit_rows(session) == []
-    assert "SECRET-REASON-W2" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "SECRET-REASON-W2" not in captured.out + captured.err
+    assert "SECRET-REASON-W2" not in str(exc.value)
 
 
 def _manager(actor: int = 777001) -> Any:
@@ -398,9 +404,10 @@ async def test_wizard_flow_debit_and_double_click_noop(
         await adj_ui.on_confirm(None, None, manager)
         assert "70" in manager.dialog_data["adj_result"]
         assert manager.switch_to.await_args.args[0] == AdjustmentSG.result
-        # double click: context dropped -> polite no-op, never a second row
+        # double click: context dropped -> polite no-op, the success text stays
         await adj_ui.on_confirm(None, None, manager)
-        assert "Контекст операции потерян" in manager.dialog_data["adj_result"]
+        assert "70" in manager.dialog_data["adj_result"]
+        assert "Контекст операции потерян" not in manager.dialog_data["adj_result"]
     async with maker() as session:
         assert await _adjustment_rows(session) == 1
         assert len(await _audit_rows(session)) == 1
@@ -459,5 +466,144 @@ async def test_find_customer_scoped_to_tenant(maker: async_sessionmaker[AsyncSes
         assert (await service.find_customer(ids["tenant"], "555002")) is None
         assert (await service.find_customer(ids["tenant"], str(ids["customer2"]))) is None
         assert (await service.find_customer(ids["tenant"], "not-an-id")) is None
+        # G2: non-ASCII digits / oversized / overflow ids -> polite None, no crash
+        assert (await service.find_customer(ids["tenant"], "²")) is None
+        assert (await service.find_customer(ids["tenant"], "9" * 20)) is None
+        assert (await service.find_customer(ids["tenant"], str(2**63))) is None
+        assert (await service.find_customer(ids["tenant"], "0")) is None
         assert await service.get_currency(ids["tenant2"]) == "USD"
         assert await service.get_balance_amount(ids["tenant"], UUID(ids["customer"].hex)) == 100
+
+
+async def test_skip_clears_stale_payment_and_reselect(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1: «Пропустить» is wired to on_payment_skip; a re-picked customer drops it."""
+    ids = await _seed(maker)
+    async with maker() as session:
+        _wire(monkeypatch, session)
+        manager = _manager()
+        await adj_ui.tenants_getter(manager)
+        await adj_ui.on_tenant_pick(None, None, manager, ids["tenant"].hex)
+        await adj_ui.on_customer_input(cast(Message, None), None, manager, "555001")
+        await adj_ui.on_debit(None, None, manager)
+        await adj_ui.on_amount(cast(Message, None), None, manager, "30")
+        await adj_ui.on_reason(cast(Message, None), None, manager, "сверка")
+        await adj_ui.on_payment_input(cast(Message, None), None, manager, str(ids["payment"]))
+        assert ids["payment"].hex in (await adj_ui.confirm_getter(manager))["text"]
+        # «Назад» then «Пропустить»: the stale payment reference must be dropped
+        await adj_ui.on_payment_skip(None, None, manager)
+        assert "Платёж: —" in (await adj_ui.confirm_getter(manager))["text"]
+        # re-entering a payment then re-picking the customer drops it again
+        await adj_ui.on_payment_input(cast(Message, None), None, manager, str(ids["payment"]))
+        await adj_ui.on_customer_input(cast(Message, None), None, manager, str(ids["customer"]))
+        assert "adj_payment" not in manager.dialog_data
+        await adj_ui.on_debit(None, None, manager)
+        await adj_ui.on_amount(cast(Message, None), None, manager, "30")
+        await adj_ui.on_reason(cast(Message, None), None, manager, "сверка")
+        await adj_ui.on_payment_skip(None, None, manager)
+        await adj_ui.on_confirm(None, None, manager)
+        assert "70" in manager.dialog_data["adj_result"]
+    async with maker() as session:
+        row = (await _audit_rows(session))[0]
+        assert row.payload is not None and row.payload["payment_id"] is None
+
+
+async def test_tombstone_payment_rejected(maker: async_sessionmaker[AsyncSession]) -> None:
+    """G3: a soft-deleted payment is not a valid reference."""
+    ids = await _seed(maker)
+    async with maker() as session:
+        payment = await session.get(Payment, ids["payment"])
+        assert payment is not None
+        payment.is_deleted = True
+        await session.commit()
+        service = AdjustmentService(session)
+        assert await service.payment_exists(ids["tenant"], ids["payment"]) is False
+        with pytest.raises(ValidationError) as exc:
+            await _adjust(session, ids, "5", payment_id=ids["payment"])
+        assert exc.value.code == "invalid_payment"
+        assert await _adjustment_rows(session) == 0
+
+
+async def test_parallel_same_operation_id_single_row(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """G5: a parallel double click with ONE op_id moves money exactly once."""
+    ids = await _seed(maker)
+    op = uuid4()
+
+    async def _one() -> str:
+        async with maker() as session:
+            try:
+                await _adjust(session, ids, "10", operation_id=op)
+                return "ok"
+            except DomainError as exc:
+                return exc.code or "error"
+
+    results = await asyncio.gather(_one(), _one())
+    assert sorted(results) == ["duplicate_reference", "ok"]
+    async with maker() as session:
+        assert await _adjustment_rows(session) == 1
+        assert len(await _audit_rows(session)) == 1
+        assert await _balance(session, ids) == Decimal("110")
+        assert await _ledger_sum(session, ids) == Decimal("110")
+
+
+async def test_parallel_distinct_operations_serialized(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """G5: distinct op_ids serialize on FOR UPDATE; the invariant holds."""
+    ids = await _seed(maker)
+
+    async def _one() -> str:
+        async with maker() as session:
+            try:
+                await _adjust(session, ids, "10", operation_id=uuid4())
+                return "ok"
+            except DomainError as exc:
+                return exc.code or "error"
+
+    assert sorted(await asyncio.gather(_one(), _one())) == ["ok", "ok"]
+    async with maker() as session:
+        assert await _adjustment_rows(session) == 2
+        assert await _balance(session, ids) == Decimal("120")
+        assert await _ledger_sum(session, ids) == Decimal("120")
+
+
+async def test_adjust_creates_missing_balance_row(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """G6: no balances row yet -> get_or_create path, invariant holds."""
+    ids = await _seed(maker, with_deposit=False)
+    async with maker() as session:
+        assert await _adjust(session, ids, "5") == Decimal("5")
+    async with maker() as session:
+        assert await _balance(session, ids) == Decimal("5")
+        assert await _ledger_sum(session, ids) == Decimal("5")
+
+
+async def test_debit_exact_full_balance_to_zero(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """G6: debiting exactly the whole balance lands on 0 (CHECK amount >= 0)."""
+    ids = await _seed(maker)
+    async with maker() as session:
+        assert await _adjust(session, ids, "-100") == Decimal("0")
+    async with maker() as session:
+        assert await _balance(session, ids) == Decimal("0")
+        assert await _ledger_sum(session, ids) == Decimal("0")
+
+
+async def test_soft_deleted_tenant_rejected(maker: async_sessionmaker[AsyncSession]) -> None:
+    """G6: a tombstoned tenant refuses adjustments."""
+    ids = await _seed(maker)
+    async with maker() as session:
+        tenant = await session.get(Tenant, ids["tenant"])
+        assert tenant is not None
+        tenant.is_deleted = True
+        await session.commit()
+        with pytest.raises(DomainError) as exc:
+            await _adjust(session, ids, "5")
+        assert exc.value.code == "tenant_not_found"
+        assert await _adjustment_rows(session) == 0
+        assert await _audit_rows(session) == []
