@@ -55,6 +55,17 @@ class UserbotRepository:
             )
         return (await self._session.scalars(stmt)).one_or_none()
 
+    async def list_sessions(self, tenant_id: UUID) -> list[UserbotSession]:
+        stmt = (
+            select(UserbotSession)
+            .where(
+                UserbotSession.tenant_id == tenant_id,
+                UserbotSession.is_deleted.is_(false()),
+            )
+            .order_by(UserbotSession.created_at, UserbotSession.id)
+        )
+        return list(await self._session.scalars(stmt))
+
     async def session_by_proxy(self, proxy_id: UUID) -> UserbotSession | None:
         stmt = select(UserbotSession).where(
             UserbotSession.proxy_id == proxy_id, UserbotSession.is_deleted.is_(false())

@@ -227,6 +227,8 @@ async def run_service(
     sentry_enabled = init_sentry(settings, component=name)
     # Before the container: the engine/broker capture the tracer provider when built.
     init_telemetry(settings, service_name=name)
+    from app.modules.userbot.ioc import UserbotProvider
+
     container = make_async_container(
         DatabaseProvider(),
         RedisProvider(),
@@ -239,6 +241,7 @@ async def run_service(
         MailingsProvider(),
         CatalogProvider(),
         BillingProvider(),
+        UserbotProvider(),
         OrdersProvider(),
         SystemProvider(),
         context={Settings: settings},

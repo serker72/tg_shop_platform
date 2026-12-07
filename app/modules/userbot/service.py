@@ -13,7 +13,7 @@ import random
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -107,6 +107,32 @@ class UserbotService:
         await self._session.flush()
         return row
 
+    async def start_onboarding(
+        self, tenant_id: UUID, phone: str, actor_tg_id: int
+    ) -> UserbotSession:
+        """UI onboarding step 1: atomically reserve a free ACTIVE userbot proxy
+        (FOR UPDATE SKIP LOCKED) and create the masked-phone session row."""
+        proxy = await self._proxies.reserve_userbot(uuid4())
+        if proxy is None:
+            raise DomainError("No free userbot proxy", code="no_proxy_available")
+        row = UserbotSession(
+            tenant_id=tenant_id,
+            proxy_id=proxy.id,
+            phone_masked=mask_phone(phone),
+            created_by_tg_id=actor_tg_id,
+        )
+        await self._repo.add(row)
+        proxy.reserved_by = row.id
+        await self._session.flush()
+        return row
+
+    async def set_last_error(self, session_id: UUID, tenant_id: UUID, error: str) -> None:
+        row = await self._repo.get_session(session_id, tenant_id, for_update=True)
+        if row is None:
+            raise EntityNotFoundError("Session not found", code=USERBOT_NOT_FOUND)
+        row.last_error = error[:500]
+        await self._session.flush()
+
     async def complete_login(self, session_id: UUID, tenant_id: UUID, string_session: str) -> None:
         """Store the StringSession encrypted. The value is never logged."""
         row = await self._repo.get_session(session_id, tenant_id, for_update=True)
@@ -187,6 +213,42 @@ class UserbotService:
         )
         await self._repo.add(row)
         return row
+
+    async def update_mailing(
+        self,
+        mailing_id: UUID,
+        tenant_id: UUID,
+        *,
+        text: str | None = None,
+        chat_ids: list[int] | None = None,
+        frequency_minutes: int | None = None,
+        interval_minutes: int | None = None,
+    ) -> None:
+        row = await self._repo.get_mailing(mailing_id, tenant_id, for_update=True)
+        if row is None:
+            raise EntityNotFoundError("Mailing not found", code=USERBOT_NOT_FOUND)
+        if row.status in (MAILING_STATUS_QUEUED, "RUNNING"):
+            raise DomainError("Mailing is in flight", code=USERBOT_MAILING_BUSY)
+        new_text = row.text if text is None else text
+        new_chats = row.chat_ids if chat_ids is None else list(chat_ids)
+        new_freq = row.frequency_minutes if frequency_minutes is None else frequency_minutes
+        new_int = row.interval_minutes if interval_minutes is None else interval_minutes
+        validate_intervals(new_freq, new_int)
+        self._validate_content(new_chats, new_text, row.media_type, row.media_ref)
+        row.text = new_text
+        row.chat_ids = new_chats
+        row.frequency_minutes = new_freq
+        row.interval_minutes = new_int
+        await self._session.flush()
+
+    async def delete_mailing(self, mailing_id: UUID, tenant_id: UUID) -> None:
+        row = await self._repo.get_mailing(mailing_id, tenant_id, for_update=True)
+        if row is None:
+            raise EntityNotFoundError("Mailing not found", code=USERBOT_NOT_FOUND)
+        if row.status in (MAILING_STATUS_QUEUED, "RUNNING"):
+            raise DomainError("Mailing is in flight", code=USERBOT_MAILING_BUSY)
+        row.is_deleted = True
+        await self._session.flush()
 
     async def set_paused(self, mailing_id: UUID, tenant_id: UUID, paused: bool) -> None:
         row = await self._repo.get_mailing(mailing_id, tenant_id, for_update=True)

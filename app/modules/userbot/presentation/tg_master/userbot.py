@@ -1,0 +1,936 @@
+"""«Внешние группы» Master Bot section (task-03 UI wave, settings.manage / D6).
+
+Server-side re-check in EVERY getter/handler (forged callbacks reach hidden
+widgets). Onboarding: reserve an ACTIVE userbot proxy 1:1, phone (masked at
+rest), code/2FA OUTSIDE FSM via one-shot Redis SETNX/GETDEL; the secret message
+is deleted; the StringSession is stored encrypted only. Revoke performs a
+Telegram-side log_out (best effort) + DB revoke + proxy QUARANTINE + PAUSED.
+Mailing CRUD: consented chat_ids verified at runtime (get_entity), text/media
+without buttons, frequency±interval, pause/resume, «Отправить сейчас» through
+the serialized backend enqueue. Preview is a separate message; the control
+window uses ShowMode.DELETE_AND_SEND; previews are cleaned on exit/reset via
+the per-chat registry + CommandStart (RESET_STACK skips Dialog.on_close).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Final, cast
+from uuid import UUID, uuid4
+
+import structlog
+from aiogram.enums import ParseMode
+from aiogram.types import CallbackQuery, Message
+from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
+from aiogram_dialog.widgets.input import MessageInput, TextInput
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
+from aiogram_dialog.widgets.text import Format
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.i18n import gettext as _
+from app.core.proxy_url import mask_proxy_url
+from app.modules.bot_manager.proxy_repository import ProxyRepository
+from app.modules.iam.models import Tenant
+from app.modules.iam.permissions import SETTINGS_MANAGE
+from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
+from app.modules.userbot.auth import AuthClient, SessionPasswordNeeded, build_auth_client
+from app.modules.userbot.models import (
+    MAILING_STATUS_IDLE,
+    MAILING_STATUS_PAUSED,
+    SESSION_STATUS_ACTIVE,
+)
+from app.modules.userbot.presentation.tg_master.states import UserbotSG
+from app.modules.userbot.repository import UserbotRepository
+from app.modules.userbot.service import UserbotService
+from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    compose,
+    error_text,
+    register_error_texts,
+    resolve,
+    set_notice,
+)
+from app.shared_kernel.presentation.tg_master.wizard_nav import register_reset_cleanup
+
+_log = structlog.get_logger(__name__)
+
+#: Injectable Telethon adapter factory (tests replace it with a mock).
+auth_factory: Any = build_auth_client
+
+_LOGIN_KEY_PREFIX: Final = "userbot:login:"
+_LOGIN_TTL_SECONDS: Final = 600
+#: Per-chat preview registry OUTSIDE dialog_data (RESET_STACK cleanup pattern).
+_PREVIEWS: dict[int, list[int]] = {}
+
+
+def _error_texts() -> dict[str, str]:
+    return {
+        "userbot_not_found": _("Сессия или рассылка не найдена."),
+        "userbot_session_busy": _("Сессия занята другой доставкой. Повторите позже."),
+        "userbot_mailing_busy": _("Рассылка выполняется или уже в очереди."),
+        "userbot_session_not_ready": _("Сессия не авторизована."),
+        "invalid_chat_ids": _("Укажите хотя бы один корректный chat ID."),
+        "invalid_media": _("Некорректный текст или медиа."),
+        "invalid_frequency": _("Частота должна быть от 1 минуты до 30 дней."),
+        "invalid_interval": _("Разброс должен быть меньше частоты."),
+        "no_proxy_available": _("Нет свободного userbot-прокси."),
+        "invalid_api_credentials": _("Заполните api_id и api_hash."),
+    }
+
+
+register_error_texts(_error_texts)
+
+
+def _tenant(manager: DialogManager) -> UUID | None:
+    raw = manager.dialog_data.get("tenant_id")
+    if raw is None:
+        data = manager.start_data
+        raw = data.get("tenant_id") if isinstance(data, dict) else None
+    try:
+        return UUID(str(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _allowed(manager: DialogManager) -> bool:
+    tenant_id = _tenant(manager)
+    if tenant_id is None:
+        return False
+    snapshot = snapshot_of(manager)
+    return snapshot.decide(SETTINGS_MANAGE, tenant_id).allowed and in_scope(snapshot, tenant_id)
+
+
+def _denied() -> dict[str, Any]:
+    return {"text": _("Недостаточно прав для этого действия."), "items": [], "can_edit": False}
+
+
+async def _service(manager: DialogManager) -> UserbotService:
+    return await resolve(manager, UserbotService)
+
+
+async def _commit(manager: DialogManager) -> None:
+    await (await resolve(manager, AsyncSession)).commit()
+
+
+def _chat_id(manager: DialogManager) -> int:
+    return int(manager.middleware_data["event_chat"].id)
+
+
+def _bot(manager: DialogManager) -> Any:
+    return cast(Any, manager).bot
+
+
+# --- preview registry -----------------------------------------------------------------------
+
+
+def _track_preview(chat_id: int, message_id: int) -> None:
+    ids = _PREVIEWS.setdefault(chat_id, [])
+    ids.append(message_id)
+    del ids[:-20]
+
+
+async def cleanup_userbot_previews(manager: DialogManager) -> None:
+    chat_id = _chat_id(manager)
+    for message_id in _PREVIEWS.pop(chat_id, []):
+        try:
+            await _bot(manager).delete_message(chat_id, message_id)
+        except Exception:  # noqa: BLE001 - best-effort cleanup
+            _log.debug("userbot_preview_delete_failed")
+
+
+register_reset_cleanup(cleanup_userbot_previews)
+
+
+# --- tenant picker / sessions ---------------------------------------------------------------
+
+
+async def tenants_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    snapshot = snapshot_of(dialog_manager)
+    if not snapshot.decide(SETTINGS_MANAGE).allowed and not snapshot.is_superuser:
+        return _denied()
+    session = await resolve(dialog_manager, AsyncSession)
+    rows = await session.scalars(select(Tenant).where(Tenant.is_deleted.is_(False)))
+    items = [(t.id.hex, t.name) for t in rows if snapshot.is_superuser or in_scope(snapshot, t.id)]
+    return {
+        "text": compose(dialog_manager, _("Выберите магазин:")),
+        "items": items,
+        "can_platform": snapshot.is_superuser,
+    }
+
+
+async def on_platform_start(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
+
+    if not snapshot_of(manager).is_superuser:
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    await manager.start(UserbotPlatformSG.menu)
+
+
+async def on_tenant(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
+) -> None:
+    try:
+        tenant_id = UUID(str(item_id))
+    except ValueError:
+        await callback.answer(error_text("userbot_not_found"))
+        return
+    snapshot = snapshot_of(manager)
+    if (
+        not (snapshot.is_superuser or in_scope(snapshot, tenant_id))
+        or not snapshot.decide(SETTINGS_MANAGE, tenant_id).allowed
+    ):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    manager.dialog_data["tenant_id"] = tenant_id.hex
+    await manager.switch_to(UserbotSG.sessions)
+
+
+async def sessions_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied()
+    repo = UserbotRepository(await resolve(dialog_manager, AsyncSession))
+    rows = await repo.list_sessions(_tenant(dialog_manager))  # type: ignore[arg-type]
+    items = [(s.id.hex, f"{s.phone_masked or '—'} · {s.status}") for s in rows]
+    return {
+        "text": compose(dialog_manager, _("Сессии юзербота:")),
+        "items": items,
+        "can_edit": True,
+    }
+
+
+async def on_session(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
+) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    manager.dialog_data["session_id"] = str(item_id)
+    await manager.switch_to(UserbotSG.session_card)
+
+
+async def session_card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied()
+    session = await resolve(dialog_manager, AsyncSession)
+    repo = UserbotRepository(session)
+    row = await repo.get_session(
+        UUID(str(dialog_manager.dialog_data.get("session_id"))), _tenant(dialog_manager)
+    )
+    if row is None:
+        return {**_denied(), "text": _("Сессия не найдена.")}
+    proxy = await ProxyRepository(session).get(row.proxy_id)
+    lines = [
+        _("Телефон: {phone}").format(phone=row.phone_masked or "—"),
+        _("Статус: {status}").format(status=row.status),
+        _("Прокси: {proxy}").format(proxy=mask_proxy_url(proxy.url) if proxy else "—"),
+    ]
+    if row.last_error:
+        lines.append(_("Ошибка: {error}").format(error=row.last_error))
+    return {
+        "text": compose(dialog_manager, *lines),
+        "can_edit": True,
+        "can_mailings": row.status == SESSION_STATUS_ACTIVE and row.encrypted_session is not None,
+    }
+
+
+# --- onboarding -----------------------------------------------------------------------------
+
+
+async def input_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _("Недостаточно прав для этого действия.")}
+    return {"text": _("Введите значение сообщением:")}
+
+
+async def _login_payload(manager: DialogManager, session_id: UUID) -> dict[str, str] | None:
+    redis = await resolve(manager, Redis)
+    raw = await redis.getdel(f"{_LOGIN_KEY_PREFIX}{session_id}")
+    if raw is None:
+        return None
+    data: dict[str, str] = json.loads(raw)
+    return data
+
+
+async def on_phone(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    if not _allowed(manager):
+        return
+    phone = value.strip()
+    service = await _service(manager)
+    try:
+        row = await service.start_onboarding(_tenant(manager), phone, actor_id(manager))  # type: ignore[arg-type]
+        await _commit(manager)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        await manager.switch_to(UserbotSG.sessions)
+        return
+    manager.dialog_data["session_id"] = row.id.hex
+    creds = await service.get_platform_credentials()
+    session = await resolve(manager, AsyncSession)
+    proxy = await ProxyRepository(session).get(row.proxy_id)
+    if creds is None or proxy is None:
+        await service.set_last_error(row.id, _tenant(manager), "api_credentials_missing")  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Платформенные api_id/api_hash не настроены (суперадмин)."))
+        await manager.switch_to(UserbotSG.session_card)
+        return
+    client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
+    try:
+        await client.connect()
+        code_hash = await client.send_code_request(phone)
+    except Exception as error:  # noqa: BLE001 - surface type only, never the phone/code
+        _log.warning("userbot_send_code_failed", error_type=type(error).__name__)
+        await service.set_last_error(row.id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Не удалось отправить код. Повторите ввод номера."))
+        await manager.switch_to(UserbotSG.session_card)
+        return
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            _log.debug("userbot_disconnect_failed")
+    redis = await resolve(manager, Redis)
+    # One-shot secret context OUTSIDE FSM: full phone + code hash live only in Redis (TTL).
+    await redis.set(
+        f"{_LOGIN_KEY_PREFIX}{row.id}",
+        json.dumps({"phone": phone, "hash": code_hash}),
+        nx=True,
+        ex=_LOGIN_TTL_SECONDS,
+    )
+    await manager.switch_to(UserbotSG.code_input)
+
+
+async def _finish_sign_in(manager: DialogManager, string_session: str, session_id: UUID) -> None:
+    service = await _service(manager)
+    await service.complete_login(session_id, _tenant(manager), string_session)  # type: ignore[arg-type]
+    await _commit(manager)
+    set_notice(manager, _("Сессия авторизована."))
+    await manager.switch_to(UserbotSG.session_card)
+
+
+async def on_code(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    try:
+        await message.delete()
+    except Exception as error:  # noqa: BLE001
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+    if not _allowed(manager):
+        return
+    session_id = UUID(str(manager.dialog_data.get("session_id")))
+    payload = await _login_payload(manager, session_id)
+    if payload is None:
+        set_notice(manager, _("Код истёк. Повторите ввод номера."))
+        await manager.switch_to(UserbotSG.session_card)
+        return
+    service = await _service(manager)
+    creds = await service.get_platform_credentials()
+    session = await resolve(manager, AsyncSession)
+    row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
+    proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
+    if creds is None or proxy is None:
+        set_notice(manager, _("Сессия недоступна."))
+        await manager.switch_to(UserbotSG.sessions)
+        return
+    client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
+    try:
+        await client.connect()
+        try:
+            string_session = await client.sign_in(payload["phone"], value.strip(), payload["hash"])
+        except SessionPasswordNeeded:
+            redis = await resolve(manager, Redis)
+            await redis.set(
+                f"{_LOGIN_KEY_PREFIX}{session_id}",
+                json.dumps(payload),
+                nx=True,
+                ex=_LOGIN_TTL_SECONDS,
+            )
+            await manager.switch_to(UserbotSG.password_input)
+            return
+        await _finish_sign_in(manager, string_session, session_id)
+    except Exception as error:  # noqa: BLE001
+        _log.warning("userbot_sign_in_failed", error_type=type(error).__name__)
+        await service.set_last_error(session_id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Не удалось авторизоваться. Повторите ввод номера."))
+        await manager.switch_to(UserbotSG.session_card)
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            _log.debug("userbot_disconnect_failed")
+
+
+async def on_password(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    try:
+        await message.delete()
+    except Exception as error:  # noqa: BLE001
+        _log.debug("secret_message_delete_failed", error_type=type(error).__name__)
+    if not _allowed(manager):
+        return
+    session_id = UUID(str(manager.dialog_data.get("session_id")))
+    payload = await _login_payload(manager, session_id)
+    if payload is None:
+        set_notice(manager, _("Код истёк. Повторите ввод номера."))
+        await manager.switch_to(UserbotSG.session_card)
+        return
+    service = await _service(manager)
+    creds = await service.get_platform_credentials()
+    session = await resolve(manager, AsyncSession)
+    row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
+    proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
+    if creds is None or proxy is None:
+        set_notice(manager, _("Сессия недоступна."))
+        await manager.switch_to(UserbotSG.sessions)
+        return
+    client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
+    try:
+        await client.connect()
+        string_session = await client.sign_in_password(
+            payload["phone"], payload["hash"], value.strip()
+        )
+        await _finish_sign_in(manager, string_session, session_id)
+    except Exception as error:  # noqa: BLE001
+        _log.warning("userbot_2fa_failed", error_type=type(error).__name__)
+        await service.set_last_error(session_id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Неверный пароль 2FA. Повторите ввод номера."))
+        await manager.switch_to(UserbotSG.session_card)
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            _log.debug("userbot_disconnect_failed")
+
+
+# --- revoke ---------------------------------------------------------------------------------
+
+
+async def ask_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    await manager.switch_to(UserbotSG.confirm_delete_session)
+
+
+async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    session_id = UUID(str(manager.dialog_data.get("session_id")))
+    service = await _service(manager)
+    session = await resolve(manager, AsyncSession)
+    row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
+    if row is not None and row.encrypted_session:
+        creds = await service.get_platform_credentials()
+        proxy = await ProxyRepository(session).get(row.proxy_id)
+        if creds is not None and proxy is not None:
+            client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
+            try:
+                await client.connect()
+                await client.log_out()
+            except Exception as error:  # noqa: BLE001 - DB revoke proceeds regardless
+                _log.warning("userbot_logout_failed", error_type=type(error).__name__)
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:  # noqa: BLE001
+                    _log.debug("userbot_disconnect_failed")
+    try:
+        await service.revoke_session(session_id, _tenant(manager))  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Сессия отозвана, прокси в карантине."))
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+    await manager.switch_to(UserbotSG.sessions)
+
+
+# --- mailings -------------------------------------------------------------------------------
+
+
+async def mailings_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied()
+    repo = UserbotRepository(await resolve(dialog_manager, AsyncSession))
+    session_id = UUID(str(dialog_manager.dialog_data.get("session_id")))
+    rows = [
+        m
+        for m in await repo.list_mailings(_tenant(dialog_manager))  # type: ignore[arg-type]
+        if m.session_id == session_id
+    ]
+    items = [
+        (m.id.hex, f"{m.status} · {m.frequency_minutes}±{m.interval_minutes} мин") for m in rows
+    ]
+    return {
+        "text": compose(dialog_manager, _("Рассылки сессии:")),
+        "items": items,
+        "can_edit": True,
+    }
+
+
+async def on_edit_text(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    if not _allowed(manager):
+        return
+    service = await _service(manager)
+    try:
+        await service.update_mailing(
+            UUID(str(manager.dialog_data.get("mailing_id"))),
+            _tenant(manager),  # type: ignore[arg-type]
+            text=value,
+        )
+        await _commit(manager)
+        set_notice(manager, _("Готово."))
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+    await manager.switch_to(UserbotSG.mailing_card)
+
+
+async def start_edit_text(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    await manager.switch_to(UserbotSG.edit_text)
+
+
+async def on_mailing(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
+) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    manager.dialog_data["mailing_id"] = str(item_id)
+    await manager.switch_to(UserbotSG.mailing_card)
+
+
+async def mailing_card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied()
+    repo = UserbotRepository(await resolve(dialog_manager, AsyncSession))
+    row = await repo.get_mailing(
+        UUID(str(dialog_manager.dialog_data.get("mailing_id"))), _tenant(dialog_manager)
+    )
+    if row is None:
+        return {**_denied(), "text": _("Рассылка не найдена.")}
+    lines = [
+        _("Статус: {status}").format(status=row.status),
+        _("Чаты: {chats}").format(chats=", ".join(str(c) for c in row.chat_ids)),
+        _("Частота: {f}±{i} мин").format(f=row.frequency_minutes, i=row.interval_minutes),
+        _("Следующий запуск: {at}").format(at=row.next_run_at.isoformat()),
+    ]
+    if row.last_error:
+        lines.append(_("Ошибка: {error}").format(error=row.last_error))
+    return {
+        "text": compose(dialog_manager, *lines),
+        "can_edit": True,
+        "can_pause": row.status == MAILING_STATUS_IDLE,
+        "can_resume": row.status == MAILING_STATUS_PAUSED,
+        "can_now": row.status == MAILING_STATUS_IDLE,
+    }
+
+
+async def _mailing_action(manager: DialogManager, action: str) -> None:
+    if not _allowed(manager):
+        return
+    mailing_id = UUID(str(manager.dialog_data.get("mailing_id")))
+    service = await _service(manager)
+    try:
+        if action == "pause":
+            await service.set_paused(mailing_id, _tenant(manager), True)  # type: ignore[arg-type]
+        elif action == "resume":
+            await service.set_paused(mailing_id, _tenant(manager), False)  # type: ignore[arg-type]
+        elif action == "now":
+            await service.enqueue(mailing_id, _tenant(manager))
+        elif action == "delete":
+            await service.delete_mailing(mailing_id, _tenant(manager))  # type: ignore[arg-type]
+        await _commit(manager)
+        set_notice(manager, _("Готово."))
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+
+
+async def on_pause(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await _mailing_action(manager, "pause")
+    await manager.switch_to(UserbotSG.mailing_card)
+
+
+async def on_resume(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await _mailing_action(manager, "resume")
+    await manager.switch_to(UserbotSG.mailing_card)
+
+
+async def on_send_now(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await _mailing_action(manager, "now")
+    await manager.switch_to(UserbotSG.mailing_card)
+
+
+async def ask_delete_mailing(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    await manager.switch_to(UserbotSG.confirm_delete_mailing)
+
+
+async def on_delete_mailing(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await _mailing_action(manager, "delete")
+    await manager.switch_to(UserbotSG.mailings)
+
+
+# --- create wizard --------------------------------------------------------------------------
+
+
+async def start_create(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        await callback.answer(_("Недостаточно прав для этого действия."))
+        return
+    manager.dialog_data.pop("draft_chats", None)
+    manager.dialog_data.pop("draft_text", None)
+    manager.dialog_data.pop("draft_media", None)
+    await manager.switch_to(UserbotSG.create_chats)
+
+
+async def on_chats(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    if not _allowed(manager):
+        return
+    try:
+        chat_ids = [int(part.strip()) for part in value.split(",") if part.strip()]
+    except ValueError:
+        chat_ids = []
+    if not chat_ids or any(c == 0 for c in chat_ids):
+        set_notice(manager, error_text("invalid_chat_ids"))
+        return
+    service = await _service(manager)
+    creds = await service.get_platform_credentials()
+    session = await resolve(manager, AsyncSession)
+    row = await UserbotRepository(session).get_session(
+        UUID(str(manager.dialog_data.get("session_id"))), _tenant(manager)
+    )
+    proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
+    if creds is None or proxy is None or row is None or not row.encrypted_session:
+        set_notice(manager, error_text("userbot_session_not_ready"))
+        await manager.switch_to(UserbotSG.mailings)
+        return
+    # D4 consent: runtime availability check before the chat is frozen into chat_ids.
+    client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
+    try:
+        await client.connect()
+        for chat_id in chat_ids:
+            await client.get_entity(chat_id)
+    except Exception as error:  # noqa: BLE001
+        _log.warning("userbot_consent_check_failed", error_type=type(error).__name__)
+        set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
+        await manager.switch_to(UserbotSG.mailings)
+        return
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            _log.debug("userbot_disconnect_failed")
+    manager.dialog_data["draft_chats"] = chat_ids
+    await manager.switch_to(UserbotSG.create_text)
+
+
+async def on_text(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    if not _allowed(manager):
+        return
+    manager.dialog_data["draft_text"] = value
+    await manager.switch_to(UserbotSG.create_media)
+
+
+async def on_media(message: Message, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    media_type = "text"
+    file_id: str | None = None
+    if message.photo:
+        media_type, file_id = "photo", message.photo[-1].file_id
+    elif message.document:
+        media_type, file_id = "document", message.document.file_id
+    elif message.video:
+        media_type, file_id = "video", message.video.file_id
+    if file_id is None:
+        set_notice(manager, _("Пришлите фото, видео или документ."))
+        return
+    storage = await resolve(manager, cast(Any, StorageService))
+    file = await _bot(manager).get_file(file_id)
+    data = await _bot(manager).download_file(file.file_path)
+    ref = f"userbot/{uuid4().hex}"
+    await storage.save(ref, data.read() if hasattr(data, "read") else bytes(data))
+    manager.dialog_data["draft_media"] = {"type": media_type, "ref": ref}
+    await manager.switch_to(UserbotSG.create_schedule)
+
+
+async def on_skip_media(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    if not _allowed(manager):
+        return
+    manager.dialog_data.pop("draft_media", None)
+    await manager.switch_to(UserbotSG.create_schedule)
+
+
+async def on_schedule(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
+    if not _allowed(manager):
+        return
+    parts = value.replace(",", " ").split()
+    try:
+        frequency = int(parts[0])
+        interval = int(parts[1]) if len(parts) > 1 else 0
+    except (ValueError, IndexError):
+        set_notice(manager, _("Формат: частота разброс (в минутах), например 60 10."))
+        return
+    media = manager.dialog_data.get("draft_media") or {}
+    service = await _service(manager)
+    try:
+        row = await service.create_mailing(
+            _tenant(manager),  # type: ignore[arg-type]
+            UUID(str(manager.dialog_data.get("session_id"))),
+            chat_ids=list(manager.dialog_data.get("draft_chats") or []),
+            text=str(manager.dialog_data.get("draft_text") or ""),
+            media_type=str(media.get("type") or "text"),
+            media_ref=media.get("ref"),
+            frequency_minutes=frequency,
+            interval_minutes=interval,
+        )
+        await _commit(manager)
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        return
+    manager.dialog_data["mailing_id"] = row.id.hex
+    await manager.switch_to(UserbotSG.preview, show_mode=ShowMode.DELETE_AND_SEND)
+
+
+async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied()
+    repo = UserbotRepository(await resolve(dialog_manager, AsyncSession))
+    row = await repo.get_mailing(
+        UUID(str(dialog_manager.dialog_data.get("mailing_id"))), _tenant(dialog_manager)
+    )
+    if row is None:
+        return {**_denied(), "text": _("Рассылка не найдена.")}
+    chat_id = _chat_id(dialog_manager)
+    if not dialog_manager.dialog_data.get("ub_preview_id"):
+        try:
+            sent = await _bot(dialog_manager).send_message(chat_id, row.text or "—")
+        except Exception as error:  # noqa: BLE001
+            _log.warning("userbot_preview_failed", error_type=type(error).__name__)
+            return {"text": _("Не удалось отправить предпросмотр."), "can_now": False}
+        dialog_manager.dialog_data["ub_preview_id"] = sent.message_id
+        _track_preview(chat_id, int(sent.message_id))
+    return {
+        "text": compose(dialog_manager, _("Предпросмотр отправлен выше. Отправить сейчас?")),
+        "can_now": row.status == MAILING_STATUS_IDLE,
+    }
+
+
+async def on_preview_done(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await cleanup_userbot_previews(manager)
+    manager.dialog_data.pop("ub_preview_id", None)
+    await manager.switch_to(UserbotSG.mailings)
+
+
+async def on_preview_now(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
+    await cleanup_userbot_previews(manager)
+    manager.dialog_data.pop("ub_preview_id", None)
+    await _mailing_action(manager, "now")
+    await manager.switch_to(UserbotSG.mailings)
+
+
+# --- dialog ---------------------------------------------------------------------------------
+
+
+def _back(state: Any, id: str) -> SwitchTo:
+    return SwitchTo(Format(_("Назад")), id=id, state=state)
+
+
+def userbot_dialog() -> Dialog:
+    return Dialog(
+        Window(
+            Format("{text}"),
+            Select(
+                Format("{item[1]}"),
+                id="ub_tenant",
+                item_id_getter=lambda item: item[0],
+                items="items",
+                on_click=on_tenant,
+            ),
+            Button(
+                Format(_("Платформенные ключи Telegram")),
+                id="ub_platform",
+                on_click=on_platform_start,
+                when="can_platform",
+            ),
+            Cancel(Format(_("Закрыть"))),
+            state=UserbotSG.tenants,
+            getter=tenants_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Select(
+                Format("{item[1]}"),
+                id="ub_session",
+                item_id_getter=lambda item: item[0],
+                items="items",
+                on_click=on_session,
+            ),
+            Column(
+                SwitchTo(
+                    Format(_("Добавить сессию")),
+                    id="ub_add",
+                    state=UserbotSG.phone_input,
+                    when="can_edit",
+                ),
+            ),
+            _back(UserbotSG.tenants, "ub_sess_back"),
+            state=UserbotSG.sessions,
+            getter=sessions_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Column(
+                SwitchTo(
+                    Format(_("Рассылки")),
+                    id="ub_mailings",
+                    state=UserbotSG.mailings,
+                    when="can_mailings",
+                ),
+                Button(
+                    Format(_("Отозвать сессию")),
+                    id="ub_revoke",
+                    on_click=ask_revoke,
+                    when="can_edit",
+                ),
+            ),
+            _back(UserbotSG.sessions, "ub_card_back"),
+            state=UserbotSG.session_card,
+            parse_mode=ParseMode.HTML,
+            getter=session_card_getter,
+        ),
+        Window(
+            Format("{text}"),
+            TextInput(id="ub_phone_in", type_factory=str, on_success=on_phone),
+            _back(UserbotSG.sessions, "ub_phone_back"),
+            state=UserbotSG.phone_input,
+            getter=input_getter,
+        ),
+        Window(
+            Format(_("Введите код из Telegram сообщением (оно будет удалено):")),
+            TextInput(id="ub_code_in", type_factory=str, on_success=on_code),
+            state=UserbotSG.code_input,
+        ),
+        Window(
+            Format(_("Введите пароль 2FA сообщением (оно будет удалено):")),
+            TextInput(id="ub_pass_in", type_factory=str, on_success=on_password),
+            state=UserbotSG.password_input,
+        ),
+        Window(
+            Format("{text}"),
+            Select(
+                Format("{item[1]}"),
+                id="ub_mailing",
+                item_id_getter=lambda item: item[0],
+                items="items",
+                on_click=on_mailing,
+            ),
+            Column(
+                Button(
+                    Format(_("Создать рассылку")),
+                    id="ub_create",
+                    on_click=start_create,
+                    when="can_edit",
+                ),
+            ),
+            _back(UserbotSG.session_card, "ub_mail_back"),
+            state=UserbotSG.mailings,
+            getter=mailings_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Column(
+                Button(Format(_("Пауза")), id="ub_pause", on_click=on_pause, when="can_pause"),
+                Button(
+                    Format(_("Возобновить")), id="ub_resume", on_click=on_resume, when="can_resume"
+                ),
+                Button(
+                    Format(_("Отправить сейчас")), id="ub_now", on_click=on_send_now, when="can_now"
+                ),
+                Button(
+                    Format(_("Изменить текст")),
+                    id="ub_edit_text",
+                    on_click=start_edit_text,
+                    when="can_edit",
+                ),
+                Button(
+                    Format(_("Удалить")), id="ub_del", on_click=ask_delete_mailing, when="can_edit"
+                ),
+            ),
+            _back(UserbotSG.mailings, "ub_mcard_back"),
+            state=UserbotSG.mailing_card,
+            parse_mode=ParseMode.HTML,
+            getter=mailing_card_getter,
+        ),
+        Window(
+            Format(_("Новый текст уведомления:")),
+            TextInput(id="ub_edit_text_in", type_factory=str, on_success=on_edit_text),
+            _back(UserbotSG.mailing_card, "ub_edit_text_back"),
+            state=UserbotSG.edit_text,
+        ),
+        Window(
+            Format(_("Chat ID групп через запятую (аккаунт должен быть добавлен в группы):")),
+            TextInput(id="ub_chats_in", type_factory=str, on_success=on_chats),
+            _back(UserbotSG.mailings, "ub_chats_back"),
+            state=UserbotSG.create_chats,
+        ),
+        Window(
+            Format(_("Текст уведомления (без кнопок):")),
+            TextInput(id="ub_text_in", type_factory=str, on_success=on_text),
+            _back(UserbotSG.create_chats, "ub_text_back"),
+            state=UserbotSG.create_text,
+        ),
+        Window(
+            Format(_("Пришлите медиа или пропустите:")),
+            MessageInput(on_media, id="ub_media_in"),
+            Row(
+                Button(Format(_("Без медиа")), id="ub_skip_media", on_click=on_skip_media),
+                _back(UserbotSG.create_text, "ub_media_back"),
+            ),
+            state=UserbotSG.create_media,
+        ),
+        Window(
+            Format(_("Частота и разброс в минутах, например 60 10:")),
+            TextInput(id="ub_sched_in", type_factory=str, on_success=on_schedule),
+            _back(UserbotSG.create_media, "ub_sched_back"),
+            state=UserbotSG.create_schedule,
+        ),
+        Window(
+            Format("{text}"),
+            Row(
+                Button(
+                    Format(_("Отправить сейчас")),
+                    id="ub_prev_now",
+                    on_click=on_preview_now,
+                    when="can_now",
+                ),
+                Button(Format(_("В список")), id="ub_prev_done", on_click=on_preview_done),
+            ),
+            state=UserbotSG.preview,
+            getter=preview_getter,
+        ),
+        Window(
+            Format(_("Отозвать сессию? Доставка прекратится, прокси уйдёт в карантин.")),
+            Row(
+                Button(Format(_("Да")), id="ub_revoke_yes", on_click=on_revoke),
+                _back(UserbotSG.session_card, "ub_revoke_no"),
+            ),
+            state=UserbotSG.confirm_delete_session,
+        ),
+        Window(
+            Format(_("Удалить рассылку?")),
+            Row(
+                Button(Format(_("Да")), id="ub_del_yes", on_click=on_delete_mailing),
+                _back(UserbotSG.mailing_card, "ub_del_no"),
+            ),
+            state=UserbotSG.confirm_delete_mailing,
+        ),
+    )

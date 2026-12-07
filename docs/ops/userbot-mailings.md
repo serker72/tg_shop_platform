@@ -42,17 +42,35 @@ user-аккаунта прямо не запрещена ToS, но спам/фlo
 - Платформенные `api_id`/`api_hash` (D3): таблица `userbot_platform_settings`,
   управляет суперадмин (паттерн Binance-ключей billing).
 
-## Onboarding (после ввода UI в следующем инкременте)
+## Onboarding (UI Master Bot, раздел «Внешние группы», право settings.manage)
 
-1. Зарезервировать ACTIVE userbot-прокси 1:1 (`UserbotService.create_session` /
-   `ProxyPoolService.reserve_userbot_proxy`).
-2. Номер телефона (хранится маскированным), `send_code_request` → код из
-   сервисного сообщения Telegram (SMS сторонним приложениям недоступен) →
-   `sign_in`; при `SessionPasswordNeededError` — `sign_in(password=...)`.
-   Код/2FA вводятся one-shot SETNX/GETDEL вне FSM.
-3. StringSession шифруется и сохраняется (`complete_login`).
-4. Удаление/отключение сессии → `revoke_session`: tombstone, задания PAUSED,
-   прокси → QUARANTINE (без автоактивации).
+1. «Внешние группы» → выбор магазина → «Добавить сессию»: сервер резервирует
+   ACTIVE userbot-прокси 1:1 (`UserbotService.start_onboarding`, FOR UPDATE SKIP
+   LOCKED) и создаёт сессию с маскированным номером.
+2. Ввод номера → `send_code_request`; полный номер и phone_code_hash живут
+   только в Redis one-shot (`userbot:login:<id>`, SETNX EX 600, GETDEL при
+   использовании) — НЕ в FSM. Код приходит сервисным сообщением в другие
+   сессии аккаунта (SMS сторонним приложениям недоступен).
+3. Код вводится сообщением (сообщение удаляется), `sign_in`; при
+   `SessionPasswordNeededError` — окно пароля 2FA (также удаляется).
+   StringSession шифруется (`complete_login`). Ошибки пишутся в `last_error`,
+   повтор — через «Добавить сессию».
+4. Отзыв: карточка сессии → «Отозвать сессию» → подтверждение. Сервер вызывает
+   Telegram-side `log_out` (best effort), затем `revoke_session`: tombstone,
+   задания PAUSED, прокси → QUARANTINE (без автоактивации).
+
+Платформенные `api_id`/`api_hash` (только суперадмин): «Внешние группы» →
+«Платформенные ключи Telegram»; api_hash вводится сообщением (удаляется),
+хранится шифрованным. Смена ключей — без audit-записи, единообразно с
+Binance-ключами (`PlatformPaymentSettings.upsert`); аудит есть только у смены
+курса Fiat.
+
+Рассылки: карточка сессии → «Рассылки» → «Создать рассылку»: chat ID групп
+(проверяются runtime `get_entity` — согласие D4), текст, медиа (опционально,
+без кнопок), частота±разброс. Предпросмотр — отдельное сообщение; окно
+управления `ShowMode.DELETE_AND_SEND`; предпросмотры удаляются при выходе и
+по /start (реестр + CommandStart). «Отправить сейчас» идёт тем же
+сериализуемым enqueue-путём, что и планировщик.
 
 ## Операционные процедуры
 

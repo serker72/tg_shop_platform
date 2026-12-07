@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 13:34+0300\n"
+"POT-Creation-Date: 2026-12-07 14:06+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -86,6 +86,9 @@ msgstr ""
 msgid "Binance: сохраните комиссию, затем включите шлюз."
 msgstr ""
 
+msgid "Chat ID групп через запятую (аккаунт должен быть добавлен в группы):"
+msgstr ""
+
 msgid "Convert"
 msgstr ""
 
@@ -140,6 +143,10 @@ msgstr ""
 msgid "TTL кэша прав (сек.)"
 msgstr ""
 
+#, python-brace-format
+msgid "Telegram API (платформа): {state}"
+msgstr ""
+
 msgid "Telegram ID"
 msgstr ""
 
@@ -159,6 +166,15 @@ msgid "Username"
 msgstr ""
 
 msgid "Webhook secret"
+msgstr ""
+
+msgid "api_hash"
+msgstr ""
+
+msgid "api_id"
+msgstr ""
+
+msgid "api_id должен быть целым числом."
 msgstr ""
 
 #, python-brace-format
@@ -339,6 +355,9 @@ msgstr ""
 msgid "Введите значение сообщением:"
 msgstr ""
 
+msgid "Введите код из Telegram сообщением (оно будет удалено):"
+msgstr ""
+
 #, python-brace-format
 msgid ""
 "Введите максимум ботов на прокси (только цифры, ≥ 1). Действует также "
@@ -382,6 +401,9 @@ msgid "Введите описание"
 msgstr ""
 
 msgid "Введите описание («-» — очистить)"
+msgstr ""
+
+msgid "Введите пароль 2FA сообщением (оно будет удалено):"
 msgstr ""
 
 msgid "Введите положительное число: только цифры, без пробелов и знаков."
@@ -431,6 +453,12 @@ msgstr ""
 msgid "Включить техработы"
 msgstr ""
 
+msgid "Внешние группы"
+msgstr ""
+
+msgid "Возобновить"
+msgstr ""
+
 msgid "Восстановить"
 msgstr ""
 
@@ -450,6 +478,9 @@ msgid "Выберите количество"
 msgstr ""
 
 msgid "Выберите магазин."
+msgstr ""
+
+msgid "Выберите магазин:"
 msgstr ""
 
 msgid "Выберите модуль."
@@ -548,6 +579,9 @@ msgstr ""
 msgid "Готово."
 msgstr ""
 
+msgid "Группа недоступна: подтвердите подключение аккаунта к группе."
+msgstr ""
+
 msgid "Да"
 msgstr ""
 
@@ -599,6 +633,9 @@ msgid "Добавить адрес"
 msgstr ""
 
 msgid "Добавить персональное право"
+msgstr ""
+
+msgid "Добавить сессию"
 msgstr ""
 
 msgid "Добавить сотрудника"
@@ -665,6 +702,9 @@ msgstr ""
 msgid "Закрыть"
 msgstr ""
 
+msgid "Заполните api_id и api_hash."
+msgstr ""
+
 msgid "Заполните coin, network и address."
 msgstr ""
 
@@ -695,6 +735,9 @@ msgid "Изменения вступят в силу после применен
 msgstr ""
 
 msgid "Изменить"
+msgstr ""
+
+msgid "Изменить текст"
 msgstr ""
 
 msgid "Инвойс истёк. Создайте новый."
@@ -777,6 +820,9 @@ msgid "Кнопка удалена."
 msgstr ""
 
 msgid "Кнопки рассылок"
+msgstr ""
+
+msgid "Код истёк. Повторите ввод номера."
 msgstr ""
 
 #, python-brace-format
@@ -984,10 +1030,19 @@ msgid ""
 "есть:"
 msgstr ""
 
+msgid "Не удалось авторизоваться. Повторите ввод номера."
+msgstr ""
+
 msgid "Не удалось выполнить действие, повторите попытку."
 msgstr ""
 
 msgid "Не удалось выполнить действие."
+msgstr ""
+
+msgid "Не удалось отправить код. Повторите ввод номера."
+msgstr ""
+
+msgid "Не удалось отправить предпросмотр."
 msgstr ""
 
 msgid "Не удалось отправить предпросмотр. Повторите."
@@ -1020,6 +1075,9 @@ msgid "Не удалось удалить сообщение. Удалите е�
 msgstr ""
 
 msgid "Неверный адрес прокси. Допустимые схемы: socks5, socks4 и http."
+msgstr ""
+
+msgid "Неверный пароль 2FA. Повторите ввод номера."
 msgstr ""
 
 msgid "Неверный формат токена."
@@ -1096,6 +1154,9 @@ msgstr ""
 msgid "Некорректный срок действия."
 msgstr ""
 
+msgid "Некорректный текст или медиа."
+msgstr ""
+
 msgid "Некорректный часовой пояс IANA."
 msgstr ""
 
@@ -1136,6 +1197,9 @@ msgstr ""
 msgid "Нет доступных магазинов"
 msgstr ""
 
+msgid "Нет свободного userbot-прокси."
+msgstr ""
+
 msgid "Нет свободного прокси."
 msgstr ""
 
@@ -1152,6 +1216,9 @@ msgid "Новое название подкатегории"
 msgstr ""
 
 msgid "Новое название раздела"
+msgstr ""
+
+msgid "Новый текст уведомления:"
 msgstr ""
 
 msgid "Нужен положительный числовой Telegram ID (до 19 цифр)."
@@ -1261,6 +1328,15 @@ msgstr ""
 msgid "Отметьте подкатегории и нажмите «Копировать»"
 msgstr ""
 
+msgid "Отозвать сессию"
+msgstr ""
+
+msgid "Отозвать сессию? Доставка прекратится, прокси уйдёт в карантин."
+msgstr ""
+
+msgid "Отправить сейчас"
+msgstr ""
+
 msgid "Отправлена"
 msgstr ""
 
@@ -1359,6 +1435,9 @@ msgid ""
 "Продолжить?"
 msgstr ""
 
+msgid "Пауза"
+msgstr ""
+
 #, python-brace-format
 msgid ""
 "Переведите РОВНО {amount} {coin} (сеть {network}) на адрес:\n"
@@ -1389,6 +1468,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "Персональные права сотрудника {id}"
+msgstr ""
+
+msgid "Платформенные api_id/api_hash не настроены (суперадмин)."
+msgstr ""
+
+msgid "Платформенные ключи Telegram"
 msgstr ""
 
 msgid "Платёж не найден."
@@ -1571,6 +1656,9 @@ msgstr ""
 msgid "Предпросмотр отправлен выше. Запустить рассылку?"
 msgstr ""
 
+msgid "Предпросмотр отправлен выше. Отправить сейчас?"
+msgstr ""
+
 msgid ""
 "Предыдущая операция ERROR не сверена: выполните сверку/повтор прежней "
 "операции."
@@ -1598,6 +1686,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "Причина: от 1 до {max} символов."
+msgstr ""
+
+msgid "Пришлите медиа или пропустите:"
+msgstr ""
+
+msgid "Пришлите фото, видео или документ."
 msgstr ""
 
 msgid "Проверить оплату"
@@ -1630,6 +1724,9 @@ msgid "Пул прокси пуст."
 msgstr ""
 
 msgid "Пусто."
+msgstr ""
+
+msgid "Разброс должен быть меньше частоты."
 msgstr ""
 
 msgid "Раздел в разработке"
@@ -1674,6 +1771,9 @@ msgstr ""
 msgid "Рассылка {icon} {status}"
 msgstr ""
 
+msgid "Рассылка выполняется или уже в очереди."
+msgstr ""
+
 #, python-brace-format
 msgid ""
 "Рассылка завершена ({status}): отправлено {sent}, заблокировано "
@@ -1696,6 +1796,9 @@ msgid "Рассылка уже запущена, редактирование н
 msgstr ""
 
 msgid "Рассылки"
+msgstr ""
+
+msgid "Рассылки сессии:"
 msgstr ""
 
 msgid "Рассылок пока нет."
@@ -1748,6 +1851,30 @@ msgstr ""
 msgid "Роль: {name}"
 msgstr ""
 
+msgid "Сессии юзербота:"
+msgstr ""
+
+msgid "Сессия авторизована."
+msgstr ""
+
+msgid "Сессия занята другой доставкой. Повторите позже."
+msgstr ""
+
+msgid "Сессия или рассылка не найдена."
+msgstr ""
+
+msgid "Сессия не авторизована."
+msgstr ""
+
+msgid "Сессия не найдена."
+msgstr ""
+
+msgid "Сессия недоступна."
+msgstr ""
+
+msgid "Сессия отозвана, прокси в карантине."
+msgstr ""
+
 msgid "Системная роль: набор прав только для просмотра."
 msgstr ""
 
@@ -1761,6 +1888,10 @@ msgid "Системные настройки не инициализирован
 msgstr ""
 
 msgid "Скопировать /newbot"
+msgstr ""
+
+#, python-brace-format
+msgid "Следующий запуск: {at}"
 msgstr ""
 
 msgid "Смена назначения занятого прокси запрещена."
@@ -1777,6 +1908,9 @@ msgid "Создана (не отправлена)"
 msgstr ""
 
 msgid "Создать магазин"
+msgstr ""
+
+msgid "Создать рассылку"
 msgstr ""
 
 msgid "Создать роль"
@@ -1888,6 +2022,9 @@ msgstr ""
 msgid "Текст рассылки пуст."
 msgstr ""
 
+msgid "Текст уведомления (без кнопок):"
+msgstr ""
+
 #, python-brace-format
 msgid "Текущая цель: {target}"
 msgstr ""
@@ -1911,6 +2048,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Текущий тип: {type}"
+msgstr ""
+
+#, python-brace-format
+msgid "Телефон: {phone}"
 msgstr ""
 
 #, python-brace-format
@@ -1997,6 +2138,9 @@ msgstr ""
 msgid "Укажите название кнопки."
 msgstr ""
 
+msgid "Укажите хотя бы один корректный chat ID."
+msgstr ""
+
 msgid "Укажите цель кнопки."
 msgstr ""
 
@@ -2032,6 +2176,9 @@ msgid "Фильтры логов"
 msgstr ""
 
 msgid "Формат: COIN NETWORK ADDRESS LABEL [TAG]"
+msgstr ""
+
+msgid "Формат: частота разброс (в минутах), например 60 10."
 msgstr ""
 
 msgid "Хранение audit_logs (мес.)"
@@ -2089,10 +2236,24 @@ msgstr ""
 msgid "Часовой пояс: {timezone}"
 msgstr ""
 
+msgid "Частота должна быть от 1 минуты до 30 дней."
+msgstr ""
+
+msgid "Частота и разброс в минутах, например 60 10:"
+msgstr ""
+
+#, python-brace-format
+msgid "Частота: {f}±{i} мин"
+msgstr ""
+
 msgid "Чат новостей"
 msgstr ""
 
 msgid "Чат поддержки"
+msgstr ""
+
+#, python-brace-format
+msgid "Чаты: {chats}"
 msgstr ""
 
 msgid "Экспорт TXT"
@@ -2210,10 +2371,16 @@ msgstr ""
 msgid "магазин вне вашей области"
 msgstr ""
 
+msgid "настроен"
+msgstr ""
+
 msgid "не выдано"
 msgstr ""
 
 msgid "не найден"
+msgstr ""
+
+msgid "не настроен"
 msgstr ""
 
 msgid "нет"

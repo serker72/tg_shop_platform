@@ -55,6 +55,11 @@ from app.modules.mailings.presentation.tg_master import (
 )
 from app.modules.mailings.presentation.tg_master.mailings import preview_catalog_button
 from app.modules.system.presentation.tg_master import SettingsSG, settings_dialog
+from app.modules.userbot.presentation.tg_master import (
+    UserbotSG,
+    userbot_dialog,
+    userbot_platform_dialog,
+)
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     register_menu_opener,
     run_reset_cleanups,
@@ -71,6 +76,7 @@ SECTION_PERMISSIONS: Final[dict[str, tuple[str, ...]]] = {
     "settings": (SETTINGS_MANAGE,),
     "logs": (LOGS_VIEW,),
     "proxies": (PROXIES_MANAGE,),
+    "userbot": (SETTINGS_MANAGE,),
 }
 MENU_PERMISSIONS: Final = frozenset(s for slugs in SECTION_PERMISSIONS.values() for s in slugs)
 _SHOP_SECTIONS: Final = frozenset({"shops"})
@@ -82,6 +88,7 @@ _SECTION_DIALOGS: Final[dict[str, State]] = {
     "settings": SettingsSG.main,
     "logs": LogsSG.list,
     "proxies": ProxiesSG.types,
+    "userbot": UserbotSG.tenants,
 }
 
 
@@ -112,6 +119,7 @@ async def main_menu_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict
         btn_settings=Texts.btn_settings(),
         btn_logs=Texts.btn_logs(),
         btn_proxies=_("Прокси"),
+        btn_userbot=_("Внешние группы"),
         btn_timezone=_("Мой часовой пояс"),
         can_timezone=has_panel_access(snapshot),
     )
@@ -186,6 +194,7 @@ async def _start(message: Message, dialog_manager: DialogManager) -> None:
 
 async def _outside_secret_input(message: Message, **data: Any) -> bool:
     from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+    from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG, UserbotSG
 
     # The intent middleware loads the context before filters run; the manager is
     # injected later, and aiogram's raw FSM state is not the dialog state.
@@ -199,6 +208,9 @@ async def _outside_secret_input(message: Message, **data: Any) -> bool:
         BillingSG.secret_input,
         BinancePlatformSG.key_input,
         BinancePlatformSG.secret_input,
+        UserbotSG.code_input,
+        UserbotSG.password_input,
+        UserbotPlatformSG.hash_input,
     )
 
 
@@ -225,6 +237,8 @@ def build_menu_router() -> Router:
     router.include_router(billing_dialog())
     router.include_router(binance_platform_dialog())
     router.include_router(binance_ops_dialog())
+    router.include_router(userbot_dialog())
+    router.include_router(userbot_platform_dialog())
     # task-10 p.3: catalog preview buttons resolve the target name; contest keeps the stub.
     router.callback_query.register(
         preview_catalog_button,
