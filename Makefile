@@ -101,7 +101,8 @@ ROOT_ALLOWED := $(if $(filter-out x1x,x$(value ALLOW_ROOT)x),0,1)
 # BUILD=1: run targets (up/obs-up/agent-up) rebuild images (dev). Default (empty): reuse images
 # built by make build/obs-build/agent-build (prod order). $(value) never expands the value, so
 # BUILD='$(shell cmd)' is rejected instead of executed (same pattern as ALLOW_ROOT).
-ifneq ($(filter-out 1,$(strip $(value BUILD))),)
+# Exactly `1` or empty (x-wrapping, as ALLOW_ROOT): xx=empty, x1x=`1`; `1 1`, `yes`, `0` rejected.
+ifneq ($(filter-out xx x1x,x$(strip $(value BUILD))x),)
 $(error BUILD must be empty or 1)
 endif
 BUILD_FLAG := $(if $(filter 1,$(value BUILD)),--build)
@@ -294,21 +295,23 @@ version: ## Print the application version (0.1.<milestone>.<commit>[+dirty])
 # Prod order: git pull -> make build / obs-build / agent-build -> make up / obs-up / agent-up.
 # Run targets do not rebuild (BUILD=1 rebuilds, dev). If an image is missing, compose builds it
 # automatically on up (sequentially: COMPOSE_PARALLEL_LIMIT=1).
-build: ## Build app images (postgres + shared app image) with version args; run before make up
+build: ## Build app images (postgres + shared app image) with version args; before make up (dev: up BUILD=1; missing image is auto-built)
 	@$(version_env); \
 	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) -f docker-compose.yml --env-file $(ENV_FILE) build postgres db_update
 
-obs-build: ## Build own obs images (urgentry, caddy); run before make obs-up
+obs-build: ## Build own obs images (urgentry, caddy); before make obs-up (dev: obs-up BUILD=1; missing image is auto-built)
 	@$(call obs_env,--check); \
 	COMPOSE_PARALLEL_LIMIT=1 $(OBS_COMPOSE) build
 
-agent-build: ## Build all main-stack images incl. docker-events (profile observability); before make agent-up
+agent-build: ## Build all main-stack images incl. docker-events (profile observability); before make agent-up (dev: agent-up BUILD=1; missing image is auto-built)
 	@$(version_env); \
 	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) -f docker-compose.yml --env-file $(ENV_FILE) --profile observability build
 
+# COMPOSE_PARALLEL_LIMIT is exported (not a VAR=1 prefix): stack_compose/agent_compose start
+# with load_env's `test -f`, and a prefix would bind only to that first command, not to compose.
 up: ## Start the stack in background (no rebuild; BUILD=1 rebuilds with the current version), then make ready
 	@$(RUN_VERSION_ENV) \
-	COMPOSE_PARALLEL_LIMIT=1 $(stack_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
+	export COMPOSE_PARALLEL_LIMIT=1; $(stack_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory ready ENV_FILE=$(ENV_FILE)
 
 ready: ## Wait for /health/ready = 200 in master_bot/bot_worker/userbot_worker (READY_TIMEOUT=60 s)
@@ -341,7 +344,7 @@ su_check = $(strip \
 		$(error TG_USERNAME may contain only A-Z a-z 0-9 _ @))))
 
 # Not part of migrate.sh (Q10): run once on the started stack (after make agent-up).
-superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] [FORCE=1]; no rebuild (make agent-up first); rc 0/2, see error_code
+superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] [FORCE=1]; no rebuild (make build first); rc 0/2, see error_code
 	@$(su_check)$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update python -m app.entrypoints.cli.superuser \
 		$(SU_ACTION) --telegram-id '$(TG_ID)' \
 		$(if $(filter revoke,$(SU_ACTION)),$(if $(filter 1,$(FORCE)),--force),$(if $(TG_USERNAME),--username '$(TG_USERNAME)'))
@@ -484,7 +487,7 @@ obs-crowdsec-rekey: ## Re-register the Caddy bouncer after changing CROWDSEC_BOU
 	$(OBS_COMPOSE) up -d --no-deps --force-recreate --wait --wait-timeout $(WAIT_TIMEOUT) caddy
 
 # --prepare: urgentry bootstrap secrets must be in ENV_FILE before its first start.
-obs-up: init-dirs ## Start observability stack (ENV_FILE=.env.test for test copy), wait for healthy, bootstrap urgentry
+obs-up: init-dirs ## Start observability stack (ENV_FILE=.env.test for test copy), wait healthy, bootstrap urgentry; no rebuild (BUILD=1 rebuilds; missing image is auto-built)
 	@bash ops/scripts/obs_bootstrap.sh --prepare "$(ENV_FILE)"
 	@$(call obs_env,--check); \
 	COMPOSE_PARALLEL_LIMIT=1 $(OBS_COMPOSE) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
@@ -546,7 +549,7 @@ agent-up: init-dirs ## Start the main stack + Alloy (profile observability), wai
 	@$(agent_tempo_guard)
 	@$(agent_obs_net_guard)
 	@$(RUN_VERSION_ENV) \
-	COMPOSE_PARALLEL_LIMIT=1 $(agent_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
+	export COMPOSE_PARALLEL_LIMIT=1; $(agent_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory ready ENV_FILE=$(ENV_FILE)
 
 agent-down: ## Stop only Alloy + docker-events + docker-socket-proxy (the main stack keeps running)

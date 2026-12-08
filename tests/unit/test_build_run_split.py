@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,7 +36,9 @@ def test_run_targets_do_not_rebuild_by_default(target: str) -> None:
     proc = _make_n(target)
     assert proc.returncode == 0, proc.stderr
     assert "--build" not in proc.stdout, proc.stdout
-    assert "COMPOSE_PARALLEL_LIMIT=1" in proc.stdout
+    if target == "obs-up":
+        # prefix before a bare `docker compose` (no load_env define) reaches compose
+        assert "COMPOSE_PARALLEL_LIMIT=1" in proc.stdout
 
 
 @_needs_make
@@ -44,6 +47,45 @@ def test_run_targets_rebuild_with_build_1(target: str) -> None:
     proc = _make_n(target, "BUILD=1")
     assert proc.returncode == 0, proc.stderr
     assert "--build" in proc.stdout
+
+
+@_needs_make
+@pytest.mark.parametrize("target", ["up", "agent-up"])
+def test_run_targets_export_parallel_limit_to_docker(tmp_path: Path, target: str) -> None:
+    """A1: a VAR=1 prefix binds to load_env's `test`, not compose — env must reach docker."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log, env_log = tmp_path / "docker.log", tmp_path / "docker.env"
+    stub = bin_dir / "docker"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{log}"\n'
+        f'printenv COMPOSE_PARALLEL_LIMIT >> "{env_log}" || echo UNSET >> "{env_log}"\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    data = tmp_path / "data"
+    env_file = tmp_path / "stub.env"
+    env_file.write_text(
+        "PROJECT_NAME=stubproj\nALLOY_SINGLE_HOST=0\nOBS_TEMPO_OTLP_ENDPOINT=tempo:4317\n"
+        f"POSTGRES_DATA_DIR={data}/pg\nREDIS_DATA_DIR={data}/redis\n"
+        f"RABBITMQ_DATA_DIR={data}/rmq\nMINIO_DATA_DIR={data}/minio\nLOGS_DATA_DIR={data}/logs\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["make", "--no-print-directory", target, f"ENV_FILE={env_file}"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    ups = [c for c in calls if c.startswith("compose ") and " up -d" in c]
+    assert len(ups) == 1, (calls, proc.stderr)
+    assert env_log.read_text(encoding="utf-8").splitlines() == ["1"]
 
 
 @_needs_make
@@ -66,8 +108,9 @@ def test_build_flag_injection_is_not_executed(tmp_path: Path) -> None:
 
 
 @_needs_make
-def test_build_flag_rejects_non_one() -> None:
-    proc = _make_n("up", "BUILD=yes")
+@pytest.mark.parametrize("value", ["yes", "0", "1 1", "1 1 1"])
+def test_build_flag_rejects_non_one(value: str) -> None:
+    proc = _make_n("up", f"BUILD={value}")
     assert proc.returncode != 0
     assert "BUILD" in proc.stderr
 

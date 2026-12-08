@@ -187,7 +187,10 @@ install -d -o tgshop -g tgshop /opt/tg_shop_platform /opt/tg_shop_platform_data 
    подключает их к сети мониторинга и вызывает `make ready`. Отдельный `make up` не нужен.
    В dev можно одним шагом: `make agent-up BUILD=1` (пересборка при запуске). Если образа нет,
    compose автособерёт его при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`), но на
-   проде сначала выполняйте сборку. Если `make ready` падает
+   проде сначала выполняйте сборку. **Внимание:** автосборка при plain `make up`/`agent-up`
+   (без `BUILD=1`) не экспортирует `APP_*` — образ получит версию `+unknown`, и run-цели его
+   больше не пересоберут; собирайте `make build`/`make agent-build` или с `BUILD=1`.
+   Если `make ready` падает
    с `not ready … master_bot`, а в логах master_bot `master_bot_get_me_failed` с
    `error=TelegramNetworkError` — нет доступа к Telegram: задайте прокси (`MASTER_BOT_USE_PROXY`,
    `MASTER_BOT_PROXY_URL` в таблице шага 4) и повторите `make agent-up`. `make superuser` выполняется один раз: создаёт первого суперпользователя (без него вход в Master Bot невозможен; повтор безопасен).
@@ -450,6 +453,10 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    `make agent-up BUILD=1` (пересборка при запуске). Если образа нет, compose автособерёт его
    при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`).
 
+   > **Поведение изменилось (build/run split):** раньше `make up`/`agent-up` пересобирали образ
+   > сами. Теперь после `git pull` **обязателен** `make build` / `make agent-build` (или `BUILD=1`
+   > у run-цели): иначе `make up`/`agent-up` молча запустит **старый образ** без предупреждения.
+
 #### 2 VPS
 
 1. **Остановка по порядку** — сначала VPS 1 (приложение), затем VPS 2 (мониторинг).
@@ -479,6 +486,8 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    (сценарий 2). Заполните недостающие значения на каждом хосте; новые общие несекретные
    переменные (адреса/URL между хостами) задайте согласованно вручную на обоих. Новый секрет
    должен быть отнесён к роли в `ops/scripts/env_role.sh`. Затем очистите секреты чужой роли.
+   Если в `.env` уже записан `URGENTRY_BUILD_GOPROXY` с запятыми — замените их на `|` вручную
+   (значение в кавычках): `make env` существующие значения не перезаписывает.
 
    На VPS 1:
 
@@ -498,18 +507,20 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    перегенерирует. `make env FORCE=1` после `env-role` не используйте: он сгенерирует заново
    **все** секреты, в том числе чужого хоста (потребуется снова `make env-role`).
 
-4. **Запуск по порядку** — сначала VPS 2, затем VPS 1.
+4. **Сборка и запуск по порядку** — сначала VPS 2, затем VPS 1. **Без сборки пойдут старые
+   образы**: после `git pull` run-цели не пересобирают — `make obs-build` / `make agent-build`
+   обязательны.
 
    На VPS 2:
 
    ```bash
-   make obs-up
+   make obs-build && make obs-up
    ```
 
-   На VPS 1 (пересборка образа, весь стек + агент):
+   На VPS 1 (весь стек + агент):
 
    ```bash
-   make agent-up
+   make agent-build && make agent-up
    ```
 
 #### Откат

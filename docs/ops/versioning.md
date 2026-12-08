@@ -104,9 +104,14 @@ git push gitflic v<версия>   # зеркало gitflic
 перед `docker compose` экспортируют цели `make build`, `make agent-build`, `test-integration`,
 а также `up`/`agent-up` с `BUILD=1`.
 
-- Прод-порядок: `git pull` → `make build` / `obs-build` / `agent-build` → `make up` / `obs-up` /
-  `agent-up`. Run-цели без `BUILD=1` образы не пересобирают; при отсутствии образа compose
-  автособерёт его при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`).
+- **Поведение изменилось (build/run split):** раньше `make up` пересобирал образ сам.
+  Прод-порядок: `git pull` → `make build` / `obs-build` / `agent-build` → `make up` / `obs-up` /
+  `agent-up`. После `git pull` **обязателен** `make build` / `make agent-build` (или `BUILD=1`
+  у run-цели): иначе `up`/`agent-up` молча запустит **старый образ** без предупреждения.
+- При отсутствии образа compose автособерёт его при запуске (последовательно,
+  `COMPOSE_PARALLEL_LIMIT=1`). **Внимание:** plain `up`/`agent-up` без `BUILD=1` не экспортирует
+  `APP_*` — автообраз получит версию `+unknown` (`app/core/version.py`), и run-цели его больше
+  не пересоберут; для obs-образов неактуально (версии pinned в Dockerfile).
 - `docker compose up` **без** `--build` (или без экспорта переменных) оставляет старую версию
   образа; прямой вызов `docker compose build` без экспорта даёт `+unknown`.
 - Пересборка с версией: `make build` (образ приложения) или `make agent-up BUILD=1` (dev).
