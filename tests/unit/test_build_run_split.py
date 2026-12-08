@@ -73,6 +73,9 @@ def test_run_targets_export_parallel_limit_to_docker(tmp_path: Path, target: str
         f"RABBITMQ_DATA_DIR={data}/rmq\nMINIO_DATA_DIR={data}/minio\nLOGS_DATA_DIR={data}/logs\n",
         encoding="utf-8",
     )
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    # N1: an externally set COMPOSE_PARALLEL_LIMIT (CI/shell) must not mask an export regression
+    env.pop("COMPOSE_PARALLEL_LIMIT", None)
     proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
         ["make", "--no-print-directory", target, f"ENV_FILE={env_file}"],  # noqa: S607
         cwd=ROOT,
@@ -80,7 +83,7 @@ def test_run_targets_export_parallel_limit_to_docker(tmp_path: Path, target: str
         text=True,
         check=False,
         timeout=120,
-        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        env=env,
     )
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     ups = [c for c in calls if c.startswith("compose ") and " up -d" in c]
