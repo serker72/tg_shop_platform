@@ -47,7 +47,7 @@ from app.modules.storefront.presentation.tg_client.router import build_client_ro
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2")]
 
 USER = User(id=91001, is_bot=False, first_name="buyer", language_code="ru")
 PRIVATE = Chat(id=USER.id, type="private")

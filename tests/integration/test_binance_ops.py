@@ -32,7 +32,7 @@ from app.modules.billing.topup import BinancePlatformService
 from app.modules.logging.models import AuditLog
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2")]
 
 
 class FakeOps:

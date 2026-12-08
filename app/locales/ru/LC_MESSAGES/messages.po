@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 21:21+0300\n"
+"POT-Creation-Date: 2026-12-08 11:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -1730,9 +1730,6 @@ msgstr "Покупка выполнена!"
 msgid "Покупка не удалась, попробуйте позже."
 msgstr "Покупка не удалась, попробуйте позже."
 
-msgid "Покупка не удалась. Попробуйте позже."
-msgstr "Покупка не удалась. Попробуйте позже."
-
 msgid "Покупка уже обрабатывается…"
 msgstr "Покупка уже обрабатывается…"
 
@@ -2621,6 +2618,12 @@ msgstr "удалён — прав нет"
 msgid "… (показаны первые {n} символов)"
 msgstr "… (показаны первые {n} символов)"
 
+msgid "←"
+msgstr "←"
+
+msgid "→"
+msgstr "→"
+
 msgid "→ USDC"
 msgstr "→ USDC"
 
@@ -2708,4 +2711,5 @@ msgstr "🛍 Каталог"
 
 msgid "🤖 Боты"
 msgstr "🤖 Боты"
+
 

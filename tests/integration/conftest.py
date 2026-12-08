@@ -31,6 +31,7 @@ from typing import Any, cast
 
 import psycopg
 import pytest
+import structlog
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Table, make_url, text
@@ -72,6 +73,8 @@ CLEAN_DB_TEARDOWN_ATTEMPTS = 3
 #: SQLSTATEs retried by the teardown: ``40P01`` deadlock_detected (PostgreSQL already
 #: rolled the victim transaction back) and ``55P03`` lock_not_available (our lock_timeout).
 _TEARDOWN_RETRY_SQLSTATES = frozenset({"40P01", "55P03"})
+
+_log = structlog.get_logger(__name__)
 
 
 def _error_sqlstate(error: DBAPIError) -> str | None:
@@ -291,6 +294,9 @@ async def clean_db(
             retryable = _error_sqlstate(error) in _TEARDOWN_RETRY_SQLSTATES
             if attempt >= CLEAN_DB_TEARDOWN_ATTEMPTS or not retryable:
                 raise
+            _log.warning(
+                "clean_db_teardown_retry", attempt=attempt, sqlstate=_error_sqlstate(error)
+            )
             await asyncio.sleep(0.2 * attempt)
 
 
@@ -383,6 +389,8 @@ TOPUP_INPUT_KEY_PATTERN = "topup:input:*"
 #: Binance txid-input markers and cross-worker top-up guards (task-01b fix-1).
 TOPUP_TXID_KEY_PATTERN = "topup:txid:*"
 TOPUP_INFLIGHT_KEY_PATTERN = "topup:inflight:*"
+#: Anti-starvation skip markers of orders.redeliver (task-10 fix-2, W5 п.16а).
+REDELIVERY_SKIP_KEY_PATTERN = "order:redeliver:skip:*"
 #: Redis database reserved for tests; ``ops/scripts/env_test.sh`` writes ``REDIS_DB`` = 15.
 REDIS_TEST_DB = 15
 
@@ -400,6 +408,7 @@ async def _drop_permission_keys(client: Any) -> None:
             TOPUP_INPUT_KEY_PATTERN,
             TOPUP_TXID_KEY_PATTERN,
             TOPUP_INFLIGHT_KEY_PATTERN,
+            REDELIVERY_SKIP_KEY_PATTERN,
         )
         async for key in client.scan_iter(match=pattern, count=500)
     ]
@@ -416,7 +425,9 @@ async def redis_client(settings: Settings) -> AsyncIterator[Any]:
     rule as PostgreSQL) and ``REDIS_DB`` equal to the test database number
     (:data:`REDIS_TEST_DB`, written by ``ops/scripts/env_test.sh``) - the dev cache is never
     touched. Only the cache keys (``user:*``, ``perms:gen``, ``settings:*``,
-    ``purchase:confirm:*``) are removed, before and after the test; no ``FLUSHDB`` / ``FLUSHALL``.
+    ``purchase:confirm:*``, ``topup:input:*`` / ``topup:txid:*`` / ``topup:inflight:*``,
+    ``order:redeliver:skip:*``) are removed, before and after the test;
+    no ``FLUSHDB`` / ``FLUSHALL``.
     """
     from redis.exceptions import RedisError
 

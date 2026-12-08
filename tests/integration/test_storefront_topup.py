@@ -35,7 +35,7 @@ from app.modules.storefront.presentation.tg_client.catalog import build_catalog_
 from app.modules.storefront.presentation.tg_client.keyboards import SF_TOPUP_CALLBACK
 from app.modules.storefront.presentation.tg_client.router import build_client_router
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2")]
 
 USER = User(id=91001, is_bot=False, first_name="buyer", language_code="ru")
 PRIVATE = Chat(id=USER.id, type="private")

@@ -457,3 +457,38 @@ async def test_cleanup_chat_previews_hook_with_real_registry() -> None:
     assert 777 not in ui._PREVIEWS
     await ui.cleanup_chat_previews(bot, 777)  # idempotent
     assert bot.delete_message.await_count == 2
+
+
+async def test_on_close_and_cleanup_upload_share_drop_helper(monkeypatch: Any) -> None:
+    """W5 п.13а: back/cancel (_on_close) and upload-nav (_cleanup_upload) are thin
+    wrappers over _drop_preview_and_timers - the same preview drop + timer cancel."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    async def _check(hook: Any, *, with_event: bool) -> None:
+        ui._ALBUMS.clear()
+        cancelled: list[int] = []
+        dropped: list[Any] = []
+        manager = SimpleNamespace()
+        ui._ALBUMS[(1, "g-shared")] = {
+            "files": [],
+            "ctx": (1, uuid4(), uuid4()),
+            "manager": manager,
+            "task": SimpleNamespace(cancel=lambda: cancelled.append(1)),
+            "ts": 0.0,
+        }
+
+        async def _drop(m: Any) -> None:
+            dropped.append(m)
+
+        monkeypatch.setattr(ui, "_delete_preview", _drop)
+        if with_event:
+            await hook(None, manager)
+        else:
+            await hook(manager)
+        assert dropped == [manager]  # preview dropped
+        assert cancelled == [1]  # album timer cancelled
+        assert (1, "g-shared") not in ui._ALBUMS
+
+    await _check(ui._on_close, with_event=True)
+    await _check(ui._cleanup_upload, with_event=False)
+    ui._ALBUMS.clear()

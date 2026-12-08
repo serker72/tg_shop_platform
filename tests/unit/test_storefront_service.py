@@ -27,7 +27,7 @@ from app.modules.storefront.presentation.tg_client.catalog import (
     _pager_buttons,
 )
 
-pytestmark = pytest.mark.req("R-III.1", "R-III.4")
+pytestmark = pytest.mark.req("R-III.1", "R-III.4", "S-III.4")
 
 TENANT = uuid4()
 

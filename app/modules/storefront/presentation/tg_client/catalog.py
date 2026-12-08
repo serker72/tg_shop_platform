@@ -78,6 +78,13 @@ from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 from app.shared_kernel.domain.storage import StorageError, StorageService
 from app.shared_kernel.infrastructure.redis_scripts import compare_and_delete
 from app.shared_kernel.presentation.pager import pager_state
+from app.shared_kernel.presentation.telegram_text import (
+    CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import (
+    TEXT_MAX_CHARS as TEXT_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import truncate_caption, utf16_len
 
 __all__ = ["build_catalog_router"]
 
@@ -264,9 +271,8 @@ def _list_markup(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-#: Telegram hard limits: photo caption 1024 chars, text message 4096 chars.
-CAPTION_MAX_CHARS = 1024
-TEXT_MAX_CHARS = 4096
+# W5 п.14: CAPTION_MAX_CHARS / TEXT_MAX_CHARS re-exported from shared_kernel
+# (UTF-16 code units, not Python characters).
 
 
 def _card_text(card: ProductCard, *, limit: int = TEXT_MAX_CHARS) -> str:
@@ -284,9 +290,10 @@ def _card_text(card: ProductCard, *, limit: int = TEXT_MAX_CHARS) -> str:
     tail = f"{price}\n{stock}"
     description = card.description
     if description:
-        budget = limit - len(head) - len(tail) - 2  # two "\n" separators
-        if len(description) > budget:
-            description = description[: budget - 1] + "…" if budget >= 2 else ""
+        # W5 п.14: the budget is counted in UTF-16 code units (emoji cost 2).
+        budget = limit - utf16_len(head) - utf16_len(tail) - 2  # two "\n" separators
+        if utf16_len(description) > budget:
+            description = truncate_caption(description, budget) if budget >= 2 else ""
         if description:
             return f"{head}\n{description}\n{tail}"
     return f"{head}\n{tail}"
@@ -821,6 +828,8 @@ def build_catalog_router(
         SETNX never overwrites a live slot: a second confirm screen keeps the
         existing token, so a stale sf:buyok cannot consume a newer total. The
         price_changed path runs AFTER GETDEL (slot empty) and re-issues freely.
+        W5 п.15в: a busy slot with the SAME total gets its TTL refreshed (expire
+        only, value untouched); a foreign total is never extended or overwritten.
         """
         if redis is None:
             return False
@@ -839,7 +848,15 @@ def build_catalog_router(
                 return True
             # Slot busy: keep the existing token; a stale total is resolved by the
             # price_changed re-confirmation (GETDEL empties the slot first).
-            return bool(await redis.exists(key))
+            raw = await redis.get(key)
+            if raw is None:
+                return False  # the slot expired between SETNX and GET
+            stored = raw.decode() if isinstance(raw, bytes) else str(raw)
+            if stored == str(total):
+                # Same total: refresh the TTL so the token does not expire while
+                # the user is looking at the re-rendered confirm screen.
+                await redis.expire(key, _CONFIRM_TTL_SECONDS)
+            return True
         except RedisError as error:
             _log.error("purchase_token_redis_failed", error_type=type(error).__name__)
             return False
@@ -980,7 +997,7 @@ def build_catalog_router(
         elif code in ("store_closed", "product_not_found", "invalid_quantity"):
             await _answer(callback, _("Недоступно."))
         else:
-            await _answer(callback, _("Покупка не удалась. Попробуйте позже."))
+            await _answer(callback, _("Покупка не удалась, попробуйте позже."))
 
     async def _deliver_items(
         callback: CallbackQuery, bot: Bot, bot_id: UUID, result: PurchaseResult
@@ -1007,9 +1024,7 @@ def build_catalog_router(
                 if not isinstance(key, str) or not key:
                     continue
                 kind = ref.get("kind", "photo")
-                caption = item.description or None
-                if caption and len(caption) > CAPTION_MAX_CHARS:
-                    caption = caption[: CAPTION_MAX_CHARS - 1] + "…"
+                caption = truncate_caption(item.description) if item.description else None
                 delivered = False
                 tried_fresh = False
                 for attempt in range(3):
@@ -1706,8 +1721,13 @@ def build_catalog_router(
             return False
         try:
             return bool(await redis.exists(f"topup:txid:{bot_id}:{customer_id}"))
-        except RedisError:
-            return True
+        except RedisError as error:
+            # W5 п.15б (approved): fail OPEN filter - stay silent on unrelated
+            # texts during a Redis outage instead of spamming «Попробуйте позже.»
+            # on every message. The money paths stay fail-closed: the prompt
+            # buttons and the input handler itself answer with a clear message.
+            _log.warning("topup_txid_filter_redis_failed", error_type=type(error).__name__)
+            return False
 
     async def topup_txid_input(message: Message, **data: Any) -> None:
         from app.modules.billing.providers.base import ProviderError
@@ -1843,9 +1863,12 @@ def build_catalog_router(
             return False
         try:
             return bool(await redis.exists(_input_key(bot_id, customer_id)))
-        except RedisError:
-            # Let the handler fail closed with a clear message.
-            return True
+        except RedisError as error:
+            # W5 п.15б (approved): fail OPEN filter - stay silent on unrelated
+            # texts during a Redis outage; the prompt buttons and the handler
+            # itself remain fail-closed with a clear message.
+            _log.warning("topup_input_filter_redis_failed", error_type=type(error).__name__)
+            return False
 
     async def topup_custom_amount(message: Message, **data: Any) -> None:
         from decimal import InvalidOperation

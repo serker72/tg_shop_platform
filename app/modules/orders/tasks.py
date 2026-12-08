@@ -53,6 +53,12 @@ from app.modules.catalog.models import ProductItem
 from app.modules.orders.models import Order, OrderItem
 from app.shared_kernel.domain.storage import StorageError, StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
+from app.shared_kernel.presentation.telegram_text import (
+    CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import (
+    truncate_caption as truncate_caption,
+)
 
 if TYPE_CHECKING:
     from faststream.rabbit import RabbitBroker
@@ -79,8 +85,7 @@ REDELIVERY_PASS_BUDGET_SECONDS: Final = 540
 #: fix-2: anti-starvation marker of a no-progress order (Redis only, cross-worker).
 REDELIVERY_SKIP_MARKER_PREFIX: Final = "order:redeliver:skip:"
 REDELIVERY_SKIP_MARKER_TTL_SECONDS: Final = 1800
-#: Telegram caption limit is 1024 UTF-16 code units (not Python characters).
-CAPTION_MAX_CHARS: Final = 1024
+# W5 п.14: CAPTION_MAX_CHARS / truncate_caption are re-exported from shared_kernel.
 
 _log = structlog.get_logger(__name__)
 
@@ -93,14 +98,6 @@ class _AlreadyDelivered(Exception):
 
 def _default_bot_factory(token: str, proxy_url: str | None) -> Bot:
     return Bot(token, session=build_bot_session(proxy_url))
-
-
-def truncate_caption(text: str, limit: int = CAPTION_MAX_CHARS) -> str:
-    """Cut to ``limit`` UTF-16 code units + ellipsis; never split a surrogate pair."""
-    if len(text.encode("utf-16-le")) // 2 <= limit:
-        return text
-    cut = text.encode("utf-16-le")[: (limit - 1) * 2].decode("utf-16-le", errors="ignore")
-    return cut + "…"
 
 
 def redelivery_scan_stmt(now: datetime, limit: int = REDELIVERY_BATCH_LIMIT) -> Select[Any]:
@@ -384,9 +381,14 @@ async def redeliver_orders(
     """One scan pass over undelivered PAID orders; returns the delivered count.
 
     fix-2: reads a wider created_at window, filters the Redis skip markers and
-    processes up to REDELIVERY_BATCH_LIMIT unmarked orders (anti-starvation).
+    processes up to ``settings.orders.redelivery_batch_limit`` unmarked orders
+    (anti-starvation). W5 п.16б: the batch size is an env knob
+    (ORDERS_REDELIVERY_BATCH_LIMIT); without settings the constant default applies.
     """
     factory = bot_factory or _default_bot_factory
+    batch_limit = (
+        settings.orders.redelivery_batch_limit if settings is not None else REDELIVERY_BATCH_LIMIT
+    )
     now = datetime.now(UTC)
     deadline = time.monotonic() + REDELIVERY_PASS_BUDGET_SECONDS
     async with session_factory() as session:
@@ -395,7 +397,7 @@ async def redeliver_orders(
         )
     orders: list[Order] = []
     for candidate in candidates:
-        if len(orders) >= REDELIVERY_BATCH_LIMIT:
+        if len(orders) >= batch_limit:
             break
         if redis is not None:
             try:

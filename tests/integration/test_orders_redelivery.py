@@ -24,7 +24,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.methods import SendMessage
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import MetaData, create_engine, text
+from sqlalchemy import MetaData, create_engine, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from structlog.testing import capture_logs
@@ -127,6 +127,30 @@ def _fake_bot() -> Any:
     bot = AsyncMock()
     bot.send_photo.return_value = SimpleNamespace(photo=[SimpleNamespace(file_id="F")])
     return bot
+
+
+async def test_redelivery_batch_limit_knob_limits_pass(
+    session: AsyncSession, settings: Any
+) -> None:
+    """W5 п.16б: settings.orders.redelivery_batch_limit caps the pass throughput
+    (two eligible orders, knob=1 -> exactly one delivered, one untouched)."""
+    await _seed_order(session)
+    await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.return_value = b"x"
+    bot = _fake_bot()
+    knob = settings.model_copy(
+        update={"orders": settings.orders.model_copy(update={"redelivery_batch_limit": 1})}
+    )
+    delivered = await orders_tasks.redeliver_orders(
+        cast(Any, _Factory(session)),
+        storage=storage,
+        settings=knob,
+        bot_factory=lambda _t, _p: bot,
+    )
+    assert delivered == 1
+    attempts = (await session.scalars(select(Order.delivery_attempts))).all()
+    assert sorted(attempts) == [0, 1]
 
 
 async def _run(session: AsyncSession, storage: Any, bot: Any) -> int:

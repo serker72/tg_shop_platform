@@ -495,10 +495,11 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
             _log.debug("userbot_disconnect_failed")
     redis = await resolve(manager, Redis)
     # One-shot secret context OUTSIDE FSM: full phone + code hash live only in Redis (TTL).
+    # W5 п.15в (approved): plain SET - the last requested code wins; a repeated
+    # send_code overwrites the stale code_hash instead of a silent SETNX refusal.
     await redis.set(
         f"{_LOGIN_KEY_PREFIX}{row.id}",
         json.dumps({"phone": phone, "hash": code_hash}),
-        nx=True,
         ex=_LOGIN_TTL_SECONDS,
     )
     await manager.switch_to(UserbotSG.code_input)

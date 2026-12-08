@@ -333,8 +333,8 @@ def _buttons() -> dict[str, str]:
         "7d": _("7 д"),
         "30d": _("30 д"),
         # The choices window keeps arrows: «Назад» there is its return button (caption clash).
-        "prev": "←",
-        "next": "→",
+        "prev": _("←"),
+        "next": _("→"),
     }
 
 

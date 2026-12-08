@@ -21,12 +21,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from app.modules.billing.models import Balance, ledger_reference
 from app.modules.billing.service import BalanceService
@@ -477,3 +478,126 @@ async def test_redis_failure_is_fail_closed(session: AsyncSession) -> None:
     assert answers and answers[-1].text == "Покупка не удалась, попробуйте позже."
     assert await session.scalar(select(func.count()).select_from(Order)) == 0
     assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+
+
+async def test_confirm_rerender_refreshes_matching_token_ttl(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """W5 п.15в: a busy slot with the SAME total gets expire-only TTL refresh;
+    a foreign total is never extended or overwritten (task-08 invariant)."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    key = _confirm_key(BOT_ID, seed.customer_id, seed.placement_id, 1)
+    await redis_client.expire(key, 5)
+    assert 0 < await redis_client.ttl(key) <= 5
+    # re-render of the confirm screen: same total -> TTL refreshed, value intact
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    assert await redis_client.ttl(key) > 5
+    raw = await redis_client.get(key)
+    assert (raw.decode() if isinstance(raw, bytes) else str(raw)) == "10.00"
+    # a foreign total in the slot: neither overwritten nor extended
+    await redis_client.set(key, "99.00")
+    await redis_client.expire(key, 5)
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    raw = await redis_client.get(key)
+    assert (raw.decode() if isinstance(raw, bytes) else str(raw)) == "99.00"
+    assert 0 < await redis_client.ttl(key) <= 5
+
+
+async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """W5 п.17а: cached file_id -> RetryAfter -> sleep -> stale file_id
+    (TelegramAPIError) -> pop -> fresh bytes -> success, the cache is updated.
+
+    The unlimited product is bought twice: both deliveries hit the SAME storage
+    key, so the per-(bot, key) file_id cache actually participates.
+    """
+    seed = await _seed(session, unlimited=True)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    # first purchase fills the per-bot file_id cache
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    media_key = "catalog/items/0.jpg"
+    assert storage.get.await_count == 1
+    assert storefront_catalog._FILE_IDS[(BOT_ID, media_key)] == "FILE-1"
+    storage.get.reset_mock()
+    bot.send_photo.side_effect = [
+        TelegramRetryAfter(
+            method=SendMessage(chat_id=1, text="x"),
+            message="Too Many Requests: retry after 1",
+            retry_after=1,
+        ),
+        TelegramBadRequest(
+            method=SendMessage(chat_id=1, text="x"),
+            message="Bad Request: wrong file identifier",
+        ),
+        SimpleNamespace(photo=[SimpleNamespace(file_id="FILE-3")], message_id=79),
+    ]
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    assert bot.send_photo.await_count == 4  # 1 (first buy) + 3 (retry chain)
+    assert storage.get.await_count == 1  # fresh bytes fetched exactly once
+    edits = _only(bot, EditMessageText)
+    assert edits and "Покупка выполнена!" in edits[-1].text
+    assert storefront_catalog._FILE_IDS[(BOT_ID, media_key)] == "FILE-3"
+
+
+async def test_delivery_stale_file_id_exhaustion_warns(
+    session: AsyncSession, redis_client: Any
+) -> None:
+    """W5 п.17а: after tried_fresh is spent, a second TelegramAPIError on fresh
+    bytes ends the delivery with the purchase_delivery_failed warning.
+
+    Unlimited product (same storage key for both purchases); qty 1 per buy.
+    """
+    seed = await _seed(session, unlimited=True)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    bot.send_photo.side_effect = TelegramBadRequest(
+        method=SendMessage(chat_id=1, text="x"),
+        message="Bad Request: wrong file identifier",
+    )
+    with capture_logs() as logs:
+        await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+        await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    assert storage.get.await_count == 2  # initial upload + one fresh-bytes retry
+    warnings = [entry for entry in logs if entry["event"] == "purchase_delivery_failed"]
+    assert warnings and warnings[-1]["error_type"] == "TelegramBadRequest"
+    edits = _only(bot, EditMessageText)
+    assert edits and "Оплата прошла, но товар не доставлен" in edits[-1].text
+
+
+async def test_text_filters_fail_open_on_redis_outage_prompts_fail_closed(
+    session: AsyncSession,
+) -> None:
+    """W5 п.15б: RedisError in _awaiting_topup/_awaiting_txid -> silent filter
+    (warning log, no spam answer); the prompt button stays fail-closed."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, None, _BrokenRedis()), _bot()
+    update = Update(
+        update_id=3,
+        message=Message(
+            message_id=2, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="привет"
+        ),
+    )
+    with capture_logs() as logs:
+        await dispatcher.feed_update(
+            bot, update, bot_id=BOT_ID, telegram_bot_id=777001, tenant_id=seed.tenant_id
+        )
+    sent = _only(bot, SendMessage)
+    assert all("Попробуйте позже" not in (method.text or "") for method in sent)
+    assert any(entry["event"] == "topup_input_filter_redis_failed" for entry in logs)
+    # the explicit prompt button still answers with a clear fail-closed message
+    await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Попробуйте позже."

@@ -11,6 +11,7 @@ validation (tenant-scoped, live-only) on the real DB.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -335,3 +336,135 @@ async def test_create_button_validation_is_scoped_and_live(session: AsyncSession
                 ACTOR, tenant.id, label="К", button_type="category", target_value=target
             )
         assert exc.value.code == "invalid_button_target"
+
+
+async def test_preview_button_click_via_real_dispatcher_and_dishka(engine: AsyncEngine) -> None:
+    """W5 п.18: REAL Dispatcher.feed_update + real dishka DI (no monkeypatched resolve).
+
+    The production menu router routes ``preview_btn:product:<hex>``; a helper
+    dialog carries ``start_data={'tenant_id': ...}`` exactly like the production
+    mailing preview window, and ``resolve`` reads the AsyncSession from a real
+    dishka REQUEST container bound to the test engine. Asserts the live-name
+    alert, tenant isolation (foreign target) and the tombstone stub.
+    """
+    from aiogram.filters import Command
+    from aiogram.fsm.state import State, StatesGroup
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.methods import AnswerCallbackQuery
+    from aiogram_dialog import Dialog, DialogManager, StartMode, Window, setup_dialogs
+    from aiogram_dialog.widgets.text import Const
+    from dishka import Provider, Scope, make_async_container, provide
+    from dishka.integrations.aiogram import setup_dishka
+
+    from app.entrypoints.master_bot.menu import build_menu_router
+    from app.shared_kernel.presentation.aiogram_dialog_ids import install_unique_intent_ids
+
+    # self-healing: a previously crashed run may have leaked the fixed ACTOR user
+    async with engine.begin() as connection:
+        await connection.execute(delete(IamUser).where(IamUser.telegram_user_id == ACTOR))
+    ns = await _seed(engine)
+    async with AsyncSession(engine) as session:
+        tomb = Product(
+            tenant_id=ns.tenant_id,
+            name_i18n={"ru": "Удалённый"},
+            price_rub=Decimal("10.00"),
+            price_usd=Decimal("1.00"),
+            price_eur=Decimal("1.00"),
+            is_deleted=True,
+        )
+        foreign_tenant = Tenant(name="Other", slug=f"shop-{uuid4().hex[:8]}")
+        session.add_all([tomb, foreign_tenant])
+        await session.flush()
+        foreign = Product(
+            tenant_id=foreign_tenant.id,
+            name_i18n={"ru": "Чужой"},
+            price_rub=Decimal("10.00"),
+            price_usd=Decimal("1.00"),
+            price_eur=Decimal("1.00"),
+        )
+        session.add(foreign)
+        settings_row = await session.scalar(
+            select(TenantSettings).where(TenantSettings.tenant_id == ns.tenant_id)
+        )
+        assert settings_row is not None
+        settings_row.default_language_code = "ru"
+        tomb_id, foreign_id, foreign_tenant_id = tomb.id, foreign.id, foreign_tenant.id
+        await session.commit()
+
+    class _SessionProvider(Provider):
+        @provide(scope=Scope.REQUEST)
+        async def session(self) -> AsyncIterator[AsyncSession]:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                yield session
+
+    class _PreviewSG(StatesGroup):
+        preview = State()
+
+    async def _open(message: Message, dialog_manager: DialogManager) -> None:
+        await dialog_manager.start(
+            _PreviewSG.preview,
+            data={"tenant_id": str(ns.tenant_id)},
+            mode=StartMode.RESET_STACK,
+        )
+
+    router = build_menu_router()
+    router.message.register(_open, Command("preview_test"))
+    router.include_router(Dialog(Window(Const("preview"), state=_PreviewSG.preview)))
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher.include_router(router)
+    install_unique_intent_ids()
+    setup_dialogs(dispatcher)
+    container = make_async_container(_SessionProvider())
+    setup_dishka(container=container, router=dispatcher, auto_inject=True)
+
+    bot = AsyncMock()
+    user = User(id=91001, is_bot=False, first_name="moderator", language_code="ru")
+    chat = Chat(id=user.id, type="private")
+
+    async def _press(data: str) -> Any:
+        message = Message(
+            message_id=2, date=datetime.now(UTC), chat=chat, from_user=user, text="превью"
+        )
+        update = Update(
+            update_id=2,
+            callback_query=CallbackQuery(
+                id="cb", from_user=user, chat_instance="ci", data=data, message=message
+            ),
+        )
+        await dispatcher.feed_update(bot, update)
+        answers = [
+            call.args[0]
+            for call in bot.await_args_list
+            if call.args and isinstance(call.args[0], AnswerCallbackQuery)
+        ]
+        assert answers
+        return answers[-1]
+
+    try:
+        await dispatcher.feed_update(
+            bot,
+            Update(
+                update_id=1,
+                message=Message(
+                    message_id=1,
+                    date=datetime.now(UTC),
+                    chat=chat,
+                    from_user=user,
+                    text="/preview_test",
+                ),
+            ),
+        )
+        answer = await _press(f"preview_btn:product:{ns.product_id.hex}")
+        assert answer.text == "Кнопка ведёт в Товар"
+        assert answer.show_alert is True
+        # tenant isolation: a foreign product resolves to the stub
+        answer = await _press(f"preview_btn:product:{foreign_id.hex}")
+        assert answer.text == "Кнопка недоступна."
+        # tombstone: an is_deleted product resolves to the stub
+        answer = await _press(f"preview_btn:product:{tomb_id.hex}")
+        assert answer.text == "Кнопка недоступна."
+    finally:
+        await container.close()
+        await _cleanup(engine, ns, uuid4())
+        async with engine.begin() as connection:
+            await connection.execute(delete(Tenant).where(Tenant.id == foreign_tenant_id))

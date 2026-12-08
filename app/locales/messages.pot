@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-07 21:21+0300\n"
+"POT-Creation-Date: 2026-12-08 11:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1657,9 +1657,6 @@ msgstr ""
 msgid "Покупка не удалась, попробуйте позже."
 msgstr ""
 
-msgid "Покупка не удалась. Попробуйте позже."
-msgstr ""
-
 msgid "Покупка уже обрабатывается…"
 msgstr ""
 
@@ -2531,6 +2528,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "… (показаны первые {n} символов)"
+msgstr ""
+
+msgid "←"
+msgstr ""
+
+msgid "→"
 msgstr ""
 
 msgid "→ USDC"

@@ -597,12 +597,18 @@ class OrdersSettings(BaseSettings):
     """Order redelivery scan (task-10 §7), no env prefix.
 
     ``ORDERS_REDELIVERY_POLL_SECONDS`` - period of ``orders.redeliver``.
+    ``ORDERS_REDELIVERY_BATCH_LIMIT`` - throughput knob of one scan pass (W5 п.16б);
+    the upper bound is ``REDELIVERY_SCAN_WINDOW`` (50) of ``orders/tasks.py`` - a
+    larger batch could never be filled by the scan window anyway.
     """
 
     model_config = _base_config("")
 
     redelivery_poll_seconds: int = Field(
         default=300, ge=5, validation_alias="ORDERS_REDELIVERY_POLL_SECONDS"
+    )
+    redelivery_batch_limit: int = Field(
+        default=6, ge=1, le=50, validation_alias="ORDERS_REDELIVERY_BATCH_LIMIT"
     )
 
 

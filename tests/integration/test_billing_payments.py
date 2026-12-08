@@ -45,7 +45,7 @@ from app.shared_kernel.infrastructure.outbox import (
     outbox_messages,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "R6")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2", "R6")]
 
 
 class FakeProvider:

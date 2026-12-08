@@ -39,7 +39,7 @@ from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
 from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME, NOTICE_KEY
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.3", "S-III.3")]
 
 _SECRET = "UI-SECRET-STRING-SESSION"
 

@@ -408,6 +408,39 @@ async def test_explain_purchase_pick_index(
     assert "ix_product_items_purchase_pick" in plan, plan
 
 
+async def test_explain_purchase_pick_index_generic_plan(
+    maker: async_sessionmaker[AsyncSession], clean_db: AsyncEngine
+) -> None:
+    """W5 п.17в: the partial index is chosen even under a GENERIC plan with bind
+    parameters (W3 pattern: PREPARE + force_generic_plan + EXPLAIN EXECUTE)."""
+    seed = await _seed(maker, units=20)
+    # one raw connection (NullPool): SET/PREPARE/EXPLAIN share the same session
+    async with clean_db.connect() as connection:
+        await connection.execute(text("ANALYZE product_items"))
+        await connection.execute(text("SET enable_seqscan = off"))
+        await connection.execute(text("SET enable_bitmapscan = off"))
+        await connection.execute(text("SET enable_sort = off"))
+        await connection.execute(text("SET plan_cache_mode = force_generic_plan"))
+        await connection.execute(
+            text(
+                "PREPARE pick_q(uuid,uuid,int) AS SELECT id FROM product_items "
+                "WHERE tenant_id=$1 AND product_id=$2 AND status='AVAILABLE' "
+                "AND is_published AND is_active IS TRUE AND NOT is_deleted "
+                "ORDER BY is_fixed DESC, created_at ASC LIMIT $3 FOR UPDATE SKIP LOCKED"
+            )
+        )
+        rows = (
+            await connection.execute(
+                text(  # noqa: S608 - test-only EXPLAIN of a fixed statement
+                    f"EXPLAIN EXECUTE pick_q('{seed.tenant_id}','{seed.product_id}',2)"
+                )
+            )
+        ).all()
+    plan = "\n".join(str(row[0]) for row in rows)
+    assert "Index Scan" in plan, plan
+    assert "ix_product_items_purchase_pick" in plan, plan
+
+
 async def test_s5_click_log_failure_does_not_break_purchase(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:

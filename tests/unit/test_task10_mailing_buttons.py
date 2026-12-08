@@ -180,7 +180,24 @@ def test_redelivery_scan_filters_grace_cap_and_limit() -> None:
     assert f"LIMIT {orders_tasks.REDELIVERY_BATCH_LIMIT}" in sql
     assert orders_tasks.REDELIVERY_MAX_ATTEMPTS == 10
     assert orders_tasks.REDELIVERY_GRACE_SECONDS == 300
+    # W5 п.16б: the constant stays the fallback default of the env knob.
     assert orders_tasks.REDELIVERY_BATCH_LIMIT == 6
+
+
+def test_redelivery_batch_limit_env_knob(monkeypatch: pytest.MonkeyPatch) -> None:
+    """W5 п.16б: ORDERS_REDELIVERY_BATCH_LIMIT (default 6, 1..50 = scan window)."""
+    from app.core.config import Settings
+
+    monkeypatch.delenv("ORDERS_REDELIVERY_BATCH_LIMIT", raising=False)
+    assert Settings(_env_file=None).orders.redelivery_batch_limit == 6
+    monkeypatch.setenv("ORDERS_REDELIVERY_BATCH_LIMIT", "3")
+    assert Settings(_env_file=None).orders.redelivery_batch_limit == 3
+    monkeypatch.setenv("ORDERS_REDELIVERY_BATCH_LIMIT", "51")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
+    monkeypatch.setenv("ORDERS_REDELIVERY_BATCH_LIMIT", "0")
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
 
 
 def test_redelivery_budget_constants() -> None:

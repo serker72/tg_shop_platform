@@ -54,7 +54,7 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
 from app.modules.storefront.presentation.tg_client.router import build_client_router
 from app.shared_kernel.domain.storage import StorageObjectNotFoundError
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.1", "R-III.4")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.1", "R-III.4", "S-III.4")]
 
 USER = User(id=91001, is_bot=False, first_name="buyer", language_code="ru")
 PRIVATE = Chat(id=USER.id, type="private")

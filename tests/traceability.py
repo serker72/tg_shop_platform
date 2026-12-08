@@ -557,6 +557,51 @@ _ITEMS: tuple[Requirement, ...] = (
         "test_orders_billing_models.py (model_check).",
     ),
     Requirement(
+        "R-III.3",
+        "Внешние Telegram-уведомления в подключённые группы",
+        "Внешние Telegram-уведомления: подтверждённое администратором подключение группы, "
+        "отзыв согласия, tenant-изоляция, сессия и прокси 1:1, одна активная задача на "
+        "сессию, ошибки ограничений платформы отрабатываются без обхода.",
+        "Веха III task-03: test_userbot_ui.py (подключение/отзыв согласия, tenant-изоляция), "
+        "test_userbot_mailings.py (доставка, одна активная задача на сессию, лимиты платформы), "
+        "test_userbot_fixes.py / test_userbot_fixes2.py / test_userbot_w4.py (lease, access_hash, "
+        "чистка черновиков). Живой номер Telethon — ручная приёмка.",
+    ),
+    Requirement(
+        "S-III.2",
+        "Сценарий: пополнение через CryptoBot/Binance/BTCPay без двойного зачисления",
+        "CryptoBot, Binance и BTCPay Server работают через PaymentProvider для пополнения "
+        "баланса. Повторный txid или webhook не зачисляет средства повторно; пополнение само "
+        "по себе не оплачивает заказ и не выдаёт товар. Операции Binance ограничены allowlist, "
+        "фиксированным egress, ролями и аудитом.",
+        "Веха III task-01/09: test_billing_payments.py, test_storefront_topup.py (BTCPay); "
+        "test_billing_cryptobot.py (CryptoBot); test_binance_topup.py (Binance txid); "
+        "test_binance_ops.py (allowlist, роли, аудит); test_storefront_gateway.py (единый UX). "
+        "Провайдеры (mock httpx): test_btcpay_provider.py, test_cryptobot_provider.py, "
+        "test_binance_provider.py, test_binance_ops_provider.py.",
+    ),
+    Requirement(
+        "S-III.3",
+        "Сценарий: внешнее уведомление в подтверждённую группу",
+        "Подключение группы подтверждается администратором, отзыв согласия прекращает "
+        "отправку; отправка идёт в рамках tenant через сессию с прокси 1:1; одна активная "
+        "задача на сессию; ограничения платформы отрабатываются без обхода.",
+        "Веха III task-03: test_userbot_mailings.py (доставка и лимиты), test_userbot_ui.py "
+        "(подтверждение/отзыв), test_userbot_w4.py (lease/разблокировка зависших сессий). "
+        "Живой номер Telethon — ручная приёмка.",
+    ),
+    Requirement(
+        "S-III.4",
+        "Сценарий: локализуемый каталог без миграций при включении IV",
+        "Локализуемые поля каталога — JSONB {lang: text}; запись идёт в ключ дефолтного "
+        "языка магазина, чтение — всегда через get_localized; включение переводов и "
+        "автоперевода в IV не требует миграций таблиц каталога и переписывания запросов.",
+        "Веха III task-04/05/07: test_localization.py (get_localized), test_catalog_models.py "
+        "(JSONB i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в "
+        "дефолтный ключ), test_storefront_service.py / test_storefront_catalog.py (чтение "
+        "витрины через get_localized).",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "

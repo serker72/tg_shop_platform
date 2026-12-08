@@ -578,28 +578,29 @@ async def _name_error(message: Message, widget: Any, manager: DialogManager, err
     set_notice(manager, _("Некорректное значение, попробуйте ещё раз."))
 
 
-async def _on_close(event: Any, manager: DialogManager) -> None:
-    """Dialog end (back/cancel): drop the preview message and cancel album timers
-    bound to this manager so no background switch hits a closed context. A /start
-    RESET_STACK skips this hook — the reset registry handles that case."""
+async def _drop_preview_and_timers(manager: DialogManager) -> None:
+    """Single cleanup effect (W5 п.13а): drop the preview message and cancel album
+    timers bound to this manager so no background switch hits a closed context.
+    Shared by all three cleanup paths (back/cancel, upload-nav, reset registry)."""
     with suppress(TelegramAPIError, KeyError):
         await _delete_preview(manager)
     for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
         entry = _ALBUMS.pop(key)
         if entry.get("task") is not None:
             entry["task"].cancel()
+
+
+async def _on_close(event: Any, manager: DialogManager) -> None:
+    """Dialog end (back/cancel): thin wrapper over :func:`_drop_preview_and_timers`.
+    A /start RESET_STACK skips this hook — the reset registry handles that case."""
+    await _drop_preview_and_timers(manager)
 
 
 async def _cleanup_upload(manager: DialogManager) -> None:
-    """«Назад»/«В меню» of the upload window: drop the preview and cancel album
-    timers bound to this manager (mirror of _on_close; media is uploaded immediately,
-    so there is no name draft to clear)."""
-    with suppress(TelegramAPIError, KeyError):
-        await _delete_preview(manager)
-    for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
-        entry = _ALBUMS.pop(key)
-        if entry.get("task") is not None:
-            entry["task"].cancel()
+    """«Назад»/«В меню» of the upload window: thin wrapper over
+    :func:`_drop_preview_and_timers` (media is uploaded immediately, so there is
+    no name draft to clear)."""
+    await _drop_preview_and_timers(manager)
 
 
 def items_dialog() -> Dialog:

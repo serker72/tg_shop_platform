@@ -21,7 +21,7 @@ from app.modules.userbot.service import UserbotService
 from app.modules.userbot.worker import process_delivery
 from app.shared_kernel.domain.exceptions import EntityNotFoundError
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.3", "S-III.3")]
 
 
 @pytest.fixture(autouse=True)

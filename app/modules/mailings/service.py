@@ -48,13 +48,19 @@ from app.shared_kernel.domain.exceptions import (
 from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.domain.tenant import TenantScope
+from app.shared_kernel.presentation.telegram_text import (
+    CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import (
+    TEXT_MAX_CHARS as TEXT_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import utf16_len
 
 #: Telegram server-side upload limits (photo 10 MB, other media 50 MB).
 PHOTO_MAX_BYTES: Final = 10 * 1024 * 1024
 MEDIA_MAX_BYTES: Final = 50 * 1024 * 1024
-#: Telegram text limits: 4096 chars without media, 1024 caption with media (F8).
-TEXT_MAX_CHARS: Final = 4096
-CAPTION_MAX_CHARS: Final = 1024
+# W5 п.14: Telegram text limits (4096 text / 1024 caption, UTF-16 code units)
+# are re-exported from shared_kernel.
 #: Button label limit (Telegram inline button text, bytes) and target length (F15).
 LABEL_MAX_BYTES: Final = 64
 TARGET_MAX_CHARS: Final = 2048
@@ -181,7 +187,9 @@ def _validate_text(text: str, media_type: str) -> None:
     if not text.strip():
         raise ValidationError("Mailing text is empty", code="invalid_mailing_text")
     limit = CAPTION_MAX_CHARS if media_type != "text" else TEXT_MAX_CHARS
-    if len(text) > limit:
+    # W5 п.14: UTF-16 code units - an emoji-heavy text that passes len() would
+    # still be rejected by Telegram at send time.
+    if utf16_len(text) > limit:
         raise ValidationError("Mailing text is too long", code="invalid_mailing_text")
 
 

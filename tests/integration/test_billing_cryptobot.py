@@ -29,7 +29,7 @@ from app.modules.logging.audit import SqlAuditLogger
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 
-pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2")]
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2")]
 
 
 class FakeCryptoProvider:

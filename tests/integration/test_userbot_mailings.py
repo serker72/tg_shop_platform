@@ -35,7 +35,7 @@ from app.modules.userbot.worker import process_delivery
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.3", "S-III.3")]
 
 _SECRET_SESSION = "SECRET-STRING-SESSION-VALUE"
 _PROXY_URL = "socks5://user:pass@10.9.9.9:1080"

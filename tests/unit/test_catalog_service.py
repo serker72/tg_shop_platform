@@ -22,7 +22,7 @@ from app.shared_kernel.domain.exceptions import (
     ValidationError,
 )
 
-pytestmark = pytest.mark.req("R-III.1", "R-III.4")
+pytestmark = pytest.mark.req("R-III.1", "R-III.4", "S-III.4")
 
 TENANT = uuid4()
 OTHER = uuid4()
