@@ -35,7 +35,7 @@
 - п.17 Info-тест RetryAfter→stale file_id (task-08); req-маркеры R-III.* в tests/traceability.py; EXPLAIN-тест purchase_pick (проверить наличие, добрать).
 - п.18 preview кнопок рассылок через реальный feed_update+DI (тяжёлый харнесс).
 
-### W6 — пп.11,19: наблюдаемость + cutover
+### W6 — пп.11,19: наблюдаемость + cutover [ЗАКРЫТА: 14cf556 + 61233aa + 445ea9e + a47898f, integration 865/0, ждёт push; артефакты followups/w6-*.md]
 - п.11 Loki-алерты: binance_op_error/unreconciled, userbot-ошибки, поллинг платежей; таблица алертов в docs/ops/observability.md.
 - п.19 reserved_by cutover: удаление колонки-дубля proxies.reserved_by, полный переход на sessions.proxy_id UNIQUE; НОВАЯ линейная ревизия ПОСЛЕ ревизии W3; upgrade/downgrade проверить; код пула перевести без dual-write.
 
