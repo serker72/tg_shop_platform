@@ -1,0 +1,96 @@
+# BTCPay-пополнение (task-09): Greenfield per-tenant, поллинг, PaidLate
+
+Сквозной поток плательщика, callback-контракт витрины и ручная корректировка —
+[topup-operations.md](topup-operations.md).
+
+## Настройка (Greenfield, per-tenant)
+
+- Каждый магазин хранит СВОИ `url` + `store_id` + `api_key` в
+  `tenant_payment_settings` (provider='btcpay'), секреты — **EncryptedString**.
+  Управление — Master Bot → магазин → «Настройки оплаты»
+  (`billing/presentation/tg_master/settings.py`); там же `is_enabled`,
+  `fee_percent`. API-ключ — BTCPay UI → Account → API Keys (Greenfield,
+  право просмотра/создания инвойсов магазина).
+- URL сервера BTCPay **не ограничивается allowlist'ом** (в отличие от
+  CryptoBot) — магазин может использовать свой инстанс. Auth-заголовок
+  `token <API_KEY>`.
+- **`webhook_secret` зарезервирован**: поле хранится и вводится в панели, но
+  провайдером НЕ используется — статусы доставляются ТОЛЬКО поллингом,
+  webhook-обработчика нет.
+- Секреты не попадают в логи, FSM и тексты ошибок.
+
+## Создание инвойса (сумма, fee, TTL)
+
+- `POST /api/v1/stores/{storeId}/invoices`: `{amount, currency,
+  metadata.paymentId, checkout.expirationMinutes: 60}` —
+  **TTL инвойса 60 минут** (`INVOICE_EXPIRATION_MINUTES`).
+- Fee — общая формула (`billing/providers/base.py`):
+  `fee = (amount * fee_percent / 100).quantize(0.01, ROUND_HALF_UP)`.
+  **Инвойс = amount + fee; леджер зачисляет ровно amount.**
+- **QR платформа НЕ генерирует** — покупателю отдаётся только `checkoutLink`;
+  адрес, сумма и QR отображаются на внешней странице BTCPay.
+
+## Поллинг и TTL
+
+Поллинг `billing.invoice_poll` (`app/modules/billing/tasks.py`), запрос —
+`GET /api/v1/stores/{storeId}/invoices/{invoiceId}`.
+
+| Константа | Значение | Смысл |
+|---|---|---|
+| `BILLING_INVOICE_POLL_SECONDS` | 60 (env, min 5) | период поллинга |
+| `POLL_BATCH_LIMIT` | 100 | платежей за тик, `ORDER BY random()` (tenant fairness) |
+| `PENDING_TTL_HOURS` | 25 | zombie-TTL: 1ч инвойса + 24ч grace → FAILED локально (followup W1) |
+| `REJECTED_STREAK_LIMIT` | 5 | подряд permanent-отказов → FAILED (`raw_payload.rejected_streak`, событие `invoice_poll_rejected_failed`) |
+| `EXPIRED_POLL_WINDOW_HOURS` | 25 | окно re-poll EXPIRED от `updated_at` (PaidLate) |
+
+- STATUS_MAP: `New/Processing→PENDING`, `Settled→PAID`, `Expired→EXPIRED`,
+  `Invalid→FAILED`. Неизвестный статус → warning `btcpay_unknown_status` +
+  PENDING.
+- `additionalStatus` (Greenfield): `None / PaidLate / PaidPartial / Marked /
+  Invalid / PaidOver`; `paidAmount` сверяется с ожидаемой суммой инвойса.
+- HTTP 429/5xx → transient (поллинг повторит), 4xx → permanent (streak).
+
+## Late-политика (решение D5A)
+
+EXPIRED-платёж ре-поллится в окне 25ч от `updated_at`:
+
+- `additionalStatus = PaidLate` **и** точное совпадение суммы/валюты инвойса
+  → **авто-зачёт EXPIRED→PAID**.
+- `PaidPartial` или `paid_amount ≠ expected` → warning **`topup_paid_partial`**
+  + raw-снапшот, зачисления НЕТ — ручной разбор и ADJUSTMENT.
+- Несовпадение суммы/валюты инвойса с зафиксированными при создании →
+  warning **`topup_invoice_mismatch`** + raw, блок.
+- Валюта магазина сменилась после создания платежа →
+  **`topup_currency_drift`**: блок без коммита raw (защита от зачисления
+  в чужой валюте).
+
+## Mismatch-разбор
+
+Все три события выше — сигнал к ручной сверке: raw-снапшот инвойса лежит в
+`payments.raw_payload`. Штатное урегулирование (недоплата, переплата,
+подтверждённый вне системы платёж) — Owner-only ADJUSTMENT через Master Bot
+(`bp_adj`), см.
+[topup-operations.md](topup-operations.md#adjustment-ручная-корректировка-owner-only).
+Прямая правка БД не нужна и не рекомендуется.
+
+## Зачисление и уведомление
+
+- Зачисление: ОДНА транзакция — леджер (ровно `amount`) + материализованный
+  баланс (`FOR UPDATE`) + outbox `publish_transactional` + аудит
+  `balance_change`. Повторное `(tenant_id, reference)` → `duplicate_reference`,
+  деньги дважды не двигаются.
+- Уведомление покупателя (`app/entrypoints/bot_worker/billing.py`, D4):
+  сбой доставки только логируется (**`billing_notify_failed`**), НЕ requeue;
+  нет клиента/чата → `billing_notify_skipped`. Прокси бота магазина
+  учитывается при отправке (followup W3).
+- DLQ — `billing.events.dlq`; transient-сбой БД при обработке → republish
+  (persist=True, header `x-billing-attempt`, cap 3).
+
+## Эксплуатация и ограничения
+
+- Только поллинг: задержка обнаружения оплаты — до периода поллинга
+  (60 с по умолчанию); webhook'ов нет (`webhook_secret` — задел).
+- TTL инвойса 60 мин настраивается только константой провайдера; после
+  EXPIRED late-окно 25ч, затем платёж финален.
+- Недоступность магазина/ключа даёт permanent-отказы — после 5 подряд
+  платёж FAILED; проверьте url/store_id/api_key в панели.

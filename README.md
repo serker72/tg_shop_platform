@@ -407,6 +407,8 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
 
 Обновление с вехи I на веху II (особенности миграций, superuser):
 [docs/ops/upgrade-milestone-I-to-II.md](docs/ops/upgrade-milestone-I-to-II.md).
+Обновление с вехи II на веху III (cutover резерваций прокси, purge tombstone-сессий):
+[docs/ops/upgrade-milestone-II-to-III.md](docs/ops/upgrade-milestone-II-to-III.md).
 
 #### 1 VPS
 
@@ -595,3 +597,8 @@ ready — поллинг aiogram сам повторяет запросы. Не�
 Документация: восстановление — [docs/ops/recovery.md](docs/ops/recovery.md),
 версионирование — [docs/ops/versioning.md](docs/ops/versioning.md),
 работа с репозиторием (ветки, PR, с вехи II) — [docs/ops/git-workflow.md](docs/ops/git-workflow.md).
+Пополнение баланса: [CryptoBot](docs/ops/cryptobot-topup.md),
+[BTCPay](docs/ops/btcpay-topup.md), [Binance](docs/ops/binance-topup.md);
+сквозной поток плательщика и операции (ADJUSTMENT) —
+[docs/ops/topup-operations.md](docs/ops/topup-operations.md).
+Userbot-рассылки во внешние группы — [docs/ops/userbot-mailings.md](docs/ops/userbot-mailings.md).

@@ -111,9 +111,35 @@ scan-loop после TTL.
 Короткий (`<= 60 c`) выдерживается на месте, длинный — рассылка переносится на
 `e.seconds`. Расписание не используется для обхода лимитов.
 
+### Орфаны медиа userbot/ в MinIO
+
+Причина: крэш процесса между `storage.save` (объект `userbot/<uuid4hex>`) и
+коммитом `create_mailing`. Реестр черновиков `_DRAFT_MEDIA` — in-process
+(переживает RESET_STACK, но теряется при крэше master_bot), поэтому
+компенсация `_drop_draft_media` не срабатывает и объект остаётся в бакете
+без ссылочной строки. Лог-ориентир сбоя компенсации:
+**`userbot_draft_media_cleanup_failed`**.
+
+Процедура (только не-ссылочные объекты, с запасом 24ч на активные визарды):
+
+```bash
+mc find --older-than 24h <alias>/<bucket>/userbot/
+```
+
+Сверить кандидатов со ссылками в БД:
+
+```sql
+SELECT media_ref FROM userbot_mailings WHERE media_ref IS NOT NULL;
+```
+
+`mc rm` — ТОЛЬКО объекты, которых нет в выборке. Живой визард загрузки медиа
+тоже не имеет строки в БД (реестр in-process) — перед чисткой убедиться, что
+активных визардов создания рассылки с медиа нет (или ограничиться объектами
+заведомо старше любого визарда).
+
 ## UI-lease, access_hash, cooldown (fix-2)
 
-Любой UI-коннект Telethon берёт короткий lease сессии (TTL 60с) — scan_due и
+Любой UI-коннект Telethon берёт короткий lease сессии (TTL 300с) — scan_due и
 воркер не начинают параллельную доставку (AUTH_KEY_DUPLICATED).
 
 StringSession НЕ сохраняет entity-cache: `get_entity(marked channel ID)` на

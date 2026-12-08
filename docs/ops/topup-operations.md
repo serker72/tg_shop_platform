@@ -1,0 +1,135 @@
+# Пополнение баланса: сквозной поток, callback-контракт и операции
+
+Провайдерные runbooks: [CryptoBot](cryptobot-topup.md),
+[BTCPay](btcpay-topup.md), [Binance](binance-topup.md). Здесь — общий поток
+плательщика, точные callback-data витрины, Redis-ключи, late-механики и
+ручная корректировка ADJUSTMENT.
+
+## End-to-end поток плательщика
+
+1. Витрина клиентского бота → «Пополнить баланс» (`sf:topup`).
+2. **Выбор шлюза** (`sf:topupgw:<provider>`): показываются включённые
+   провайдеры магазина. Один шлюз — шаг пропускается. Binance скрыт, если
+   для валюты магазина нет фиат-курса (курс задаёт суперадмин, см.
+   [binance-topup.md](binance-topup.md)).
+3. **Сумма**: пресеты **100 / 500 / 1000** (`sf:topupamt:<provider>:<amount>`)
+   или ручной ввод (`sf:topupinput:<provider>`): диапазон
+   **1.00–100000.00**, обязателен `is_finite` (NaN/Inf отклоняются).
+4. CryptoBot / BTCPay: создаётся инвойс (**amount + fee**), покупатель получает
+   ссылку оплаты (`bot_invoice_url` / `checkoutLink`); зачисление — поллингом
+   `billing.invoice_poll`, леджер зачисляет ровно amount.
+5. Binance: выбор монеты (`sf:topupcoin:<coin>:<amount_raw>`) → экран
+   реквизитов: «Переведите РОВНО…» точную крипто-сумму с уникальным хвостом
+   (НЕ круглую), предупреждение учитывать комиссию отправителя (сеть
+   удерживает её сверх суммы перевода), для XLM обязателен memo, ориентир
+   ≈USDT, котировка действует **60 минут** → покупатель присылает txid
+   (`sf:topuptxid:<payment_hex>`) → `submit_txid` клеймит депозит.
+6. Кнопка **«Проверить оплату»** (`sf:topupchk:<provider>:<payment_hex>`) —
+   ручной refresh статуса платежа.
+7. Зачисление: одна транзакция (леджер + баланс FOR UPDATE + outbox + аудит
+   `balance_change`) → уведомление покупателя (best effort, не ретраится).
+
+## Callback-data витрины (точные имена)
+
+| Callback | Смысл |
+|---|---|
+| `sf:topup` | вход в пополнение |
+| `sf:topupgw:<provider>` | выбор шлюза (пропускается при одном) |
+| `sf:topupamt:<provider>:<amount>` | пресет суммы |
+| `sf:topupinput:<provider>` | ручной ввод суммы |
+| `sf:topupcoin:<coin>:<amount_raw>` | выбор монеты Binance |
+| `sf:topuptxid:<payment_hex>` | ввод txid Binance |
+| `sf:topupchk:<provider>:<payment_hex>` | «Проверить оплату» (54 байта) |
+
+Legacy bare-варианты (без префикса провайдера) поддерживаются для старых
+сообщений: bare amount = btcpay, bare input = btcpay, bare hex-хвосты
+topuptxid/topupchk распознаются по формату.
+
+## Redis-ключи (паттерны и TTL)
+
+| Ключ | Паттерн | TTL | Семантика |
+|---|---|---|---|
+| in-flight | `topup:inflight:<bot>:<customer>` | 120 с | SETNX owned-uuid + compare_and_delete, fail-closed: один активный сценарий пополнения на клиента |
+| ввод суммы | `topup:input:<bot>:<customer>` | 300 с | set + refresh, GETDEL one-shot |
+| ввод txid | `topup:txid:<bot>:<customer>` | 600 с | SETNX, GETDEL one-shot |
+| подтверждение покупки | `purchase:confirm:<bot>:<customer>:<placement_hex>:<qty>` | 60 с | SETNX value=total, same-total refresh TTL (followup W5 п.15в), GETDEL one-shot |
+
+## submit_txid (Binance)
+
+- Txid нормализуется в **lower** на входе, длина ≤ 128; claim **глобальный**
+  (`FOR UPDATE` + partial UNIQUE `(provider, external_id)`) — один txid не
+  может зачислиться двум магазинам.
+- Результаты: `paid` (зачислено), `pending` (депозит ещё не подтверждён —
+  поллинг продолжит), `already_used` (txid занят другим платежом),
+  `already_credited` (параллельный submit того же txid уже зачислен
+  победителем), `expired` (котировка истекла), `mismatch` (сумма/монета/адрес
+  не совпали — warning `binance_deposit_mismatch` + raw), `not_found_tx`
+  (история депозитов по txid пуста).
+- Отложенное зачисление — событие `binance_credit_deferred`.
+
+## Late-механики трёх провайдеров (авто-зачёт поздних оплат)
+
+Все три ветки требуют **точного совпадения** зафиксированных параметров;
+любое несовпадение → блок + warning + raw-снапшот для ручного разбора.
+
+| Провайдер | Условие авто-зачёта EXPIRED→PAID | Окно | Mismatch-событие |
+|---|---|---|---|
+| BTCPay (D5A) | `additionalStatus=PaidLate` + точная сумма/валюта инвойса | 25ч от updated_at | `topup_paid_partial`, `topup_invoice_mismatch` |
+| CryptoBot (B1-A) | инвойс `paid` + `invoice.amount == amount+fee` + валюта совпала | 25ч от updated_at | `topup_cryptobot_paid_late_mismatch` |
+| Binance | заявленный txid + точный hisrec: coin + crypto_amount + адрес + статус 1/6 | claimed-txid re-poll 25ч | `binance_deposit_mismatch` |
+
+TTL до EXPIRED: CryptoBot **45 мин** (`expires_in=2700`), BTCPay **60 мин**
+(`checkout.expirationMinutes`), котировка Binance **60 мин**
+(`BINANCE_QUOTE_TTL_MINUTES`; PENDING без txid → EXPIRED, событие
+`invoice_poll_quote_expired`).
+
+Сверка при зачислении: `invoice.amount == amount + fee` (инвойс включает
+комиссию, леджер — ровно amount); смена валюты магазина после создания
+платежа блокируется guard'ом **`topup_currency_drift`**.
+
+## ADJUSTMENT: ручная корректировка (Owner-only)
+
+Штатный способ урегулировать PaidPartial / mismatch / подтверждённый вне
+системы платёж (реализовано в кампании follow-up W2). Прямая правка БД не
+нужна.
+
+- Вход: Master Bot → superuser-меню → кнопка **`bp_adj`**. Только
+  `is_superuser`; **серверный re-check в каждом getter/handler** визарда
+  (клиентская кнопка не является защитой).
+- Ввод: магазин → покупатель (telegram_user_id или UUID) → сумма → причина →
+  опциональная ссылка на payment (проверяется принадлежность магазину).
+- Валидация суммы: знаковый **ненулевой** Decimal, ≤ 2 знаков после запятой,
+  `is_finite`, лимит **|amount| ≤ 1 000 000** (`ADJUSTMENT_MAX_AMOUNT`).
+  Причина обязательна, ≤ 500 символов (`REASON_MAX_LENGTH`).
+- Идемпотентность: reference **`adjustment:<operation_id>`** (UUID визарда);
+  повтор упирается в UNIQUE `(tenant_id, reference)` → `duplicate_reference`,
+  деньги дважды не двигаются.
+- Атомарность: леджер `ADJUSTMENT` + баланс + аудит **`balance_adjustment`**
+  (payload: reason, payment_id, new_balance) — ОДНОЙ транзакцией; любой сбой
+  откатывает всё.
+- **Минус-защита**: `BalanceService.append` берёт баланс `FOR UPDATE`
+  (`populate_existing`) и отклоняет операцию, если остаток станет < 0 —
+  `DomainError(code="insufficient_funds")` (`billing/service.py:139`),
+  событие `balance_adjustment_refused`. Сбой записи →
+  `balance_adjustment_failed` → код `adjustment_failed`.
+
+## Актуальная архитектура платёжного контура (по итогам сверки с кодом)
+
+1. **BTCPay и QR**: платформа QR НЕ генерирует — отдаёт только
+   `checkoutLink`; адрес, сумма и QR отображаются на внешней странице BTCPay.
+2. **ADJUSTMENT** (реализован в кампании W2): штатный поток — ручная
+   корректировка через Owner-only UI Master Bot (атомарная транзакция
+   FOR UPDATE, `adjustment:<uuid>` в ledger и audit_logs);
+   PaidPartial/mismatch блокируется и логируется с raw_payload для разбора.
+3. **Хранение криптовалюты в БД**: леджер и балансы строго в фиате; в БД
+   сохраняется котировка Binance (`payments.crypto_amount`, `coin`,
+   `network`) — как котировка, не как средства.
+4. **Поток оплаты Binance**: покупатель переводит ТОЧНУЮ сумму с уникальным
+   хвостом (не круглую; предупреждение учитывать комиссию отправителя) и
+   обязан прислать txid (`submit_txid`); поллер сверяет депозит по
+   заявленному txid (`find_deposit`), НЕ сканирует всю историю.
+5. **Разделение Redis SETNX и защиты БД**: `purchase:confirm:*`
+   SETNX/GETDEL TTL 60 с — one-shot токен подтверждения от повторного клика;
+   от двойного списания защищает БД (FOR UPDATE баланса +
+   UNIQUE `(tenant_id, reference)`); для депозитов — Redis owned-лок
+   `topup:inflight:*` (SETNX TTL 120 с + compare_and_delete, fail-closed).

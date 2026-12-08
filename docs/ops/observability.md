@@ -615,7 +615,7 @@ Obs-стек должен быть уже запущен (`make obs-up`).
 
 ```bash
 make obs-up          # если ещё не запущен
-make agent-up        # основной стек + alloy, --wait (боты healthy)
+make agent-up        # основной стек + alloy, --wait (боты healthy); после git pull — BUILD=1 или make agent-build
 make agent-logs / agent-down   # agent-down останавливает alloy, docker-events, docker-socket-proxy
 ```
 
@@ -644,7 +644,8 @@ obs-проекта на VPS 1 нет, проблема не возникает.
   `OBS_LOKI_PUSH_URL=http://<VPN-IP VPS 2>:3100/loki/api/v1/push`,
   `OBS_PROMETHEUS_REMOTE_WRITE_URL=http://<VPN-IP VPS 2>:9090/api/v1/write`,
   `OBS_TEMPO_OTLP_ENDPOINT=<VPN-IP VPS 2>:4317`, `SENTRY_DSN` (строка из `.env` VPS 2,
-  записанная `make obs-up`), `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем `make agent-up`.
+  записанная `make obs-up`), `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем
+  `make agent-build && make agent-up` (после `git pull` run-цели не пересобирают образ).
 - Один `.env` на оба хоста: создаётся на VPS 2, копируется на VPS 1, затем
   `make env-role ROLE=app` (VPS 1) / `make env-role ROLE=obs` (VPS 2) очищают секреты чужого
   хоста — пошагово в [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
