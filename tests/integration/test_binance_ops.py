@@ -854,6 +854,36 @@ async def test_retry_revalidates_allowlist(
     assert fake.apply_calls == calls_before
 
 
+async def test_unreconciled_guard_logs_warning(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """W6 п.11: the unreconciled guard path emits binance_op_unreconciled (Loki alert)."""
+    from structlog.testing import capture_logs
+
+    fake = _CountingOps()
+    op_id = uuid4()
+    await _seed_error_withdraw(maker, fake, op_id)
+    fake.fail_history = True
+    with capture_logs() as logs:
+        async with maker() as session:
+            with pytest.raises(DomainError) as exc:
+                await BinanceOpsService(session).withdraw(
+                    operation_id=uuid4(),
+                    coin="BTC",
+                    network="BTC",
+                    address="ADDR-1",
+                    amount=Decimal("0.5"),
+                    actor=777,
+                    provider=fake,
+                )
+            assert exc.value.code == "unreconciled"
+    events = [entry for entry in logs if entry["event"] == "binance_op_unreconciled"]
+    assert events and events[0]["order_id"] == str(op_id)
+    assert events[0]["coin"] == "BTC"
+    assert events[0]["network"] == "BTC"
+    assert events[0]["address"] == "ADDR-1"
+
+
 async def test_new_uuid_guard_reconciles_previous_error(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:

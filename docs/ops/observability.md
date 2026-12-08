@@ -255,6 +255,28 @@ Alertmanager → Telegram: `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` 
 | `LogsDroppedHigh` | `sum(rate(logs_dropped_total[10m])) > 1` | critical |
 | `DiskSpaceLow` / `DiskSpaceCritical` | `avail/size < 0.15` (10m) / `< 0.05` (5m) для `/` и `/data` | warning / critical |
 
+Loki-алерты (`ops/observability/loki/rules/*.yml`, ruler → Alertmanager; источник —
+JSON-логи контейнеров, stream-лейбл `service`; развёртывание — bind-mount, рестарт не нужен):
+
+| Алерт | Событие/выражение | Severity | Окно/порог |
+|---|---|---|---|
+| `ContainerOomKilled` | `{service="docker-events", action="oom"}` | critical | 5m / >0 |
+| `ContainerExit137` | `die`, `exit_code="137"`, `cause!="docker_kill"` | warning | 5m / >0 |
+| `ContainerRestartLoop` | `die`, `cause!="docker_kill"` (restart-policy loop) | warning | 15m / >3 |
+| `OrderRedeliveryAttemptsExhausted` | `order_redelivery_attempts_exhausted` (bot_worker) | critical | 15m / >0 |
+| `BinanceOpError` | `binance_op_error` (master_bot) | critical | 15m / >0 |
+| `BinanceOpUnreconciled` | `binance_op_unreconciled` (master_bot) | critical | 15m / >0 |
+| `InvoicePollRejectedFailed` | `invoice_poll_rejected_failed` (bot_worker) | critical | 15m / >0 |
+| `UserbotReportFailed` | `userbot_report_failed` (bot_worker) | critical | 15m / >0 |
+| `InvoicePollPaymentFailed` | `invoice_poll_payment_failed` (bot_worker) | warning | 15m / >3 |
+| `UserbotLoginFailures` | `userbot_send_code_failed` + `userbot_sign_in_failed` + `userbot_2fa_failed` (master_bot) | warning | 15m / >5 |
+
+`invoice_poll_provider_rejected` отдельно НЕ алертится: эскалация покрыта
+streak (≥5 отказов → PENDING→FAILED) → `InvoicePollRejectedFailed`. Единичные
+userbot login-failures — действия пользователя, не инцидент (порог >5); flood-wait
+(`userbot_send_code_flood`) в `UserbotLoginFailures` не учитывается. Поиск по
+`payment_id`/`order_id` в Loki (tenant-лейбла в этих событиях нет).
+
 Метрики pg_partman — custom queries Alloy (`ops/observability/alloy/postgres_queries.yml`,
 `custom_queries_config_path` у `prometheus.exporter.postgres`), лейбл `parent_table`:
 `pg_partman_maintenance_age_seconds` (секунд с `part_config.maintenance_last_run`),

@@ -1,0 +1,117 @@
+"""W6 п.11: structure/literals of the app-event Loki ruler rules (no Loki needed).
+
+Parses the YAML rule files, checks groups/rules structure, mandatory severity and
+annotations, and that every event literal used in expr is a REAL structlog event
+name found in the application source (the list below is the source of truth).
+Thresholds/windows match the approved W6 spec. PROMTOOL_REQS is untouched (Loki
+rules are not fed to promtool).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.req("R8")
+
+ROOT = Path(__file__).resolve().parents[2]
+RULES = ROOT / "ops/observability/loki/rules"
+
+#: event literal -> application source file that logs it (proves the name is real).
+EVENT_SOURCES: dict[str, str] = {
+    "binance_op_error": "app/modules/billing/binance_ops.py",
+    "binance_op_unreconciled": "app/modules/billing/binance_ops.py",
+    "invoice_poll_rejected_failed": "app/modules/billing/tasks.py",
+    "invoice_poll_payment_failed": "app/modules/billing/tasks.py",
+    "userbot_report_failed": "app/modules/userbot/worker.py",
+    "userbot_send_code_failed": "app/modules/userbot/presentation/tg_master/userbot.py",
+    "userbot_sign_in_failed": "app/modules/userbot/presentation/tg_master/userbot.py",
+    "userbot_2fa_failed": "app/modules/userbot/presentation/tg_master/userbot.py",
+}
+
+NEW_FILES = ("binance-ops.yml", "userbot.yml", "invoice-poll.yml")
+
+#: alert -> (severity, window, threshold suffix, required event literals)
+EXPECTED: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    "BinanceOpError": ("critical", "[15m]", "> 0", ("binance_op_error",)),
+    "BinanceOpUnreconciled": ("critical", "[15m]", "> 0", ("binance_op_unreconciled",)),
+    "InvoicePollRejectedFailed": ("critical", "[15m]", "> 0", ("invoice_poll_rejected_failed",)),
+    "UserbotReportFailed": ("critical", "[15m]", "> 0", ("userbot_report_failed",)),
+    "InvoicePollPaymentFailed": ("warning", "[15m]", "> 3", ("invoice_poll_payment_failed",)),
+    "UserbotLoginFailures": (
+        "warning",
+        "[15m]",
+        "> 5",
+        ("userbot_send_code_failed", "userbot_sign_in_failed", "userbot_2fa_failed"),
+    ),
+}
+
+
+def _rules(name: str) -> list[dict[str, Any]]:
+    data = yaml.safe_load((RULES / name).read_text(encoding="utf-8"))
+    groups = data["groups"]
+    assert isinstance(groups, list) and groups
+    rules: list[dict[str, Any]] = []
+    for group in groups:
+        assert group["name"]
+        rules.extend(group["rules"])
+    return rules
+
+
+def _all_new_rules() -> dict[str, dict[str, Any]]:
+    return {rule["alert"]: rule for name in NEW_FILES for rule in _rules(name)}
+
+
+def test_structure_severity_annotations() -> None:
+    for name in NEW_FILES:
+        for rule in _rules(name):
+            assert rule["alert"] and rule["expr"]
+            assert rule["labels"]["severity"] in {"critical", "warning"}
+            annotations = rule["annotations"]
+            assert annotations["summary"] and annotations["description"]
+            assert "docs/ops/observability.md" in annotations["description"]
+
+
+def test_event_literals_are_real_structlog_names() -> None:
+    for event, rel in EVENT_SOURCES.items():
+        assert event in (ROOT / rel).read_text(encoding="utf-8"), event
+    rules = _all_new_rules()
+    for alert, (_sev, _win, _thr, events) in EXPECTED.items():
+        expr = rules[alert]["expr"]
+        for event in events:
+            assert event in expr, (alert, event)
+
+
+def test_thresholds_windows_and_selectors() -> None:
+    rules = _all_new_rules()
+    assert set(rules) == set(EXPECTED)
+    for alert, (severity, window, threshold, _events) in EXPECTED.items():
+        expr = " ".join(rules[alert]["expr"].split())
+        assert rules[alert]["labels"]["severity"] == severity
+        assert window in expr
+        assert expr.endswith(threshold), expr
+    # service selectors: binance/userbot-UI on master_bot, poll/report on bot_worker
+    assert '{service="master_bot"}' in " ".join(rules["BinanceOpError"]["expr"].split())
+    assert '{service="bot_worker"}' in " ".join(rules["InvoicePollRejectedFailed"]["expr"].split())
+    assert '{service="bot_worker"}' in " ".join(rules["UserbotReportFailed"]["expr"].split())
+    # flood waits are deliberately NOT counted by the login-failures alert
+    assert "userbot_send_code_flood" not in rules["UserbotLoginFailures"]["expr"]
+    # provider_rejected is not alerted separately (streak escalation covers it)
+    assert "invoice_poll_provider_rejected" not in {a for a in rules}
+
+
+def test_existing_loki_rules_present() -> None:
+    existing = {
+        rule["alert"]
+        for name in ("docker-events.yml", "orders-redelivery.yml")
+        for rule in _rules(name)
+    }
+    assert {
+        "ContainerOomKilled",
+        "ContainerExit137",
+        "ContainerRestartLoop",
+        "OrderRedeliveryAttemptsExhausted",
+    } <= existing

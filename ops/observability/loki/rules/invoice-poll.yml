@@ -1,0 +1,36 @@
+# Loki ruler (tenant `fake`: auth_enabled: false) -> Alertmanager (ruler.alertmanager_url).
+# Source: bot_worker JSON logs (billing.invoice_poll). W6 п.11. Events carry payment_id.
+# invoice_poll_provider_rejected is NOT alerted separately: the streak escalation
+# (>=5 rejections -> PENDING->FAILED) is covered by InvoicePollRejectedFailed below.
+# Runbook: docs/ops/observability.md.
+groups:
+  - name: invoice-poll
+    rules:
+      - alert: InvoicePollRejectedFailed
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "invoice_poll_rejected_failed" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Top-up payment marked FAILED after repeated provider rejections"
+          description: >-
+            bot_worker logged invoice_poll_rejected_failed in the last 15 minutes: a
+            PENDING top-up went to FAILED after the provider rejected it 5 times in a
+            row (the customer's payment is lost). Find payment_id in Loki
+            {service="bot_worker"} |= "invoice_poll_rejected_failed" and follow
+            docs/ops/observability.md.
+
+      - alert: InvoicePollPaymentFailed
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "invoice_poll_payment_failed" [15m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Top-up polling payment failures spike"
+          description: >-
+            bot_worker logged more than 3 invoice_poll_payment_failed events in the
+            last 15 minutes: polling could not process payments (provider/DB errors).
+            Find payment_id/provider in Loki {service="bot_worker"} |=
+            "invoice_poll_payment_failed" and follow docs/ops/observability.md.

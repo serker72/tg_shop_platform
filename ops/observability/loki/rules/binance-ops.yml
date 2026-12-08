@@ -1,0 +1,36 @@
+# Loki ruler (tenant `fake`: auth_enabled: false) -> Alertmanager (ruler.alertmanager_url).
+# Source: master_bot JSON logs (stream label `service` = compose service name). W6 п.11.
+# Platform Binance operations (Owner); events carry order_id, no tenant label.
+# Runbook: docs/ops/observability.md.
+groups:
+  - name: binance-ops
+    rules:
+      - alert: BinanceOpError
+        expr: >-
+          sum(count_over_time(
+          {service="master_bot"} |= "binance_op_error" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Binance platform operation ended in ERROR"
+          description: >-
+            master_bot logged binance_op_error in the last 15 minutes: a platform
+            withdraw/redeem/convert operation finished in ERROR. Find order_id in Loki
+            {service="master_bot"} |= "binance_op_error", inspect the preceding events
+            and follow docs/ops/observability.md (reconcile against Binance history).
+
+      - alert: BinanceOpUnreconciled
+        expr: >-
+          sum(count_over_time(
+          {service="master_bot"} |= "binance_op_unreconciled" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Binance withdraw guard could not reconcile a previous operation"
+          description: >-
+            master_bot logged binance_op_unreconciled in the last 15 minutes: the
+            in-flight guard refused a NEW withdraw id because a previous ERROR/RETRYING
+            withdraw of the same target could not be reconciled (Binance history
+            unavailable). Find order_id/coin/network/address in Loki
+            {service="master_bot"} |= "binance_op_unreconciled" and follow
+            docs/ops/observability.md.

@@ -424,6 +424,14 @@ class BinanceOpsService:
                 try:
                     records = await provider.withdraw_history(str(prev.id))
                 except ProviderError as exc:
+                    # W6 п.11: structured event for the Loki alert (raise unchanged).
+                    _log.warning(
+                        "binance_op_unreconciled",
+                        order_id=str(prev.id),
+                        coin=coin,
+                        network=network,
+                        address=address,
+                    )
                     raise DomainError(
                         "Previous withdraw is not reconciled (history unavailable)",
                         code="unreconciled",
