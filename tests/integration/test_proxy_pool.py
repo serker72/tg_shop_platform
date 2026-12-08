@@ -959,6 +959,46 @@ async def test_ban_free_userbot_proxy_stays_banned(factory: Any, redis: Any) -> 
 
 
 @pytest.mark.req("R-II.18", "S-II.17")
+async def test_update_free_userbot_proxy_purpose_succeeds_with_audit(
+    factory: Any, redis: Any
+) -> None:
+    """W6-fix2 W6F-2: a FREE userbot proxy (no sessions) switches purpose successfully;
+    the success branch writes a proxy.update audit with before/after; a repeat no-op
+    update writes no second audit row (early return)."""
+    import json
+
+    pool = Pool(factory, redis, _settings())
+    (userbot,), _ = await _seed(factory, 1, 0, purposes=[PROXY_PURPOSE_USERBOT])
+    await pool.call(
+        "update_proxy", userbot, ACTOR, perms=_Allow(), purpose="store_bot", max_bindings=5
+    )
+    assert await pool.sql("SELECT purpose, max_bindings FROM proxies WHERE id = :p", p=userbot) == [
+        ("store_bot", 5)
+    ]
+    audit = await pool.sql(
+        "SELECT action, actor_id, payload::text FROM audit_logs "
+        "WHERE entity_id = :p AND action = 'proxy.update'",
+        p=userbot,
+    )
+    assert len(audit) == 1
+    action, actor, payload_text = audit[0]
+    assert action == "proxy.update" and actor == ACTOR
+    payload = json.loads(payload_text)
+    assert payload["before"]["purpose"] == "userbot"
+    assert payload["before"]["max_bindings"] == 1
+    assert payload["purpose"] == "store_bot"
+    assert payload["max_bindings"] == 5
+    # Repeat no-op update: early return, no second audit row.
+    await pool.call(
+        "update_proxy", userbot, ACTOR, perms=_Allow(), purpose="store_bot", max_bindings=5
+    )
+    assert await pool.sql(
+        "SELECT count(*) FROM audit_logs WHERE entity_id = :p AND action = 'proxy.update'",
+        p=userbot,
+    ) == [(1,)]
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
 async def test_ban_userbot_with_only_tombstone_session_stays_banned(
     factory: Any, redis: Any
 ) -> None:

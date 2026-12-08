@@ -157,17 +157,19 @@ async def test_ban_force_pauses_mailings_and_due_join_excludes_tombstone(
         tomb = await session.get(UserbotSession, ids["session"])
         assert tomb is not None and tomb.is_deleted and tomb.encrypted_session is None
 
-    # RUNNING mailing: pause_all skipped it (G2); _settle with a transient outcome on
-    # the tombstoned session settles it PAUSED with next_run_at NULL (not eternal due).
+    # RUNNING mailing: pause_all skipped it (G2); _settle on the tombstoned session
+    # settles PAUSED; next_run_at preserved (finish_running skips None, column NOT NULL).
+    _, before_next = await _status(clean_db, running_id)
     outcome = _Outcome()
     outcome.mailing_status = MAILING_STATUS_IDLE
     outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
     async with factory() as session:
         await _settle(session, running_id, outcome, None, None, report_sender=None, settings=None)
         await session.commit()
-    status_running, _ = await _status(clean_db, running_id)
-    # PAUSED (not IDLE) -> never picked by due_candidates; next_run_at is NOT NULL.
+    status_running, after_next = await _status(clean_db, running_id)
+    # PAUSED (not IDLE) -> never picked by due_candidates; next_run_at preserved (NOT NULL).
     assert status_running == "PAUSED"
+    assert after_next == before_next
 
 
 async def test_concurrent_manual_and_scheduled_enqueue_single_delivery(

@@ -487,6 +487,8 @@ async def _settle(
         # must never leave an IDLE mailing eternally due — settle it PAUSED. A network
         # failure with a LIVE session stays transient (IDLE + retry), unchanged.
         mailing_status = MAILING_STATUS_PAUSED
+        # None -> finish_running keeps the stored next_run_at (NOT NULL column); the
+        # PAUSED status alone keeps the row out of due_candidates.
         next_run_at = None
     await repo.finish_running(
         mailing_id,
