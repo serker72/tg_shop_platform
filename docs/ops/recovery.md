@@ -149,6 +149,11 @@ make migrate     # init-dirs + db_update: wait_for_db → alembic upgrade head �
 истечения TTL снимка. Шаг best-effort: недоступный Redis — предупреждение в логе
 `db_update`, код возврата 0 (кэш тогда устареет не более чем на TTL).
 
+После **ручного** `alembic downgrade` (в обход `make migrate`) сбросьте кэш снимков прав
+самостоятельно: `python -m app.entrypoints.cli.invalidate_permissions` — иначе Master Bot
+видит старые права до истечения TTL снимка. Для `stock.view_own` под старым кодом это
+безвредно, но правило общее для любых ревизий, меняющих справочник прав или выдачи ролям.
+
 `db_update` идемпотентен: на восстановленной БД применяет только миграции новее дампа,
 `system_settings` не перезаписывает, синхронизирует retention pg_partman с настройками.
 

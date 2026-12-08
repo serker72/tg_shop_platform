@@ -81,9 +81,14 @@ class CatalogItemsService(CatalogService):
         return False
 
     async def _actor_user_id(self, actor: int) -> UUID:
-        """users.id by the actor's Telegram id (mailings pattern); no silent create."""
+        """users.id by the actor's Telegram id (mailings pattern); no silent create.
+        Resolver convention (iam/models.py): only ``is_active AND NOT is_deleted``."""
         user_id = (
-            await self.session.scalars(select(User.id).where(User.telegram_user_id == actor))
+            await self.session.scalars(
+                select(User.id).where(
+                    User.telegram_user_id == actor, User.is_active, ~User.is_deleted
+                )
+            )
         ).one_or_none()
         if user_id is None:
             raise EntityNotFoundError("User not found", code="user_not_found")

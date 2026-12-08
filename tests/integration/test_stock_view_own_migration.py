@@ -86,7 +86,9 @@ def test_stock_view_own_migration_ring(scratch_db: tuple[str, Query]) -> None:
     assert query(INDEX) == [(0,)]
     assert query(FK) == []
 
-    run_alembic(url, command.upgrade, "head")
+    # Re-upgrade to THIS revision (not head): later revisions may add more system-role
+    # links, the AFTER counts belong to stock_view_own (rbac_stock pattern).
+    run_alembic(url, command.upgrade, REVISION)
     assert query(LINKS) == ALL_THREE  # system roles only: no new slug for shop_custom
     assert query(CUSTOM) == [("products.edit",)]  # re-upgrade does not re-grant
     assert query(COUNTS) == AFTER

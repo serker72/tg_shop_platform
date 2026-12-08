@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.modules.catalog.models import ProductItem
 from app.modules.catalog.service_items import CatalogItemsService, media_type_of
 from app.shared_kernel.domain.exceptions import (
     DomainError,
@@ -389,7 +390,8 @@ async def test_list_items_own_only_adds_sql_author_filter() -> None:
     await service.list_items(ACTOR, TENANT, uuid4())
     args = cast(Any, service.items).list_filtered.await_args.args
     assert len(args) == 3  # scope + product filter + author filter (SQL, not post-filter)
-    assert "uploaded_by" in str(args[2])
+    expected = (ProductItem.uploaded_by == USER_ID).compile()
+    assert args[2].compile().string == expected.string
 
 
 @pytest.mark.req("R-III.5")

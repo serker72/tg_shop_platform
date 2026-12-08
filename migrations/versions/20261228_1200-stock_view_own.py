@@ -72,7 +72,9 @@ def upgrade() -> None:
         "SELECT count(*) INTO n FROM permissions p WHERE NOT EXISTS ("
         "SELECT 1 FROM role_permissions rp JOIN roles r ON r.id = rp.role_id "
         "WHERE r.slug = 'admin' AND rp.permission_id = p.id); "
-        "IF n <> 0 OR NOT EXISTS (SELECT 1 FROM roles WHERE slug = 'admin') THEN "
+        "IF NOT EXISTS (SELECT 1 FROM roles WHERE slug = 'admin') THEN "
+        "RAISE EXCEPTION 'stock_view_own: role admin not found'; "
+        "ELSIF n <> 0 THEN "
         "RAISE EXCEPTION 'stock_view_own: admin misses % permissions', n; "
         "END IF; END $$"
     )
