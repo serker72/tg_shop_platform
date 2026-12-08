@@ -47,8 +47,9 @@ make env
 ```bash
 make env-check TEST_ENV_FILE=.env
 
-# 5. Запуск (миграции применяются автоматически сервисом db_update)
-make obs-up && make up && make agent-up
+# 5. Сборка и запуск (миграции применяются автоматически сервисом db_update)
+make obs-build && make obs-up
+make agent-build && make agent-up
 
 # 6. Первый суперпользователь (НОВОЕ в Вехе II; без него панель молчит на /start)
 make superuser TG_ID=<числовой Telegram ID> TG_USERNAME=<username>
@@ -98,7 +99,11 @@ docker compose --env-file .env logs --tail 50 db_update
 4. **Переменные:** `make env` на каждом хосте независимо + заполнить значения (общие
    несекретные — согласованно на обоих). Затем VPS1 — `make env-role ROLE=app`;
    VPS2 — `make env-role ROLE=obs`. **НЕ копировать `.env` между хостами** при обновлении.
-5. **Запуск:** VPS2 — `make obs-up` → VPS1 — `make up && make agent-up`.
+   Если в `.env` уже записан `URGENTRY_BUILD_GOPROXY` с запятыми — замените их на `|` вручную
+   (в кавычках): `make env` существующие значения не перезаписывает
+   ([observability.md](observability.md#сборка-образа-caddy-и-зеркала-go)).
+5. **Сборка и запуск:** VPS2 — `make obs-build && make obs-up` → VPS1 —
+   `make agent-build && make agent-up`.
 6. **Суперпользователь:** `make superuser TG_ID=<числовой Telegram ID> TG_USERNAME=<username>`
    на VPS1; затем `make ready`.
 

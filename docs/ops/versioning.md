@@ -22,13 +22,14 @@
    (и `git push origin milestone-N && git push gitflic milestone-N`; `origin` — GitHub,
    `gitflic` — зеркало).
 
-Без тега `ops/scripts/version.sh` (и сборка через `make up/agent-up/migrate/test-integration`)
-завершается ошибкой с подсказкой; приложение при этом не падает, а сообщает `0.1.N+unknown`.
+Без тега `ops/scripts/version.sh` (и сборка через `make build`/`make agent-build`,
+`make up/agent-up BUILD=1`, `make test-integration`) завершается ошибкой с подсказкой;
+приложение при этом не падает, а сообщает `0.1.N+unknown`.
 
 ### Свежий клон: тег не приходит сам
 
 Локальный тег не попадает в `git clone`, пока его не отправили на удалённый репозиторий
-(`git push origin milestone-N`). Клон без тега → `make up` падает с
+(`git push origin milestone-N`). Клон без тега → `make build` падает с
 `ERROR: tag milestone-N not found` и подсказкой. Порядок:
 
 ```bash
@@ -99,14 +100,19 @@ git push gitflic v<версия>   # зеркало gitflic
 ## Важно: версия фиксируется при сборке образа
 
 `Dockerfile` получает `ARG APP_VERSION/APP_COMMIT/APP_BUILD_TIME` (последний слой, кэш
-зависимостей не сбрасывается) и записывает их в `ENV`. Цели `make up`, `agent-up`, `migrate`,
-`test-integration` экспортируют значения `ops/scripts/version.sh --env` перед `docker compose`.
+зависимостей не сбрасывается) и записывает их в `ENV`. Значения `ops/scripts/version.sh --env`
+перед `docker compose` экспортируют цели `make build`, `make agent-build`, `test-integration`,
+а также `up`/`agent-up` с `BUILD=1`.
 
+- Прод-порядок: `git pull` → `make build` / `obs-build` / `agent-build` → `make up` / `obs-up` /
+  `agent-up`. Run-цели без `BUILD=1` образы не пересобирают; при отсутствии образа compose
+  автособерёт его при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`).
 - `docker compose up` **без** `--build` (или без экспорта переменных) оставляет старую версию
   образа; прямой вызов `docker compose build` без экспорта даёт `+unknown`.
-- Ручная пересборка с версией:
+- Пересборка с версией: `make build` (образ приложения) или `make agent-up BUILD=1` (dev).
+  Вручную:
 
   ```bash
   set -a; eval "$(ops/scripts/version.sh --env)"; set +a
-  docker compose --env-file .env up -d --build master_bot bot_worker
+  docker compose --env-file .env build db_update
   ```

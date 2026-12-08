@@ -155,23 +155,25 @@ make migrate     # init-dirs + db_update: wait_for_db → alembic upgrade head �
 ## 5. Запуск
 
 ```bash
-# один хост (ALLOY_SINGLE_HOST=1): строго в этом порядке
+# один хост (ALLOY_SINGLE_HOST=1): строго в этом порядке (сборка отдельно от запуска)
 make init-dirs
+make obs-build                           # собственные образы obs (urgentry, caddy)
 make obs-up                              # стек наблюдаемости, сеть <PROJECT_NAME>_obs_default, SENTRY_DSN
-make agent-up                            # основной стек + Alloy + make ready
+make agent-build                         # образы основного стека + docker-events
+make agent-up                            # основной стек + Alloy + make ready (без пересборки)
 docker compose --env-file .env ps        # все сервисы running/healthy
 ```
 
-Два сервера (VPS 1 + VPS 2): VPS 2 — `make init-dirs && make obs-up`, VPS 1 —
-`make init-dirs && make agent-up`; подробно — [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
+Два сервера (VPS 1 + VPS 2): VPS 2 — `make init-dirs && make obs-build && make obs-up`, VPS 1 —
+`make init-dirs && make agent-build && make agent-up`; подробно — [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
 
 ## 6. Проверка health
 
 `make up` и `make agent-up` после `docker compose up --wait` (healthcheck = `/health/live`)
-вызывают `make ready`: опрос `GET /health/ready` внутри `master_bot` и `bot_worker`
-(`docker compose exec`, порт `OBSERVABILITY_HTTP_PORT`) каждые 2 с до `READY_TIMEOUT`
-(по умолчанию 60 с). Оба 200 → `ready`; иначе печатается JSON `/health/ready` неготовых
-сервисов и код выхода 1. Отдельно: `make ready [READY_TIMEOUT=120]`.
+вызывают `make ready`: опрос `GET /health/ready` внутри `master_bot`, `bot_worker` и
+`userbot_worker` (`docker compose exec`, порт `OBSERVABILITY_HTTP_PORT`) каждые 2 с до
+`READY_TIMEOUT` (по умолчанию 60 с). Все 200 → `ready`; иначе печатается JSON `/health/ready`
+неготовых сервисов и код выхода 1. Отдельно: `make ready [READY_TIMEOUT=120]`.
 
 ```bash
 curl -fsS http://127.0.0.1:<порт сервиса>/health/live

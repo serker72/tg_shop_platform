@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Waits until GET /health/ready answers 200 inside master_bot and bot_worker.
+# Waits until GET /health/ready answers 200 inside master_bot, bot_worker and userbot_worker.
 #
 # Usage: ops/scripts/wait_ready.sh [compose args...]   (e.g. --env-file .env)
 #   READY_TIMEOUT   total wait, seconds (default 60)
@@ -12,7 +12,7 @@ set -uo pipefail
 
 timeout_s=${READY_TIMEOUT:-60}
 interval=${READY_INTERVAL:-2}
-services=(master_bot bot_worker)
+services=(master_bot bot_worker userbot_worker)
 
 probe='
 import os, sys, urllib.error, urllib.request

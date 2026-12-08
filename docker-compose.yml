@@ -20,15 +20,16 @@ x-bot-healthcheck: &bot-healthcheck
   retries: 5
   start_period: 20s
 
-# One image for db_update/master_bot/bot_worker (same build + image name).
+# One image for db_update/master_bot/bot_worker/userbot_worker (same build + image name).
 x-app: &app
   build:
     context: .
     args:
       APP_UID: ${APP_UID:-1000}
       APP_GID: ${APP_GID:-1000}
-      # Exported by `make up/agent-up/migrate` from ops/scripts/version.sh --env; empty when
-      # compose is called directly (app then reports "<base>+unknown"). Fixed at build time.
+      # Exported by `make build/agent-build` (and up/agent-up with BUILD=1) from
+      # ops/scripts/version.sh --env; empty when compose is called directly (app then reports
+      # "<base>+unknown"). Fixed at build time.
       APP_VERSION: ${APP_VERSION:-}
       APP_COMMIT: ${APP_COMMIT:-}
       APP_BUILD_TIME: ${APP_BUILD_TIME:-}
@@ -36,7 +37,7 @@ x-app: &app
   env_file: ${APP_ENV_FILE:-.env}
   restart: unless-stopped
   logging: *logging
-  # db_update/master_bot/bot_worker (idle ~140 MiB)
+  # db_update/master_bot/bot_worker/userbot_worker (idle ~140 MiB)
   mem_limit: ${APP_MEM_LIMIT:-384m}
 
 services:
@@ -405,6 +406,7 @@ services:
   docker-events:
     build:
       context: ./ops/observability/docker-events
+    image: ${PROJECT_NAME:-tg_shop_platform}-docker-events
     profiles: ["observability"]
     restart: unless-stopped
     logging: *logging
