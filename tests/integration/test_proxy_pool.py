@@ -936,22 +936,41 @@ async def test_update_proxy_rejects_busy_purpose_change_and_capacity_drop(
     with pytest.raises(DomainError) as exc:
         await pool.call("update_proxy", store, ACTOR, perms=perms, purpose="bogus")
     assert exc.value.code == INVALID_PROXY_PURPOSE
-    # A free userbot proxy may become a store proxy with an explicit capacity.
+    # W6-fix F6: a tombstoned session still FK-references (proxy_id, 'userbot')
+    # via the composite RESTRICT — purpose change is refused with a DOMAIN error
+    # (PROXY_IN_USE), not a 500/'Concurrent change conflict'. No manual DELETE.
     await _revoke(pool, session_id, tenant)
-    # The tombstoned session still FK-references (proxy_id, 'userbot'); remove it
-    # fully so the composite FK RESTRICT no longer blocks the purpose change.
-    await pool.sql("DELETE FROM tenant_userbot_sessions WHERE id = :s", s=session_id)
     await pool.call("activate", userbot, ACTOR, perms=perms)
-    await pool.call(
-        "update_proxy", userbot, ACTOR, perms=perms, purpose="store_bot", max_bindings=7
-    )
-    card = await pool.call("get_proxy", userbot, ACTOR, perms=perms)
-    assert (card.purpose, card.max_bindings, card.bot_limit) == ("store_bot", 7, 2)
-    assert await pool.sql(
-        "SELECT payload->>'purpose' FROM audit_logs "
-        "WHERE entity_id = :p AND action = 'proxy.update'",
-        p=userbot,
-    ) == [("store_bot",)]
+    with pytest.raises(DomainError) as exc:
+        await pool.call(
+            "update_proxy", userbot, ACTOR, perms=perms, purpose="store_bot", max_bindings=7
+        )
+    assert exc.value.code == PROXY_IN_USE
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_ban_free_userbot_proxy_stays_banned(factory: Any, redis: Any) -> None:
+    """W6-fix F2: a FREE userbot proxy (no live session) bans to BANNED, no quarantine."""
+    pool = Pool(factory, redis, _settings())
+    (userbot,), _ = await _seed(factory, 1, 0, purposes=[PROXY_PURPOSE_USERBOT])
+    await pool.call("ban", userbot, ACTOR, perms=_Allow())
+    assert await pool.sql("SELECT status FROM proxies WHERE id = :p", p=userbot) == [("banned",)]
+    assert await pool.sql("SELECT count(*) FROM tenant_userbot_sessions") == [(0,)]
+
+
+@pytest.mark.req("R-II.18", "S-II.17")
+async def test_ban_userbot_with_only_tombstone_session_stays_banned(
+    factory: Any, redis: Any
+) -> None:
+    """W6-fix F2: only a tombstoned session (no live) -> ban stays BANNED."""
+    pool = Pool(factory, redis, _settings())
+    (userbot,), _ = await _seed(factory, 1, 0, purposes=[PROXY_PURPOSE_USERBOT])
+    tenant = await _userbot_tenant(pool)
+    session_id = await _onboard(pool, tenant, ACTOR)
+    await _revoke(pool, session_id, tenant)  # tombstone + quarantine
+    await pool.call("activate", userbot, ACTOR, perms=_Allow())
+    await pool.call("ban", userbot, ACTOR, perms=_Allow())
+    assert await pool.sql("SELECT status FROM proxies WHERE id = :p", p=userbot) == [("banned",)]
 
 
 @pytest.mark.req("R-II.18")
@@ -1036,7 +1055,7 @@ def test_proxy_purpose_backfill_and_revision_ring(migrated_scratch_db: tuple[str
         "ck_proxies_purpose",
         "ck_proxies_max_bindings_positive",
         "ck_proxies_userbot_single_binding",
-    } <= head_checks
+    } == head_checks
     query(
         "INSERT INTO proxies (id, url, url_hash) "
         "VALUES ('00000000-0000-0000-0000-0000000000d2', 'socks5://new:1080', 'new-hash')"
@@ -1054,23 +1073,40 @@ def test_proxy_purpose_backfill_and_revision_ring(migrated_scratch_db: tuple[str
     assert {r[0] for r in query(columns)} == {"purpose", "max_bindings", "reserved_by"}
     assert "ck_proxies_reserved_by_userbot_only" in {r[0] for r in query(checks)}
     _alembic(url, command.upgrade, "head")
-    # Q6-A backfill: a LIVE session restores reserved_by on downgrade.
+    # Q6-A backfill: LIVE session -> reserved_by filled; tombstone-only and
+    # zero-live-session proxies -> reserved_by NULL (W6-fix F4).
+    tenant_a3 = "00000000-0000-0000-0000-0000000000a3"
     ub_proxy = "00000000-0000-0000-0000-0000000000e1"
     ub_session = "00000000-0000-0000-0000-0000000000e2"
+    tomb_proxy = "00000000-0000-0000-0000-0000000000e3"
+    tomb_session = "00000000-0000-0000-0000-0000000000e4"
+    free_proxy = "00000000-0000-0000-0000-0000000000e5"
+    for pid, hash_ in (
+        (ub_proxy, "ub-hash"),
+        (tomb_proxy, "tomb-hash"),
+        (free_proxy, "free-hash"),
+    ):
+        query(
+            "INSERT INTO proxies (id, url, url_hash, purpose, max_bindings) "
+            f"VALUES ('{pid}', 'socks5://{hash_}:1080', '{hash_}', 'userbot', 1)"
+        )
     query(
-        "INSERT INTO proxies (id, url, url_hash, purpose, max_bindings) "
-        f"VALUES ('{ub_proxy}', 'socks5://ub:1080', 'ub-hash', 'userbot', 1)"
+        "INSERT INTO tenant_userbot_sessions "
+        "(id, tenant_id, proxy_id, proxy_purpose, phone_masked, created_by_tg_id, is_deleted) "
+        f"VALUES ('{ub_session}', '{tenant_a3}', '{ub_proxy}', 'userbot', '+799******00', 1, false)"
     )
     query(
         "INSERT INTO tenant_userbot_sessions "
-        "(id, tenant_id, proxy_id, proxy_purpose, phone_masked, created_by_tg_id) "
-        f"VALUES ('{ub_session}', '00000000-0000-0000-0000-0000000000a3', '{ub_proxy}', "
-        "'userbot', '+799******00', 1)"
+        "(id, tenant_id, proxy_id, proxy_purpose, phone_masked, created_by_tg_id, is_deleted) "
+        f"VALUES ('{tomb_session}', '{tenant_a3}', '{tomb_proxy}', 'userbot', "
+        "'+799******01', 1, true)"
     )
     _alembic(url, command.downgrade, "binance_guard_perf")
     assert query(f"SELECT reserved_by::text FROM proxies WHERE id = '{ub_proxy}'") == [
         (ub_session,)
     ]
+    assert query(f"SELECT reserved_by FROM proxies WHERE id = '{tomb_proxy}'") == [(None,)]
+    assert query(f"SELECT reserved_by FROM proxies WHERE id = '{free_proxy}'") == [(None,)]
     _alembic(url, command.upgrade, "head")
     assert {r[0] for r in query(columns)} == {"purpose", "max_bindings"}
     # Full ring back down; bindings still intact.

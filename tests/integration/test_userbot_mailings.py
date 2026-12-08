@@ -114,6 +114,62 @@ async def _status(engine: AsyncEngine, mailing_id: UUID) -> tuple[str, datetime]
     return row[0], row[1]
 
 
+async def test_ban_force_pauses_mailings_and_due_join_excludes_tombstone(
+    clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    """W6-fix п.9: force-ban of a busy userbot proxy pauses IDLE mailings, settles a
+    RUNNING one PAUSED (not eternal IDLE due), and due_candidates' live-session join
+    excludes the tombstone; credentials are wiped."""
+    from typing import cast
+
+    from app.core.config import ProxySettings
+    from app.modules.bot_manager.proxy_service import ProxyPoolService
+    from app.modules.userbot.worker import _Outcome, _settle
+
+    ids = await _seed(clean_db, mailings=2)
+    factory = _factory(clean_db)
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text("UPDATE userbot_mailings SET next_run_at = now() - interval '1 hour'")
+        )
+    running_id = ids["mailings"][0]
+    async with clean_db.begin() as conn:
+        await conn.execute(
+            text("UPDATE userbot_mailings SET status = 'RUNNING' WHERE id = :i"),
+            {"i": running_id},
+        )
+
+    class _Allow:
+        async def require(self, *a: Any, **k: Any) -> None:
+            return None
+
+    async with factory() as session:
+        service = ProxyPoolService(session, ProxySettings(), cast(Any, None), permissions=_Allow())
+        await service.ban(ids["proxy"], 777001)
+        await session.commit()
+
+    # IDLE mailing paused by pause_all; session tombstoned; credentials wiped.
+    status_idle, _ = await _status(clean_db, ids["mailings"][1])
+    assert status_idle == "PAUSED"
+    async with factory() as session:
+        repo = UserbotRepository(session)
+        assert await repo.due_candidates() == []  # live-session join excludes tombstone
+        tomb = await session.get(UserbotSession, ids["session"])
+        assert tomb is not None and tomb.is_deleted and tomb.encrypted_session is None
+
+    # RUNNING mailing: pause_all skipped it (G2); _settle with a transient outcome on
+    # the tombstoned session settles it PAUSED with next_run_at NULL (not eternal due).
+    outcome = _Outcome()
+    outcome.mailing_status = MAILING_STATUS_IDLE
+    outcome.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
+    async with factory() as session:
+        await _settle(session, running_id, outcome, None, None, report_sender=None, settings=None)
+        await session.commit()
+    status_running, _ = await _status(clean_db, running_id)
+    # PAUSED (not IDLE) -> never picked by due_candidates; next_run_at is NOT NULL.
+    assert status_running == "PAUSED"
+
+
 async def test_concurrent_manual_and_scheduled_enqueue_single_delivery(
     clean_db: AsyncEngine, redis_client: Any
 ) -> None:

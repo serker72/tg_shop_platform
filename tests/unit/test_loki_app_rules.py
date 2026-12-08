@@ -9,6 +9,7 @@ rules are not fed to promtool).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,16 @@ EVENT_SOURCES: dict[str, str] = {
 }
 
 NEW_FILES = ("binance-ops.yml", "userbot.yml", "invoice-poll.yml")
+
+#: alert -> stream selector service (W6-fix F3: asserted for ALL six new alerts).
+ALERT_SERVICE: dict[str, str] = {
+    "BinanceOpError": "master_bot",
+    "BinanceOpUnreconciled": "master_bot",
+    "InvoicePollRejectedFailed": "bot_worker",
+    "UserbotReportFailed": "bot_worker",
+    "InvoicePollPaymentFailed": "bot_worker",
+    "UserbotLoginFailures": "master_bot",
+}
 
 #: alert -> (severity, window, threshold suffix, required event literals)
 EXPECTED: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
@@ -76,8 +87,11 @@ def test_structure_severity_annotations() -> None:
 
 
 def test_event_literals_are_real_structlog_names() -> None:
+    # W6-fix F3: match the structured-log CALL (any level), not a bare substring
+    # (a comment mentioning the event must not pass).
     for event, rel in EVENT_SOURCES.items():
-        assert event in (ROOT / rel).read_text(encoding="utf-8"), event
+        source = (ROOT / rel).read_text(encoding="utf-8")
+        assert re.search(rf'_log\.\w+\(\s*"{re.escape(event)}"', source), event
     rules = _all_new_rules()
     for alert, (_sev, _win, _thr, events) in EXPECTED.items():
         expr = rules[alert]["expr"]
@@ -93,10 +107,10 @@ def test_thresholds_windows_and_selectors() -> None:
         assert rules[alert]["labels"]["severity"] == severity
         assert window in expr
         assert expr.endswith(threshold), expr
-    # service selectors: binance/userbot-UI on master_bot, poll/report on bot_worker
-    assert '{service="master_bot"}' in " ".join(rules["BinanceOpError"]["expr"].split())
-    assert '{service="bot_worker"}' in " ".join(rules["InvoicePollRejectedFailed"]["expr"].split())
-    assert '{service="bot_worker"}' in " ".join(rules["UserbotReportFailed"]["expr"].split())
+    # service selectors asserted for ALL six new alerts (W6-fix F3)
+    for alert, service in ALERT_SERVICE.items():
+        expr = " ".join(rules[alert]["expr"].split())
+        assert f'{{service="{service}"}}' in expr, alert
     # flood waits are deliberately NOT counted by the login-failures alert
     assert "userbot_send_code_flood" not in rules["UserbotLoginFailures"]["expr"]
     # provider_rejected is not alerted separately (streak escalation covers it)

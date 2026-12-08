@@ -189,6 +189,15 @@ class ProxyRepository:
         )
         return set((await self._session.scalars(stmt)).all())
 
+    async def has_session_refs(self, proxy_id: UUID) -> bool:
+        """W6-fix F6: ANY session row (live OR tombstone) FK-references the proxy via
+        the composite (proxy_id, proxy_purpose) RESTRICT — a purpose change would
+        otherwise raise IntegrityError (misleading UI 'Concurrent change conflict')."""
+        from app.modules.userbot.models import UserbotSession
+
+        stmt = select(UserbotSession.id).where(UserbotSession.proxy_id == proxy_id).limit(1)
+        return (await self._session.scalars(stmt)).first() is not None
+
     async def rehabilitate(self, banned_before: datetime) -> int:
         """Idempotent: ``store_bot`` quarantine older than ``banned_before`` -> active.
 

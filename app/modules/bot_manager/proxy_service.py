@@ -691,6 +691,7 @@ class ProxyPoolService:
             if target_purpose != proxy.purpose and (
                 bool(await self._repo.userbot_busy_ids([proxy_id]))
                 or await self._repo.bot_count(proxy_id) > 0
+                or await self._repo.has_session_refs(proxy_id)
             ):
                 raise DomainError("Proxy is in use", code=PROXY_IN_USE)
             if target_purpose == PROXY_PURPOSE_USERBOT:
@@ -734,14 +735,19 @@ class ProxyPoolService:
             proxy.status = PROXY_STATUS_BANNED
             proxy.last_ban_at = self._clock()
             if proxy.purpose == PROXY_PURPOSE_USERBOT:
-                # W6 cutover (Q5-A): a busy userbot proxy is released like revoke -
-                # tombstone the live session and QUARANTINE (no auto-activation).
+                # W6-fix (Вариант 2 + defense-in-depth): ban of a busy userbot proxy
+                # is ALWAYS force (no RUNNING refusal, unlike revoke): tombstone the
+                # live session, wipe credentials, pause mailings, QUARANTINE. A free
+                # proxy (no live session) stays BANNED.
                 from app.modules.userbot.repository import UserbotRepository
 
-                session_row = await UserbotRepository(self._session).session_by_proxy(proxy_id)
+                userbot_repo = UserbotRepository(self._session)
+                session_row = await userbot_repo.session_by_proxy(proxy_id)
                 if session_row is not None:
                     session_row.is_deleted = True
                     session_row.is_active = False
+                    session_row.encrypted_session = None
+                    await userbot_repo.pause_all(session_row.id)
                     proxy.status = PROXY_STATUS_QUARANTINE
             released = await self._repo.release_bots(proxy_id)
             await self._session.flush()

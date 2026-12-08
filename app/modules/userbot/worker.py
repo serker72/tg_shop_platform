@@ -469,8 +469,8 @@ async def _settle(
         _log.info(
             "userbot_access_writeback", mailing_id=str(mailing_id), chats=len(resolved_access)
         )
+    session_row = await repo.get_session(mailing.session_id, for_update=True)
     if outcome.session_status is not None:
-        session_row = await repo.get_session(mailing.session_id, for_update=True)
         if session_row is not None:
             session_row.status = outcome.session_status
             session_row.last_error = outcome.last_error
@@ -480,12 +480,20 @@ async def _settle(
                 proxy.last_ban_at = datetime.now(UTC)
             await session.flush()
         await repo.pause_all(mailing.session_id)
+    mailing_status = outcome.mailing_status
+    next_run_at = outcome.next_run_at
+    if session_row is None or session_row.is_deleted:
+        # W6-fix F1c: a tombstoned session (e.g. force-ban during a RUNNING delivery)
+        # must never leave an IDLE mailing eternally due — settle it PAUSED. A network
+        # failure with a LIVE session stays transient (IDLE + retry), unchanged.
+        mailing_status = MAILING_STATUS_PAUSED
+        next_run_at = None
     await repo.finish_running(
         mailing_id,
-        outcome.mailing_status,
+        mailing_status,
         last_run_at=datetime.now(UTC),
         last_error=outcome.last_error,
-        next_run_at=outcome.next_run_at,
+        next_run_at=next_run_at,
     )
     await session.flush()
     if outcome.session_status is not None and notify_tg_id is not None:

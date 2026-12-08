@@ -100,6 +100,8 @@ class UserbotRepository:
     async def due_candidates(self, limit: int = 50) -> list[UserbotMailing]:
         """Deterministic due scan: ``DISTINCT ON (session_id)`` over IDLE rows with
         ``next_run_at <= NOW()`` and no QUEUED/RUNNING sibling for the session.
+        W6-fix (defense-in-depth): INNER join on a LIVE session (``NOT is_deleted``)
+        so no path that tombstones a session without pausing can create eternal due.
         No row locks here (PostgreSQL forbids FOR UPDATE with DISTINCT ON); the
         caller re-locks the session row and re-checks before the transition."""
         sibling = aliased(UserbotMailing)
@@ -114,7 +116,9 @@ class UserbotRepository:
         )
         stmt = (
             select(UserbotMailing)
+            .join(UserbotSession, UserbotSession.id == UserbotMailing.session_id)
             .where(
+                UserbotSession.is_deleted.is_(false()),
                 UserbotMailing.status == MAILING_STATUS_IDLE,
                 UserbotMailing.is_deleted.is_(false()),
                 UserbotMailing.next_run_at <= func.now(),
