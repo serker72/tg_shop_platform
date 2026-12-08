@@ -25,7 +25,7 @@ from app.modules.billing.models import (
 )
 from app.modules.bot_manager.models import Bot, Customer, Proxy
 from app.modules.catalog.models import Product, ProductItem
-from app.modules.iam.models import Language, Tenant
+from app.modules.iam.models import Language, Tenant, User
 from app.modules.orders.models import Order, OrderItem
 from tests.integration.conftest import Query
 from tests.integration.conftest import run_alembic as _alembic
@@ -51,6 +51,7 @@ TABLES = (
     "customers",
     "products",
     "product_items",
+    "users",
     # W3-fix S4: the guard partial index must be indexdef-equal too
     "binance_operations",
     "addresses_withdraw",
@@ -69,6 +70,7 @@ MODELS = (
     Customer,
     Product,
     ProductItem,
+    User,
     BinanceOperation,
     WithdrawAddress,
 )

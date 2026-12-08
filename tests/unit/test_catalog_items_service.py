@@ -332,3 +332,100 @@ async def test_fixed_and_description_require_stock_manage() -> None:
     with pytest.raises(PermissionDeniedError):
         await service.update_item_description(ACTOR, TENANT, uuid4(), description="x")
     assert cast(FakePermissions, service.permissions).calls[-1][0] == "stock.manage"
+
+
+# --- stock.view_own: OR visibility gate (R-III.5) -------------------------------------------
+
+USER_ID = uuid4()
+TENANT_ROW = SimpleNamespace(id=TENANT, is_active=True, is_deleted=False)
+
+
+class OwnOnlyPermissions(FakePermissions):
+    """Holder of stock.view_own WITHOUT stock.view."""
+
+    async def require(self, actor: int, slug: str, tenant_id: Any = None) -> None:
+        self.calls.append((slug, tenant_id))
+        if slug == "stock.view":
+            raise PermissionDeniedError(slug, code="permission_denied")
+
+
+def _results(*rows: Any) -> list[MagicMock]:
+    results = []
+    for row in rows:
+        result = MagicMock()
+        result.one_or_none.return_value = row
+        results.append(result)
+    return results
+
+
+def _own_service() -> CatalogItemsService:
+    service = make_service()
+    service.permissions = OwnOnlyPermissions()
+    return service
+
+
+@pytest.mark.req("R-III.5")
+@pytest.mark.parametrize("author", [USER_ID, uuid4(), None])
+async def test_get_item_own_only_visibility(author: Any) -> None:
+    service = _own_service()
+    item = _item(uploaded_by=author)
+    cast(Any, service.items).get_by_id.return_value = item
+    cast(Any, service.session).scalars.side_effect = _results(TENANT_ROW, USER_ID)
+    if author == USER_ID:
+        found = await service.get_item(ACTOR, TENANT, item.id)
+        assert found.id == item.id
+    else:
+        with pytest.raises(EntityNotFoundError) as caught:
+            await service.get_item(ACTOR, TENANT, item.id)
+        assert caught.value.code == "item_not_found"  # foreign / legacy NULL hidden
+
+
+@pytest.mark.req("R-III.5")
+async def test_list_items_own_only_adds_sql_author_filter() -> None:
+    service = _own_service()
+    cast(Any, service.products).get_by_id.return_value = _item()
+    cast(Any, service.items).list_filtered.return_value = SimpleNamespace(rows=[], truncated=False)
+    cast(Any, service.session).scalars.side_effect = _results(TENANT_ROW, USER_ID)
+    await service.list_items(ACTOR, TENANT, uuid4())
+    args = cast(Any, service.items).list_filtered.await_args.args
+    assert len(args) == 3  # scope + product filter + author filter (SQL, not post-filter)
+    assert "uploaded_by" in str(args[2])
+
+
+@pytest.mark.req("R-III.5")
+async def test_list_items_full_view_has_no_author_filter() -> None:
+    service = make_service()
+    cast(Any, service.products).get_by_id.return_value = _item()
+    cast(Any, service.items).list_filtered.return_value = SimpleNamespace(rows=[], truncated=False)
+    await service.list_items(ACTOR, TENANT, uuid4())
+    args = cast(Any, service.items).list_filtered.await_args.args
+    assert len(args) == 2 and "uploaded_by" not in str(args[1])
+
+
+@pytest.mark.req("R-III.5")
+async def test_view_without_both_rights_denied() -> None:
+    service = make_service(allowed=False)
+    with pytest.raises(PermissionDeniedError):
+        await service.list_items(ACTOR, TENANT, uuid4())
+    assert cast(FakePermissions, service.permissions).calls[-1][0] == "stock.view_own"
+
+
+@pytest.mark.req("R-III.5")
+async def test_upload_fills_uploaded_by() -> None:
+    service = make_service()
+    cast(Any, service.products).get_by_id.return_value = _item()
+    cast(Any, service.items).create.side_effect = lambda entity: entity
+    cast(Any, service.session).scalar.side_effect = [False, False]
+    cast(Any, service.session).scalars.side_effect = _results(TENANT_ROW, USER_ID)
+    item = await service.upload_item(ACTOR, TENANT, uuid4(), files=[(b"x", "photo")])
+    assert item.uploaded_by == USER_ID
+
+
+@pytest.mark.req("R-III.5")
+async def test_upload_unknown_actor_user_rejected() -> None:
+    service = make_service()
+    cast(Any, service.session).scalars.side_effect = _results(TENANT_ROW, None)
+    with pytest.raises(EntityNotFoundError) as caught:
+        await service.upload_item(ACTOR, TENANT, uuid4(), files=[(b"x", "photo")])
+    assert caught.value.code == "user_not_found"  # mailings pattern: no silent create
+    cast(Any, service.items).create.assert_not_awaited()

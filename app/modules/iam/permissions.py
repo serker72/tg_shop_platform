@@ -70,6 +70,7 @@ __all__ = [
     "STATISTICS_VIEW",
     "STOCK_MANAGE",
     "STOCK_VIEW",
+    "STOCK_VIEW_OWN",
     "TENANTS_MANAGE",
     "TENANTS_VIEW_ALL",
     "USERS_MANAGE",
@@ -119,6 +120,8 @@ MAILINGS_MANAGE = "mailings.manage"
 PRODUCTS_RESTOCK = "products.restock"
 #: Stock of a shop: view items and their balances (per shop).
 STOCK_VIEW = "stock.view"
+#: Stock of a shop: view ONLY own uploaded items (per shop; OR with ``stock.view``).
+STOCK_VIEW_OWN = "stock.view_own"
 #: Stock of a shop: manage items and their balances (per shop).
 STOCK_MANAGE = "stock.manage"
 #: Referrals of a shop: manage (per shop, admin only).
@@ -167,6 +170,8 @@ LATER_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (STOCK_VIEW, "Просмотр стока"),
     (STOCK_MANAGE, "Управление стоком / остатками"),
     (REFERRALS_MANAGE, "Управление рефералами"),
+    # revision stock_view_own: «view own stock only» feature (milestone III).
+    (STOCK_VIEW_OWN, "Просмотр только своего стока"),
 )
 #: The whole permission catalogue at ``head``.
 SEED_PERMISSIONS: tuple[tuple[str, str], ...] = IAM_RBAC_PERMISSIONS + LATER_PERMISSIONS
@@ -225,6 +230,7 @@ _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
         MAILINGS_MANAGE,
         PRODUCTS_RESTOCK,
         STOCK_VIEW,
+        STOCK_VIEW_OWN,
         STOCK_MANAGE,
     }
 )

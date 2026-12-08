@@ -558,6 +558,14 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
     query("DROP TABLE tenant_userbot_sessions")
     query("DROP TABLE userbot_platform_settings")
     query("ALTER TABLE proxies DROP CONSTRAINT uq_proxies_id_purpose")
+    # stock_view_own (later linear revision): revert its objects and seed too.
+    query("DROP INDEX ix_product_items_uploaded_by")
+    query("ALTER TABLE product_items DROP COLUMN uploaded_by")
+    query(
+        "DELETE FROM role_permissions WHERE permission_id IN "
+        "(SELECT id FROM permissions WHERE slug = 'stock.view_own')"
+    )
+    query("DELETE FROM permissions WHERE slug = 'stock.view_own'")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")
     rows = query(

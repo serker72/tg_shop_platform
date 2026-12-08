@@ -37,7 +37,7 @@ from app.modules.catalog.repository import (
     ProductPlacementRepository,
     SectionRepository,
 )
-from app.modules.iam.models import Language, Tenant, TenantSettings
+from app.modules.iam.models import Language, Tenant, TenantSettings, User
 from app.modules.system.models import SINGLETON_ID, SystemSettings
 from app.shared_kernel.domain.exceptions import EntityNotFoundError, TenantIsolationError
 from app.shared_kernel.domain.tenant import TenantScope
@@ -63,6 +63,7 @@ CATALOG_TABLES = (
     "tenant_settings",
     "languages",
     "system_settings",
+    "users",
 )
 CATALOG_MODELS = (
     Section,
@@ -76,6 +77,7 @@ CATALOG_MODELS = (
     TenantSettings,
     Language,
     SystemSettings,
+    User,
 )
 PURCHASE_INDEX = "ix_product_items_purchase_pick"
 
@@ -774,6 +776,7 @@ def test_catalog_models_match_migrations(migrated_scratch_db: tuple[str, Query])
         "ck_system_settings_user_activity_retention_range",
         "ck_system_settings_audit_logs_retention_range",
         "ck_system_settings_file_logs_retention_range",
+        "ck_users_telegram_user_id_positive",
     }
     assert migrated_checks == model_checks
     assert PURCHASE_INDEX in migrated_indexes

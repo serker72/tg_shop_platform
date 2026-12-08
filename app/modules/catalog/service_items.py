@@ -12,6 +12,7 @@ negation. SOLD units are immutable (no edit/archive/delete). Reuses the task-05
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
@@ -19,12 +20,18 @@ from sqlalchemy import select
 
 from app.modules.catalog.models import ProductItem
 from app.modules.catalog.service import CatalogService, _validate_description
-from app.modules.iam.models import Tenant
-from app.modules.iam.permissions import PRODUCTS_RESTOCK, STOCK_MANAGE, STOCK_VIEW
+from app.modules.iam.models import Tenant, User
+from app.modules.iam.permissions import (
+    PRODUCTS_RESTOCK,
+    STOCK_MANAGE,
+    STOCK_VIEW,
+    STOCK_VIEW_OWN,
+)
 from app.modules.system.models import SystemSettings
 from app.shared_kernel.domain.exceptions import (
     DomainError,
     EntityNotFoundError,
+    PermissionDeniedError,
     ValidationError,
 )
 from app.shared_kernel.infrastructure.base_repository import ScopedPage
@@ -61,8 +68,29 @@ class CatalogItemsService(CatalogService):
         )
         return bool(global_flag) or bool(tenant_flag)
 
+    async def _require_view(self, actor: int, tenant_id: UUID) -> bool:
+        """OR gate of the stock visibility (stock.view_own feature): ``stock.view``
+        (superusers pass it via the snapshot bypass) -> the whole stock; only
+        ``stock.view_own`` -> own uploads. Returns ``True`` for the own-only mode.
+        The rule lives here, NOT in ``PermissionSnapshot.decide``."""
+        try:
+            await self._require(actor, tenant_id, STOCK_VIEW)
+        except PermissionDeniedError:
+            await self._require(actor, tenant_id, STOCK_VIEW_OWN)
+            return True
+        return False
+
+    async def _actor_user_id(self, actor: int) -> UUID:
+        """users.id by the actor's Telegram id (mailings pattern); no silent create."""
+        user_id = (
+            await self.session.scalars(select(User.id).where(User.telegram_user_id == actor))
+        ).one_or_none()
+        if user_id is None:
+            raise EntityNotFoundError("User not found", code="user_not_found")
+        return user_id
+
     async def effective_moderation(self, actor: int, tenant_id: UUID) -> bool:
-        await self._require(actor, tenant_id, STOCK_VIEW)
+        await self._require_view(actor, tenant_id)
         return await self._effective_moderation(tenant_id)
 
     async def upload_item(
@@ -75,6 +103,7 @@ class CatalogItemsService(CatalogService):
         description: str | None = None,
     ) -> ProductItem:
         await self._require(actor, tenant_id, PRODUCTS_RESTOCK, write=True)
+        uploader_id = await self._actor_user_id(actor)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
         if not files:
             raise ValidationError("Media is required", code="media_required")
@@ -110,6 +139,7 @@ class CatalogItemsService(CatalogService):
                     ProductItem(
                         tenant_id=tenant_id,
                         product_id=product.id,
+                        uploaded_by=uploader_id,
                         description=description,
                         media_type=media_type,
                         media={"files": refs},
@@ -140,8 +170,12 @@ class CatalogItemsService(CatalogService):
         return item
 
     async def get_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
-        await self._require(actor, tenant_id, STOCK_VIEW)
-        return await self._entity(self.items, tenant_id, item_id, "item_not_found")
+        own_only = await self._require_view(actor, tenant_id)
+        item = await self._entity(self.items, tenant_id, item_id, "item_not_found")
+        if own_only and item.uploaded_by != await self._actor_user_id(actor):
+            # Foreign or legacy (NULL author) unit: do not reveal its existence (fork 6).
+            raise EntityNotFoundError("Item not found", code="item_not_found")
+        return item
 
     async def _mutable_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
         """Lock the row (``FOR UPDATE`` + ``populate_existing``) so a concurrent purchase
@@ -156,11 +190,13 @@ class CatalogItemsService(CatalogService):
     async def list_items(
         self, actor: int, tenant_id: UUID, product_id: UUID
     ) -> ScopedPage[ProductItem]:
-        await self._require(actor, tenant_id, STOCK_VIEW)
+        own_only = await self._require_view(actor, tenant_id)
         await self._entity(self.products, tenant_id, product_id, "product_not_found")
-        return await self.items.list_filtered(
-            self._scope(tenant_id), ProductItem.product_id == product_id
-        )
+        conditions: list[Any] = [ProductItem.product_id == product_id]
+        if own_only:
+            # Author filter INSIDE the SQL window: cap/truncated stay honest.
+            conditions.append(ProductItem.uploaded_by == await self._actor_user_id(actor))
+        return await self.items.list_filtered(self._scope(tenant_id), *conditions)
 
     async def list_pending(self, actor: int, tenant_id: UUID) -> ScopedPage[ProductItem]:
         """Approval queue: unpublished AVAILABLE units of the caller's tenant."""

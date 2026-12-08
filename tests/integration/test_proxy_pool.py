@@ -584,7 +584,7 @@ _ADMIN_SLUGS = (
 async def test_head_permission_catalogue_matches_seed(session: AsyncSession) -> None:
     slugs = set((await session.scalars(text("SELECT slug FROM permissions"))).all())
     assert slugs == SEED_PERMISSION_SLUGS
-    assert len(slugs) == 37
+    assert len(slugs) == 38
     assert set((await session.scalars(text(_ADMIN_SLUGS))).all()) == SEED_PERMISSION_SLUGS
     # The superuser installer refuses to run on an incomplete catalogue: head is complete.
     await SuperuserInstaller(session, cast(Any, None))._ensure_seed()
@@ -663,9 +663,9 @@ def test_staff_permissions_revision_ring(migrated_scratch_db: tuple[str, Query])
             ("senior_moderator", "mailings.manage"),
         ]
         assert [tuple(r) for r in query(_ROLE_COUNTS)] == [
-            ("admin", 37),
-            ("moderator", 23),
-            ("senior_moderator", 24),
+            ("admin", 38),
+            ("moderator", 24),
+            ("senior_moderator", 25),
         ]
         assert {r[0] for r in query(_ADMIN_SLUGS)} == SEED_PERMISSION_SLUGS
         assert query("SELECT to_regclass('public.tenant_customers')") == [(None,)]

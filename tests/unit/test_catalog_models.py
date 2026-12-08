@@ -142,6 +142,7 @@ def test_foreign_keys() -> None:
     assert _fks(ITEMS) == {
         "fk_product_items_tenant_id_tenants": tenant_fk,
         "fk_product_items_product_id_products": (["product_id"], "products", "RESTRICT"),
+        "fk_product_items_uploaded_by_users": (["uploaded_by"], "users", "SET NULL"),
     }
 
 
@@ -176,6 +177,7 @@ def test_indexes() -> None:
         "ix_product_items_is_deleted": (["is_deleted"], False),
         "ix_product_items_tenant_id": (["tenant_id"], False),
         "ix_product_items_product_id": (["product_id"], False),
+        "ix_product_items_uploaded_by": (["uploaded_by"], False),
         "ix_product_items_purchase_pick": (["product_id", "created_at"], False),
     }
 
@@ -225,7 +227,7 @@ def test_nullable() -> None:
         "price_override_eur",
         "description_override_i18n",
     }
-    assert nullable(ITEMS) == {"description"}
+    assert nullable(ITEMS) == {"description", "uploaded_by"}
 
 
 def test_soft_delete_split() -> None:

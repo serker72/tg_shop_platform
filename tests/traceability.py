@@ -603,6 +603,21 @@ _ITEMS: tuple[Requirement, ...] = (
         "витрины через get_localized).",
     ),
     Requirement(
+        "R-III.5",
+        "Просмотр только своего стока (stock.view_own)",
+        "Право stock.view_own (группа «Сток», per-shop) даёт продавцу просмотр только "
+        "своих загруженных единиц стока: списки/пагинация и карточка по ID фильтруются "
+        "по автору (uploaded_by) в SQL, чужие и legacy-единицы отдаются как "
+        "item_not_found. stock.view или is_superuser — весь сток; удаление/экспорт и "
+        "покупательская витрина не фильтруются; uploaded_by — FK users.id "
+        "ON DELETE SET NULL, legacy NULL без бэкфилла.",
+        "Веха III stock-view-own: test_stock_view_own.py (видимость, SQL-фильтр до "
+        "окна, item_not_found, SET NULL, заполнение uploaded_by), "
+        "test_stock_view_own_migration.py (ring: право+выдачи+колонка+индекс, "
+        "guard-счётчики), test_catalog_items_service.py (OR-гейт, юнит), "
+        "test_catalog_models.py (model_check с users).",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "

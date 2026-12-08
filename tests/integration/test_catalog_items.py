@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.catalog.models import ProductItem
 from app.modules.catalog.service import CatalogService
 from app.modules.catalog.service_items import CatalogItemsService
-from app.modules.iam.models import Tenant, TenantSettings
+from app.modules.iam.models import Tenant, TenantSettings, User
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.system.models import SystemSettings
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
@@ -54,6 +54,12 @@ async def make_tenant(session: AsyncSession, *, moderation: bool = False) -> UUI
     await session.flush()
     session.add(TenantSettings(tenant_id=tenant.id))
     await session.flush()
+    # stock.view_own: upload_item resolves the actor's users.id (no silent create).
+    if (
+        await session.scalars(select(User.id).where(User.telegram_user_id == ACTOR))
+    ).one_or_none() is None:
+        session.add(User(telegram_user_id=ACTOR))
+        await session.flush()
     return tenant.id
 
 

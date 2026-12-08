@@ -231,6 +231,8 @@ class ProductItem(BusinessEntity, Base):
     (global OR tenant) at creation time. RESTRICT from products keeps SOLD history
     for IV. The partial index ``ix_product_items_purchase_pick`` serves the purchase
     selection ``ORDER BY is_fixed DESC, created_at`` over AVAILABLE published live rows.
+    ``uploaded_by`` is the uploader (staff user); ON DELETE SET NULL keeps historical
+    units after an account deletion (legacy rows stay NULL - no backfill).
     """
 
     __tablename__ = "product_items"
@@ -263,6 +265,12 @@ class ProductItem(BusinessEntity, Base):
         Uuid(as_uuid=True),
         ForeignKey("products.id", ondelete="RESTRICT"),
         nullable=False,
+        index=True,
+    )
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)

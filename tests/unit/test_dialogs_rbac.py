@@ -76,7 +76,7 @@ async def _open_card(env: Env, label: str) -> None:
 
 
 def test_permission_modules_cover_catalogue() -> None:
-    assert len(PERMISSION_NAMES) == 37
+    assert len(PERMISSION_NAMES) == 38
     assert sum(len(slugs) for slugs in MODULES.values()) == len(SEED_PERMISSIONS)
     assert set(MODULES) <= set(module_titles())
     assert all(module_of(s) == m for m, slugs in MODULES.items() for s in slugs)
@@ -85,12 +85,13 @@ def test_permission_modules_cover_catalogue() -> None:
 def test_new_slugs_grouped_by_module() -> None:
     """Milestone II feedback: products.restock / stock.* / referrals.manage (20261214_1200)."""
     assert "products.restock" in MODULES["products"]
-    assert MODULES["stock"] == ("stock.view", "stock.manage")
+    assert MODULES["stock"] == ("stock.view", "stock.manage", "stock.view_own")
     assert "referrals.manage" in MODULES["referrals"]
     assert module_titles()["stock"] == "Сток"
     assert PERMISSION_NAMES["products.restock"] == "Загрузка / пополнение товара"
     assert PERMISSION_NAMES["stock.view"] == "Просмотр стока"
     assert PERMISSION_NAMES["stock.manage"] == "Управление стоком / остатками"
+    assert PERMISSION_NAMES["stock.view_own"] == "Просмотр только своего стока"
     assert PERMISSION_NAMES["referrals.manage"] == "Управление рефералами"
 
 
@@ -210,7 +211,7 @@ async def test_multiselect_saves_exact_slugs() -> None:
     env.role_perms[role.id] = frozenset({PRODUCTS_VIEW, LOGS_VIEW})
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    assert "отмечено 2 из 37" in env.text()
+    assert "отмечено 2 из 38" in env.text()
     await env.press("✅ Просмотр товаров")  # uncheck
     await env.press("▫️ Создание товаров")  # check
     await env.press(".*Роли 0/1", regex=True)  # switch module, selection is kept
@@ -926,13 +927,14 @@ async def test_permissions_ui_shows_stock_group_and_new_slugs() -> None:
     await env.press("Права роли")
     buttons = env.buttons()
     assert "» Товары 0/5" in buttons
-    assert "Сток 0/2" in buttons
+    assert "Сток 0/3" in buttons
     assert "Рефералы 0/2" in buttons
     assert "▫️ Загрузка / пополнение товара" in buttons  # products is the default module
-    await env.press(r".*Сток \d/2", regex=True)
+    await env.press(r".*Сток \d/3", regex=True)
     buttons = env.buttons()
     assert "▫️ Просмотр стока" in buttons
     assert "▫️ Управление стоком / остатками" in buttons
+    assert "▫️ Просмотр только своего стока" in buttons
     await env.press(r".*Рефералы \d/2", regex=True)
     buttons = env.buttons()
     assert "▫️ Просмотр рефералов" in buttons
