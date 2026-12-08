@@ -45,7 +45,6 @@ async def _seed(
                 url_hash=uuid4().hex,
                 purpose="userbot",
                 max_bindings=1,
-                reserved_by=ids["session"],
             )
         )
         await session.flush()
@@ -85,12 +84,10 @@ async def test_release_onboarding_tombstones_and_frees_proxy(clean_db: AsyncEngi
             {"i": ids["session"]},
         )
         proxy = (
-            await conn.execute(
-                text("SELECT status, reserved_by FROM proxies WHERE id=:i"), {"i": ids["proxy"]}
-            )
+            await conn.execute(text("SELECT status FROM proxies WHERE id=:i"), {"i": ids["proxy"]})
         ).one()
     assert deleted is True
-    assert proxy[0] == "active" and proxy[1] is None
+    assert proxy[0] == "active"
 
 
 async def test_cleanup_abandoned_with_injected_clock(clean_db: AsyncEngine) -> None:

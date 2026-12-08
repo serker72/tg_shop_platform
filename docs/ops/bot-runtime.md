@@ -34,18 +34,21 @@
 - `proxies.max_bindings` — ёмкость прокси (CHECK `>= 1`; для `userbot` CHECK строго `= 1`).
   Новые строки получают default 1; миграция backfill существующих строк — `max_bindings=20`
   (действовавший лимит), привязки `bots.proxy_id` не сбрасываются.
-- Резервирование userbot (вариант А, маркер `proxies.reserved_by UUID NULL`):
-  `ProxyPoolService.reserve_userbot_proxy(owner_id, actor)` атомарно захватывает свободный
-  ACTIVE userbot-прокси (`SELECT … WHERE purpose='userbot' AND status='active' AND
-  reserved_by IS NULL AND NOT is_deleted ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-  затем `reserved_by=<owner_id>`). Конкурентные захваты дают ровно один успех.
-- `release_userbot_proxy` (освобождение/удаление сессии) и `ban` снимают `reserved_by`;
-  освобождение переводит прокси в `quarantine` БЕЗ автоактивации: плановый `rehabilitate`
-  работает только со `store_bot`, вернуть userbot-прокси в ACTIVE можно лишь вручную.
-  В вехе III маркер заменяется на `tenant_userbot_sessions.proxy_id UNIQUE` (task-03 III).
-- Редактирование в панели: смена `purpose` у занятого прокси (живые боты или `reserved_by`)
-  запрещена; уменьшение `max_bindings` ниже фактической занятости запрещено. Все операции —
-  с серверной проверкой `proxies.manage`.
+- Резервирование userbot (W6 cutover: источник истины — живая сессия, маркер
+  `proxies.reserved_by` удалён ревизией `proxy_reserved_by_cutover`):
+  `UserbotService.start_onboarding` атомарно захватывает свободный ACTIVE userbot-прокси
+  (`SELECT … WHERE purpose='userbot' AND status='active' AND NOT EXISTS(живая сессия)
+  AND NOT is_deleted ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`) и создаёт строку
+  `tenant_userbot_sessions`. Занятость = наличие живой сессии; partial UNIQUE
+  `uq_tenant_userbot_sessions_proxy_id WHERE NOT is_deleted` — финальный гарант 1:1.
+  Конкурентные захваты дают ровно один успех.
+- Освобождение (`revoke_session`/tombstone сессии) и `ban` занятого userbot-прокси
+  (tombstone сессии + `quarantine`, Q5-A) переводят прокси в `quarantine` БЕЗ автоактивации:
+  плановый `rehabilitate` работает только со `store_bot`, вернуть userbot-прокси в ACTIVE
+  можно лишь вручную. Legacy `reserve_userbot_proxy`/`release_userbot_proxy` удалены.
+- Редактирование в панели: смена `purpose` у занятого прокси (живые боты или живая
+  userbot-сессия) запрещена; уменьшение `max_bindings` ниже фактической занятости запрещено.
+  Все операции — с серверной проверкой `proxies.manage`.
 - Нет свободного ACTIVE-прокси -> `NoProxyAvailableError` (бот не запускается).
 - Логи, ошибки и `repr` показывают только `scheme://host:port` (`mask_proxy_url`).
 

@@ -13,7 +13,7 @@ import random
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,7 +90,6 @@ class UserbotService:
             proxy is None
             or proxy.purpose != PROXY_PURPOSE_USERBOT
             or proxy.status != PROXY_STATUS_ACTIVE
-            or proxy.reserved_by is not None
             or await self._repo.session_by_proxy(proxy_id) is not None
         ):
             raise DomainError("No free userbot proxy", code="no_proxy_available")
@@ -101,9 +100,6 @@ class UserbotService:
             created_by_tg_id=actor_tg_id,
         )
         await self._repo.add(row)
-        # Dual-write of the legacy marker until reserved_by is dropped (task-13a
-        # transfer completes with the Master Bot onboarding increment).
-        proxy.reserved_by = row.id
         await self._session.flush()
         return row
 
@@ -120,7 +116,7 @@ class UserbotService:
             existing.last_error = None
             await self._session.flush()
             return existing
-        proxy = await self._proxies.reserve_userbot(uuid4())
+        proxy = await self._proxies.reserve_userbot()
         if proxy is None:
             raise DomainError("No free userbot proxy", code="no_proxy_available")
         row = UserbotSession(
@@ -130,7 +126,6 @@ class UserbotService:
             created_by_tg_id=actor_tg_id,
         )
         await self._repo.add(row)
-        proxy.reserved_by = row.id
         await self._session.flush()
         return row
 
@@ -142,9 +137,6 @@ class UserbotService:
         for row in await self._repo.abandoned_sessions(tenant_id, cutoff):
             row.is_deleted = True
             row.is_active = False
-            proxy = await self._proxies.get(row.proxy_id, for_update=True)
-            if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
-                proxy.reserved_by = None
             freed += 1
             _log.info(
                 "userbot_cleanup_abandoned",
@@ -163,9 +155,6 @@ class UserbotService:
             return
         row.is_deleted = True
         row.is_active = False
-        proxy = await self._proxies.get(row.proxy_id, for_update=True)
-        if proxy is not None and proxy.status == PROXY_STATUS_ACTIVE:
-            proxy.reserved_by = None
         _log.info(
             "userbot_release_onboarding",
             session_id=str(session_id),
@@ -206,7 +195,6 @@ class UserbotService:
         await self._repo.pause_all(session_id)
         proxy = await self._proxies.get(row.proxy_id, for_update=True)
         if proxy is not None:
-            proxy.reserved_by = None
             proxy.status = PROXY_STATUS_QUARANTINE
             proxy.last_ban_at = self._clock()
         await self._session.flush()

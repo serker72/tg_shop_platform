@@ -134,7 +134,6 @@ async def _seed(engine: AsyncEngine) -> dict[str, Any]:
                 url_hash=uuid4().hex,
                 purpose="userbot",
                 max_bindings=1,
-                reserved_by=ids["session"],
             )
         )
         await session.flush()

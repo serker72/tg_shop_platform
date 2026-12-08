@@ -154,9 +154,6 @@ class Proxy(BusinessEntity, Base):
         ),
         CheckConstraint("max_bindings >= 1", name="max_bindings_positive"),
         CheckConstraint("purpose <> 'userbot' OR max_bindings = 1", name="userbot_single_binding"),
-        CheckConstraint(
-            "purpose = 'userbot' OR reserved_by IS NULL", name="reserved_by_userbot_only"
-        ),
         # Composite FK target of tenant_userbot_sessions (proxy_id, proxy_purpose).
         UniqueConstraint("id", "purpose", name="uq_proxies_id_purpose"),
     )
@@ -178,8 +175,6 @@ class Proxy(BusinessEntity, Base):
     #: Per-proxy capacity; the effective limit is LEAST(PROXY_MAX_BOTS_PER_IP, max_bindings).
     #: userbot proxies are strictly 1 (DB CHECK ``ck_proxies_userbot_single_binding``).
     max_bindings: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
-    #: userbot reservation marker (owner id); replaced by a sessions FK in milestone III.
-    reserved_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
 
     def __repr__(self) -> str:
         # Never include ``url`` / ``url_hash``: the URL carries the proxy credentials.

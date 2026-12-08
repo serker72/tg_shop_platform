@@ -547,9 +547,6 @@ class ProxyPoolService:
             if quarantined:
                 proxy.status = PROXY_STATUS_QUARANTINE
                 proxy.last_ban_at = now
-                if proxy.purpose == PROXY_PURPOSE_USERBOT:
-                    # Defensive (the guard above excludes userbots): never keep a marker.
-                    proxy.reserved_by = None
                 released = await self._repo.release_bots(proxy_id)
             await self._session.flush()
             await self._audit(
@@ -586,16 +583,16 @@ class ProxyPoolService:
     async def require_manage(self, actor: int) -> None:
         await self._require(actor)
 
-    def _summary(self, proxy: Proxy, count: int) -> ProxySummary:
+    def _summary(self, proxy: Proxy, count: int, *, reserved: bool = False) -> ProxySummary:
         userbot = proxy.purpose == PROXY_PURPOSE_USERBOT
-        reserved = proxy.reserved_by is not None
+        # W6 cutover: userbot occupancy is a LIVE session (sessions FK), not a marker.
         return ProxySummary(
             id=proxy.id,
             label=proxy.label,
             masked_url=mask_proxy_url(proxy.url),
             version=ProxyVersion(proxy.status, proxy.updated_at),
             strike_count=proxy.strike_count,
-            # userbot occupancy is the reservation marker (0/1), not the bot COUNT.
+            # userbot occupancy is the live-session flag (0/1), not the bot COUNT.
             bot_count=(1 if reserved else 0) if userbot else count,
             bot_limit=(
                 1 if userbot else min(self._settings.proxy_max_bots_per_ip, proxy.max_bindings)
@@ -608,14 +605,19 @@ class ProxyPoolService:
 
     async def list_proxies(self, actor: int) -> list[ProxySummary]:
         await self._require(actor)
-        return [self._summary(proxy, count) for proxy, count in await self._repo.list_with_load()]
+        rows = await self._repo.list_with_load()
+        # W6 cutover: one batch query for live userbot sessions (no N+1).
+        busy = await self._repo.userbot_busy_ids([proxy.id for proxy, _ in rows])
+        return [self._summary(proxy, count, reserved=proxy.id in busy) for proxy, count in rows]
 
     async def get_proxy(self, proxy_id: UUID, actor: int) -> ProxySummary:
         await self._require(actor)
         row = await self._repo.get_with_load(proxy_id)
         if row is None:
             raise EntityNotFoundError("Proxy not found", code=PROXY_NOT_FOUND)
-        return self._summary(*row)
+        proxy, count = row
+        busy = await self._repo.userbot_busy_ids([proxy.id])
+        return self._summary(proxy, count, reserved=proxy.id in busy)
 
     @staticmethod
     def _check_version(proxy: Proxy, expected: ProxyVersion | None) -> None:
@@ -687,7 +689,8 @@ class ProxyPoolService:
             if target_purpose not in PROXY_PURPOSES:
                 raise ValidationError("Unknown proxy purpose", code=INVALID_PROXY_PURPOSE)
             if target_purpose != proxy.purpose and (
-                proxy.reserved_by is not None or await self._repo.bot_count(proxy_id) > 0
+                bool(await self._repo.userbot_busy_ids([proxy_id]))
+                or await self._repo.bot_count(proxy_id) > 0
             ):
                 raise DomainError("Proxy is in use", code=PROXY_IN_USE)
             if target_purpose == PROXY_PURPOSE_USERBOT:
@@ -717,48 +720,6 @@ class ProxyPoolService:
                 actor=actor,
             )
 
-    async def reserve_userbot_proxy(self, owner_id: UUID, actor: int) -> UUID:
-        """Atomically reserve a free ACTIVE userbot proxy (1:1, marker variant A).
-
-        ``FOR UPDATE SKIP LOCKED`` in the repository: parallel reservations of the same
-        proxy never both succeed. Milestone III replaces the marker with a sessions FK.
-        """
-        await self._require(actor)
-        async with self._transaction():
-            proxy = await self._repo.reserve_userbot(owner_id)
-            if proxy is None:
-                raise NoProxyAvailableError("No free userbot proxy")
-            await self._audit("proxy.reserve", proxy, {"owner_id": str(owner_id)}, actor=actor)
-        return proxy.id
-
-    async def release_userbot_proxy(
-        self, proxy_id: UUID, actor: int, *, expected: ProxyVersion | None = None
-    ) -> None:
-        """Release the reservation: marker cleared, quarantine, NO automatic re-activation.
-
-        Without a marker this is a no-op regardless of status: a manual BANNED stays
-        banned (R-II.14), an ACTIVE free proxy is not quarantined by a stray release.
-        """
-        await self._require(actor)
-        async with self._transaction():
-            proxy = await self._locked_proxy(proxy_id)
-            self._check_version(proxy, expected)
-            if proxy.purpose != PROXY_PURPOSE_USERBOT:
-                raise ValidationError("Proxy is not a userbot proxy", code=INVALID_PROXY_PURPOSE)
-            if proxy.reserved_by is None:
-                return
-            owner = proxy.reserved_by
-            proxy.reserved_by = None
-            proxy.status = PROXY_STATUS_QUARANTINE
-            proxy.last_ban_at = self._clock()
-            await self._session.flush()
-            await self._audit(
-                "proxy.release",
-                proxy,
-                {"owner_id": str(owner) if owner is not None else None},
-                actor=actor,
-            )
-
     async def ban(
         self, proxy_id: UUID, actor: int, *, expected: ProxyVersion | None = None
     ) -> tuple[UUID, ...]:
@@ -773,8 +734,15 @@ class ProxyPoolService:
             proxy.status = PROXY_STATUS_BANNED
             proxy.last_ban_at = self._clock()
             if proxy.purpose == PROXY_PURPOSE_USERBOT:
-                # A banned userbot proxy loses its reservation; no auto-activation.
-                proxy.reserved_by = None
+                # W6 cutover (Q5-A): a busy userbot proxy is released like revoke -
+                # tombstone the live session and QUARANTINE (no auto-activation).
+                from app.modules.userbot.repository import UserbotRepository
+
+                session_row = await UserbotRepository(self._session).session_by_proxy(proxy_id)
+                if session_row is not None:
+                    session_row.is_deleted = True
+                    session_row.is_active = False
+                    proxy.status = PROXY_STATUS_QUARANTINE
             released = await self._repo.release_bots(proxy_id)
             await self._session.flush()
             await self._audit(

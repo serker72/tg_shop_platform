@@ -61,7 +61,6 @@ async def _seed(engine: AsyncEngine, *, mailings: int = 1) -> dict[str, Any]:
                 url_hash=uuid4().hex,
                 purpose="userbot",
                 max_bindings=1,
-                reserved_by=ids["session"],
             )
         )
         await session.flush()
@@ -407,7 +406,7 @@ async def test_revoke_session_releases_proxy_to_quarantine(
     async with clean_db.connect() as conn:
         proxy = (
             await conn.execute(
-                text("SELECT status, reserved_by FROM proxies WHERE id = :i"),
+                text("SELECT status FROM proxies WHERE id = :i"),
                 {"i": ids["proxy"]},
             )
         ).one()
@@ -418,7 +417,7 @@ async def test_revoke_session_releases_proxy_to_quarantine(
         paused = await conn.scalar(
             text("SELECT count(*) FROM userbot_mailings WHERE status = 'PAUSED'")
         )
-    assert proxy[0] == "quarantine" and proxy[1] is None
+    assert proxy[0] == "quarantine"
     assert deleted is True
     assert paused == 2
 

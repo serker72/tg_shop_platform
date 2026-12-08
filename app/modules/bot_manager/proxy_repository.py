@@ -148,11 +148,13 @@ class ProxyRepository:
         )
         return tuple(sorted((await self._session.scalars(stmt)).all()))
 
-    async def reserve_userbot(self, owner_id: UUID) -> Proxy | None:
+    async def reserve_userbot(self) -> Proxy | None:
         """Atomically claim a free ACTIVE userbot proxy (``FOR UPDATE SKIP LOCKED``).
 
-        The row lock is held until the service commits, so parallel reservations of the
-        same proxy never both succeed; ``SKIP LOCKED`` moves contenders to the next row.
+        W6 cutover: occupancy is the LIVE session (partial UNIQUE on
+        ``tenant_userbot_sessions.proxy_id``), not a marker column. The row lock is
+        held until the service commits the session row, so parallel reservations of
+        the same proxy never both succeed; ``SKIP LOCKED`` moves contenders on.
         """
         from app.modules.userbot.models import UserbotSession
 
@@ -166,7 +168,6 @@ class ProxyRepository:
             .where(
                 Proxy.purpose == PROXY_PURPOSE_USERBOT,
                 Proxy.status == PROXY_STATUS_ACTIVE,
-                Proxy.reserved_by.is_(None),
                 ~bound,
                 Proxy.is_deleted.is_(false()),
             )
@@ -175,12 +176,18 @@ class ProxyRepository:
             .with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
         )
-        proxy = (await self._session.scalars(stmt)).first()
-        if proxy is None:
-            return None
-        proxy.reserved_by = owner_id
-        await self._session.flush()
-        return proxy
+        return (await self._session.scalars(stmt)).first()
+
+    async def userbot_busy_ids(self, proxy_ids: list[UUID]) -> set[UUID]:
+        """W6 cutover: proxies with a LIVE userbot session (one batch query, no N+1)."""
+        if not proxy_ids:
+            return set()
+        from app.modules.userbot.models import UserbotSession
+
+        stmt = select(UserbotSession.proxy_id).where(
+            UserbotSession.proxy_id.in_(proxy_ids), UserbotSession.is_deleted.is_(false())
+        )
+        return set((await self._session.scalars(stmt)).all())
 
     async def rehabilitate(self, banned_before: datetime) -> int:
         """Idempotent: ``store_bot`` quarantine older than ``banned_before`` -> active.

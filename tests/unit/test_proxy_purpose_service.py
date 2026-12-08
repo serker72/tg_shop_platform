@@ -50,7 +50,6 @@ def _proxy(**values: Any) -> Proxy:
         "updated_at": _MOMENT,
         "purpose": PROXY_PURPOSE_STORE_BOT,
         "max_bindings": 20,
-        "reserved_by": None,
     }
     defaults.update(values)
     return Proxy(**defaults)
@@ -71,13 +70,12 @@ def test_store_effective_limit_is_least(max_bots: int, max_bindings: int, expect
     )
 
 
-def test_userbot_occupancy_is_the_reservation_marker() -> None:
+def test_userbot_occupancy_is_the_live_session_flag() -> None:
+    # W6 cutover: occupancy comes from the live-session flag (sessions FK), not a marker.
     service = _service()
     free = service._summary(_proxy(purpose=PROXY_PURPOSE_USERBOT, max_bindings=1), 7)
     assert (free.bot_count, free.bot_limit, free.reserved) == (0, 1, False)
-    busy = service._summary(
-        _proxy(purpose=PROXY_PURPOSE_USERBOT, max_bindings=1, reserved_by=uuid4()), 7
-    )
+    busy = service._summary(_proxy(purpose=PROXY_PURPOSE_USERBOT, max_bindings=1), 7, reserved=True)
     assert (busy.bot_count, busy.bot_limit, busy.reserved) == (1, 1, True)
 
 
@@ -104,7 +102,7 @@ async def test_add_rejects_invalid_capacity_before_touching_db(
 
 
 async def test_register_strike_never_punishes_userbot(monkeypatch: pytest.MonkeyPatch) -> None:
-    proxy = _proxy(purpose=PROXY_PURPOSE_USERBOT, max_bindings=1, reserved_by=uuid4())
+    proxy = _proxy(purpose=PROXY_PURPOSE_USERBOT, max_bindings=1)
 
     async def fake_get(self: Any, proxy_id: Any, *, for_update: bool = False) -> Proxy:
         return proxy
@@ -123,5 +121,4 @@ async def test_register_strike_never_punishes_userbot(monkeypatch: pytest.Monkey
     assert result.applied is False
     assert proxy.status == "active"
     assert proxy.strike_count == 0
-    assert proxy.reserved_by is not None
     session.commit.assert_awaited_once()

@@ -48,7 +48,6 @@ async def _seed(
                 url_hash=uuid4().hex,
                 purpose="userbot",
                 max_bindings=1,
-                reserved_by=ids["session"],
             )
         )
         await session.flush()

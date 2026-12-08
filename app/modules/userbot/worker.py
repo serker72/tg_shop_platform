@@ -476,7 +476,6 @@ async def _settle(
             session_row.last_error = outcome.last_error
             proxy = await ProxyRepository(session).get(session_row.proxy_id, for_update=True)
             if proxy is not None:
-                proxy.reserved_by = None
                 proxy.status = PROXY_STATUS_QUARANTINE
                 proxy.last_ban_at = datetime.now(UTC)
             await session.flush()

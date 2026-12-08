@@ -134,7 +134,6 @@ async def _seed(engine: AsyncEngine, *, with_session: bool = True) -> dict[str, 
                 url_hash=uuid4().hex,
                 purpose="userbot",
                 max_bindings=1,
-                reserved_by=ids["session"] if with_session else None,
             )
         )
         await session.flush()
@@ -444,7 +443,7 @@ async def test_reonboarding_same_proxy_after_revoke(
         await ub.on_revoke(AsyncMock(), None, manager)
     async with clean_db.begin() as conn:
         await conn.execute(
-            text("UPDATE proxies SET status = 'active', reserved_by = NULL WHERE id = :i"),
+            text("UPDATE proxies SET status = 'active' WHERE id = :i"),
             {"i": ids["proxy"]},
         )
     async with async_sessionmaker(clean_db, expire_on_commit=False)() as session:
@@ -550,8 +549,8 @@ async def test_expired_code_and_no_proxy(
         manager.dialog_data["session_id"] = ids["session"].hex
         await ub.on_code(AsyncMock(), None, manager, "12345")
         manager.switch_to.assert_awaited_with(UserbotSG.session_card)
-    async with clean_db.begin() as conn:
-        await conn.execute(text("UPDATE proxies SET reserved_by = gen_random_uuid()"))
+    # W6 cutover: the live session already occupies the only userbot proxy, so a
+    # fresh onboarding (different phone, no incomplete reuse) finds no free proxy.
     async with container() as request:
         manager = _manager(request, ids["tenant"])
         await ub.on_phone(AsyncMock(), None, manager, "+79990000000")
