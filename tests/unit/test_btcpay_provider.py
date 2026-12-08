@@ -21,7 +21,7 @@ from app.modules.billing.providers.base import (
 )
 from app.modules.billing.providers.btcpay import STATUS_MAP, BTCPayProvider
 
-pytestmark = pytest.mark.req("R-III.2")
+pytestmark = pytest.mark.req("R-III.2", "S-III.2")
 
 
 def _provider(handler: Any) -> BTCPayProvider:

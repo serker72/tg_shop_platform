@@ -70,6 +70,10 @@ ACTOR = 777101
 
 
 async def _seed(engine: AsyncEngine) -> SimpleNamespace:
+    # W5-fix B7: self-healing for ALL tests of this file - a previously crashed
+    # run may have leaked the fixed ACTOR user (unique telegram_user_id).
+    async with engine.begin() as connection:
+        await connection.execute(delete(IamUser).where(IamUser.telegram_user_id == ACTOR))
     async with AsyncSession(engine, expire_on_commit=False) as session:
         tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
         session.add(tenant)
@@ -359,9 +363,6 @@ async def test_preview_button_click_via_real_dispatcher_and_dishka(engine: Async
     from app.entrypoints.master_bot.menu import build_menu_router
     from app.shared_kernel.presentation.aiogram_dialog_ids import install_unique_intent_ids
 
-    # self-healing: a previously crashed run may have leaked the fixed ACTOR user
-    async with engine.begin() as connection:
-        await connection.execute(delete(IamUser).where(IamUser.telegram_user_id == ACTOR))
     ns = await _seed(engine)
     async with AsyncSession(engine) as session:
         tomb = Product(
@@ -403,7 +404,7 @@ async def test_preview_button_click_via_real_dispatcher_and_dishka(engine: Async
     async def _open(message: Message, dialog_manager: DialogManager) -> None:
         await dialog_manager.start(
             _PreviewSG.preview,
-            data={"tenant_id": str(ns.tenant_id)},
+            data={tg_mailings.START_DATA_TENANT_KEY: str(ns.tenant_id)},
             mode=StartMode.RESET_STACK,
         )
 

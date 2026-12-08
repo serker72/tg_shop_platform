@@ -10,6 +10,7 @@ append-only guards, S5 and tenant isolation.
 from __future__ import annotations
 
 import asyncio
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,6 +20,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import asyncpg as pg_asyncpg
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -411,9 +413,20 @@ async def test_explain_purchase_pick_index(
 async def test_explain_purchase_pick_index_generic_plan(
     maker: async_sessionmaker[AsyncSession], clean_db: AsyncEngine
 ) -> None:
-    """W5 п.17в: the partial index is chosen even under a GENERIC plan with bind
-    parameters (W3 pattern: PREPARE + force_generic_plan + EXPLAIN EXECUTE)."""
+    """W5-fix B2: the REAL purchase_pick_stmt compiled with bind parameters
+    ($1.. via the asyncpg numeric_dollar dialect) is PREPAREd under
+    force_generic_plan - no hand-written SQL copy. Both the finite
+    (FOR UPDATE SKIP LOCKED) and unlimited (LIMIT 1) variants must pick
+    ``ix_product_items_purchase_pick``."""
     seed = await _seed(maker, units=20)
+    dialect = cast(Any, pg_asyncpg).dialect()
+    variants = (
+        ("pick_finite", purchase_pick_stmt(seed.tenant_id, seed.product_id, 2, is_unlimited=False)),
+        (
+            "pick_unlimited",
+            purchase_pick_stmt(seed.tenant_id, seed.product_id, 1, is_unlimited=True),
+        ),
+    )
     # one raw connection (NullPool): SET/PREPARE/EXPLAIN share the same session
     async with clean_db.connect() as connection:
         await connection.execute(text("ANALYZE product_items"))
@@ -421,24 +434,34 @@ async def test_explain_purchase_pick_index_generic_plan(
         await connection.execute(text("SET enable_bitmapscan = off"))
         await connection.execute(text("SET enable_sort = off"))
         await connection.execute(text("SET plan_cache_mode = force_generic_plan"))
-        await connection.execute(
-            text(
-                "PREPARE pick_q(uuid,uuid,int) AS SELECT id FROM product_items "
-                "WHERE tenant_id=$1 AND product_id=$2 AND status='AVAILABLE' "
-                "AND is_published AND is_active IS TRUE AND NOT is_deleted "
-                "ORDER BY is_fixed DESC, created_at ASC LIMIT $3 FOR UPDATE SKIP LOCKED"
-            )
-        )
-        rows = (
-            await connection.execute(
-                text(  # noqa: S608 - test-only EXPLAIN of a fixed statement
-                    f"EXPLAIN EXECUTE pick_q('{seed.tenant_id}','{seed.product_id}',2)"
-                )
-            )
-        ).all()
-    plan = "\n".join(str(row[0]) for row in rows)
-    assert "Index Scan" in plan, plan
-    assert "ix_product_items_purchase_pick" in plan, plan
+        for name, stmt in variants:
+            compiled = stmt.compile(dialect=dialect)
+            sql = str(compiled)
+            order = cast(list[str], compiled.positiontup)
+            params = compiled.construct_params()
+            # The partial-index predicate prover cannot imply status='AVAILABLE'
+            # from a generic $n bind (W3 lesson): inline ONLY the status literal,
+            # every other parameter stays a real bind under force_generic_plan.
+            literal = {p for p in order if p.startswith("status")}
+            binds_left = [p for p in order if p not in literal]
+            repl = {
+                i: (f"'{params[p]}'" if p in literal else f"${binds_left.index(p) + 1}")
+                for i, p in enumerate(order, start=1)
+            }
+
+            def _sub(m: re.Match[str], _repl: dict[int, str] = repl) -> str:
+                return _repl[int(m.group(1))]
+
+            sql = re.sub(r"\$(\d+)", _sub, sql)
+            types = ",".join(compiled.binds[p].type.compile(dialect) for p in binds_left)
+            args = ",".join(f"'{params[p]}'" for p in binds_left)
+            await connection.execute(text(f"PREPARE {name}({types}) AS {sql}"))  # noqa: S608
+            rows = (
+                await connection.execute(text(f"EXPLAIN EXECUTE {name}({args})"))  # noqa: S608
+            ).all()
+            plan = "\n".join(str(row[0]) for row in rows)
+            assert "Index Scan" in plan, plan
+            assert "ix_product_items_purchase_pick" in plan, plan
 
 
 async def test_s5_click_log_failure_does_not_break_purchase(

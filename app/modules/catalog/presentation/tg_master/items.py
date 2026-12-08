@@ -581,7 +581,8 @@ async def _name_error(message: Message, widget: Any, manager: DialogManager, err
 async def _drop_preview_and_timers(manager: DialogManager) -> None:
     """Single cleanup effect (W5 п.13а): drop the preview message and cancel album
     timers bound to this manager so no background switch hits a closed context.
-    Shared by all three cleanup paths (back/cancel, upload-nav, reset registry)."""
+    Shared by TWO paths (back/cancel, upload-nav); the reset path is a separate
+    chat-scoped variant (RESET_STACK: the manager is already new)."""
     with suppress(TelegramAPIError, KeyError):
         await _delete_preview(manager)
     for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:

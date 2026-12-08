@@ -198,6 +198,12 @@ def test_redelivery_batch_limit_env_knob(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("ORDERS_REDELIVERY_BATCH_LIMIT", "0")
     with pytest.raises(ValueError):
         Settings(_env_file=None)
+    # W5-fix B8: the knob's upper bound is tied to the scan window constant
+    from app.core.config import OrdersSettings
+
+    field = OrdersSettings.model_fields["redelivery_batch_limit"]
+    le = next(meta.le for meta in field.metadata if hasattr(meta, "le"))
+    assert le == orders_tasks.REDELIVERY_SCAN_WINDOW
 
 
 def test_redelivery_budget_constants() -> None:

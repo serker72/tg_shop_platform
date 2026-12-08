@@ -83,6 +83,11 @@ def _error_sqlstate(error: DBAPIError) -> str | None:
     return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
 
 
+def _log_teardown_retry(attempt: int, sqlstate: str | None) -> None:
+    """W5-fix B8: the retry warning, extracted so a unit test can assert it (capsys)."""
+    _log.warning("clean_db_teardown_retry", attempt=attempt, sqlstate=sqlstate)
+
+
 ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = ROOT / "alembic.ini"
 
@@ -294,9 +299,7 @@ async def clean_db(
             retryable = _error_sqlstate(error) in _TEARDOWN_RETRY_SQLSTATES
             if attempt >= CLEAN_DB_TEARDOWN_ATTEMPTS or not retryable:
                 raise
-            _log.warning(
-                "clean_db_teardown_retry", attempt=attempt, sqlstate=_error_sqlstate(error)
-            )
+            _log_teardown_retry(attempt, _error_sqlstate(error))
             await asyncio.sleep(0.2 * attempt)
 
 

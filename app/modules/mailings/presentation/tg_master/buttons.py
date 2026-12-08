@@ -21,6 +21,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 from app.modules.iam.presentation.tg_master.common import load_tenant
 from app.modules.mailings.models import BUTTON_TYPE_LINK, MAILING_BUTTON_TYPES
+from app.modules.mailings.presentation.tg_master.mailings import START_DATA_TENANT_KEY
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG
 from app.modules.mailings.service import MailingService
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
@@ -47,7 +48,7 @@ def _uuid(value: object) -> UUID:
 
 def _tenant(manager: DialogManager) -> UUID:
     data = manager.start_data
-    return _uuid(data.get("tenant_id") if isinstance(data, dict) else None)
+    return _uuid(data.get(START_DATA_TENANT_KEY) if isinstance(data, dict) else None)
 
 
 async def _service(manager: DialogManager) -> MailingService:

@@ -63,7 +63,8 @@ def purchase_pick_stmt(
     tenant_id: UUID, product_id: UUID, quantity: int, *, is_unlimited: bool
 ) -> Select[Any]:
     """The unit-selection statement (EXPLAIN-tested against
-    ``ix_product_items_purchase_pick``, task-04 F4).
+    ``ix_product_items_purchase_pick``, task-04 F4). The generic-plan EXPLAIN
+    test compiles THIS statement with bind params (W5-fix B2: no SQL copy).
 
     Finite: ``FOR UPDATE SKIP LOCKED LIMIT N`` + ``populate_existing`` (a locked
     row must overwrite a stale identity-map object). Unlimited: plain

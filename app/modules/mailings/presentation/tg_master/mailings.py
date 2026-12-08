@@ -14,7 +14,7 @@ import re
 import time
 from collections import OrderedDict
 from html import escape
-from typing import Any, cast
+from typing import Any, Final, cast
 from uuid import UUID, uuid4
 
 import structlog
@@ -67,6 +67,9 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
 )
 
 PAGE_SIZE = 8
+#: start_data key carrying the shop tenant id into the mailing dialogs (W5-fix A3:
+#: single source for both readers here/buttons.py and the integration harness).
+START_DATA_TENANT_KEY: Final = "tenant_id"
 #: Round 5 (review): cap the shown current text so the prompt (+notice) stays ≤4096 chars.
 TEXT_PREVIEW_LIMIT = 3500
 #: R5-a: Bot API getFile limit is 20 MB; pre-check before download (service keeps 50 MB).
@@ -133,7 +136,7 @@ def _uuid(value: object) -> UUID:
 
 def _tenant(manager: DialogManager) -> UUID:
     data = manager.start_data
-    return _uuid(data.get("tenant_id") if isinstance(data, dict) else None)
+    return _uuid(data.get(START_DATA_TENANT_KEY) if isinstance(data, dict) else None)
 
 
 async def _service(manager: DialogManager) -> MailingService:

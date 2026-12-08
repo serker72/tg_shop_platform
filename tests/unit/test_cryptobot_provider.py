@@ -30,7 +30,7 @@ from app.modules.billing.providers.cryptobot import (
 )
 from app.modules.billing.topup import build_provider
 
-pytestmark = pytest.mark.req("R-III.2")
+pytestmark = pytest.mark.req("R-III.2", "S-III.2")
 
 
 def _provider(handler: Any, *, url: str | None = None) -> CryptoBotProvider:

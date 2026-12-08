@@ -1027,6 +1027,7 @@ def build_catalog_router(
                 caption = truncate_caption(item.description) if item.description else None
                 delivered = False
                 tried_fresh = False
+                error_type: str | None = None
                 for attempt in range(3):
                     file_id = _FILE_IDS.get((bot_id, key))
                     try:
@@ -1042,26 +1043,20 @@ def build_catalog_router(
                         else:
                             sent = await bot.send_photo(message.chat.id, payload, caption=caption)
                     except TelegramRetryAfter as error:
+                        error_type = type(error).__name__
                         if attempt < 2:
                             await asyncio.sleep(error.retry_after)
                             continue
-                        _log.warning(
-                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
-                        )
                         break
                     except StorageError as error:
-                        _log.warning(
-                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
-                        )
+                        error_type = type(error).__name__
                         break
                     except TelegramAPIError as error:
+                        error_type = type(error).__name__
                         if file_id is not None and not tried_fresh:
                             _FILE_IDS.pop((bot_id, key), None)
                             tried_fresh = True
                             continue
-                        _log.warning(
-                            "purchase_delivery_failed", key=key, error_type=type(error).__name__
-                        )
                         break
                     else:
                         new_id = None
@@ -1076,6 +1071,10 @@ def build_catalog_router(
                         delivered = True
                         break
                 if not delivered:
+                    # W5-fix B3: one post-loop warning covers EVERY failure exit,
+                    # including the loop exhausting right after a stale-file_id pop
+                    # (same event name/fields as the former inline logs).
+                    _log.warning("purchase_delivery_failed", key=key, error_type=error_type)
                     all_ok = False
         return all_ok
 

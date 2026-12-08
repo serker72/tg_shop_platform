@@ -44,7 +44,7 @@ from app.shared_kernel.domain.tenant import TenantScope
 from tests.integration.conftest import Query
 from tests.integration.conftest import run_alembic as _alembic
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.4", "S-III.4")]
 
 MODEL_CHECK_SCHEMA = "model_check"
 CATALOG_ONLY_TABLES = (

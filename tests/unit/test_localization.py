@@ -6,6 +6,8 @@ import pytest
 
 from app.shared_kernel.domain.localization import get_localized
 
+pytestmark = pytest.mark.req("R-III.4", "S-III.4")
+
 
 def test_requested_language_wins() -> None:
     data = {"ru": "Товар", "en": "Product", "lv": "Prece"}

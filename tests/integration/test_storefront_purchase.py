@@ -507,7 +507,7 @@ async def test_confirm_rerender_refreshes_matching_token_ttl(
 
 
 async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes(
-    session: AsyncSession, redis_client: Any
+    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W5 п.17а: cached file_id -> RetryAfter -> sleep -> stale file_id
     (TelegramAPIError) -> pop -> fresh bytes -> success, the cache is updated.
@@ -527,6 +527,13 @@ async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes
     assert storage.get.await_count == 1
     assert storefront_catalog._FILE_IDS[(BOT_ID, media_key)] == "FILE-1"
     storage.get.reset_mock()
+    # W5-fix B6: no real ~1s sleep; the RetryAfter value itself stays production-true
+    sleeps: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)  # catalog.asyncio IS asyncio
     bot.send_photo.side_effect = [
         TelegramRetryAfter(
             method=SendMessage(chat_id=1, text="x"),
@@ -546,6 +553,7 @@ async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes
     edits = _only(bot, EditMessageText)
     assert edits and "Покупка выполнена!" in edits[-1].text
     assert storefront_catalog._FILE_IDS[(BOT_ID, media_key)] == "FILE-3"
+    assert sleeps == [1]  # RetryAfter honoured without a real sleep
 
 
 async def test_delivery_stale_file_id_exhaustion_warns(
@@ -597,7 +605,75 @@ async def test_text_filters_fail_open_on_redis_outage_prompts_fail_closed(
     sent = _only(bot, SendMessage)
     assert all("Попробуйте позже" not in (method.text or "") for method in sent)
     assert any(entry["event"] == "topup_input_filter_redis_failed" for entry in logs)
+    # W5-fix A6: the txid filter logs its own fail-open event as well
+    assert any(entry["event"] == "topup_txid_filter_redis_failed" for entry in logs)
     # the explicit prompt button still answers with a clear fail-closed message
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Попробуйте позже."
+
+
+async def test_delivery_loop_exhaustion_after_stale_pop_warns(
+    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W5-fix B3: RetryAfter x2, then TelegramAPIError on the cached file_id at
+    the LAST attempt (pop + continue exhausts the loop) must still warn."""
+    seed = await _seed(session, unlimited=True)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)  # catalog.asyncio IS asyncio
+    bot.send_photo.side_effect = [
+        TelegramRetryAfter(
+            method=SendMessage(chat_id=1, text="x"),
+            message="Too Many Requests: retry after 1",
+            retry_after=1,
+        ),
+        TelegramRetryAfter(
+            method=SendMessage(chat_id=1, text="x"),
+            message="Too Many Requests: retry after 1",
+            retry_after=1,
+        ),
+        TelegramBadRequest(
+            method=SendMessage(chat_id=1, text="x"),
+            message="Bad Request: wrong file identifier",
+        ),
+    ]
+    with capture_logs() as logs:
+        await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
+        await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    warnings = [entry for entry in logs if entry["event"] == "purchase_delivery_failed"]
+    assert warnings and warnings[-1]["error_type"] == "TelegramBadRequest"
+    edits = _only(bot, EditMessageText)
+    assert edits and "Оплата прошла, но товар не доставлен" in edits[-1].text
+
+
+async def test_unknown_purchase_error_code_uses_unified_text(
+    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W5-fix B5: an UNKNOWN DomainError code hits the else branch of
+    _purchase_failure with the unified comma msgid."""
+    from app.modules.orders.service import PurchaseService
+    from app.shared_kernel.domain.exceptions import DomainError
+
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+
+    async def _boom(*_a: Any, **_k: Any) -> Any:
+        raise DomainError("mystery", code="totally_unknown_code")
+
+    monkeypatch.setattr(PurchaseService, "purchase", _boom)
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Покупка не удалась, попробуйте позже."
+    assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    assert await session.scalar(select(Balance.amount)) == Decimal("100.00")

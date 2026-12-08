@@ -592,6 +592,37 @@ async def test_cooldown_same_phone_blocks_repeat(
         m2.switch_to.assert_awaited_with(UserbotSG.code_input)
 
 
+async def test_repeat_code_request_overwrites_login_hash_and_refreshes_ttl(
+    container: AsyncContainer,
+    clean_db: AsyncEngine,
+    redis: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """W5-fix A5/B1: plain SET (not SETNX) - a second code request while the
+    login key is alive overwrites code_hash with the SECOND value and refreshes
+    the TTL. A different phone reuses the same incomplete session (G4) and
+    bypasses the per-phone cooldown, so the SAME Redis key is hit twice."""
+    import json
+
+    ids = await _seed(clean_db, with_session=False)
+    client = _mock_auth(monkeypatch)
+    client.send_code_request.side_effect = ["hash-1", "hash-2"]
+    async with container() as request:
+        m1 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, m1, "+79991111111")
+        session_id = UUID(m1.dialog_data["session_id"])
+        key = f"userbot:login:{session_id}"
+        raw = await redis.get(key)
+        assert json.loads(raw)["hash"] == "hash-1"
+        await redis.expire(key, 30)  # simulate an aged but still live key
+        m2 = _manager(request, ids["tenant"])
+        await ub.on_phone(AsyncMock(), None, m2, "+79992222222")
+        assert m2.dialog_data["session_id"] == session_id.hex  # same row/key
+        raw = await redis.get(key)
+        assert json.loads(raw)["hash"] == "hash-2"  # nx=True would keep hash-1
+        assert await redis.ttl(key) > 30  # TTL refreshed by the plain SET
+
+
 async def test_hmac_cooldown_key(
     container: AsyncContainer,
     clean_db: AsyncEngine,
