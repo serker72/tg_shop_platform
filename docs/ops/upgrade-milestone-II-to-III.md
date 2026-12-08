@@ -44,8 +44,10 @@ ALTER TABLE proxies DROP COLUMN IF EXISTS reserved_by;
 было, риск низкий. Проверка на схеме II до обновления:
 
 ```sql
-SELECT p.id FROM proxies p WHERE p.reserved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tenant_userbot_sessions s WHERE s.proxy_id = p.id AND NOT s.is_deleted);
+SELECT id, purpose FROM proxies WHERE reserved_by IS NOT NULL;
 ```
+
+На схеме II таблицы сессий нет (создаётся в вехе III), поэтому любой заполненный reserved_by — marker-only резервация, теряемая при drop.
 
 Пусто — миграция безопасна. Есть строки — это брошенные/незавершённые
 резервации: после обновления прокси станет свободен; при необходимости

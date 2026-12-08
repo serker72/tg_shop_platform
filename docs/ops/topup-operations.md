@@ -42,8 +42,8 @@
 | `sf:topupchk:<provider>:<payment_hex>` | «Проверить оплату» (54 байта) |
 
 Legacy bare-варианты (без префикса провайдера) поддерживаются для старых
-сообщений: bare amount = btcpay, bare input = btcpay, bare hex-хвосты
-topuptxid/topupchk распознаются по формату.
+сообщений: bare amount = btcpay, bare input = btcpay, bare hex-хвост
+topupchk распознаётся по формату.
 
 ## Redis-ключи (паттерны и TTL)
 
@@ -51,7 +51,7 @@ topuptxid/topupchk распознаются по формату.
 |---|---|---|---|
 | in-flight | `topup:inflight:<bot>:<customer>` | 120 с | SETNX owned-uuid + compare_and_delete, fail-closed: один активный сценарий пополнения на клиента |
 | ввод суммы | `topup:input:<bot>:<customer>` | 300 с | set + refresh, GETDEL one-shot |
-| ввод txid | `topup:txid:<bot>:<customer>` | 600 с | SETNX, GETDEL one-shot |
+| ввод txid | `topup:txid:<bot>:<customer>` | 600 с | SET (перезапись, last-payment-wins) + refresh TTL 600 с, GETDEL one-shot |
 | подтверждение покупки | `purchase:confirm:<bot>:<customer>:<placement_hex>:<qty>` | 60 с | SETNX value=total, same-total refresh TTL (followup W5 п.15в), GETDEL one-shot |
 
 ## submit_txid (Binance)
@@ -64,13 +64,15 @@ topuptxid/topupchk распознаются по формату.
   `already_credited` (параллельный submit того же txid уже зачислен
   победителем), `expired` (котировка истекла), `mismatch` (сумма/монета/адрес
   не совпали — warning `binance_deposit_mismatch` + raw), `not_found_tx`
-  (история депозитов по txid пуста).
+  (история депозитов по txid пуста), `failed` (hisrec 2/7/8 → платёж FAILED),
+  `invalid` (пустой/длиннее 128), `not_found` (платёж не найден или не Binance).
 - Отложенное зачисление — событие `binance_credit_deferred`.
 
 ## Late-механики трёх провайдеров (авто-зачёт поздних оплат)
 
-Все три ветки требуют **точного совпадения** зафиксированных параметров;
-любое несовпадение → блок + warning + raw-снапшот для ручного разбора.
+Все три ветки требуют **точного совпадения**; несовпадение → блок +
+warning + raw (BTCPay — только при PaidLate; EXPIRED+PAID без PaidLate
+пропускается молча).
 
 | Провайдер | Условие авто-зачёта EXPIRED→PAID | Окно | Mismatch-событие |
 |---|---|---|---|

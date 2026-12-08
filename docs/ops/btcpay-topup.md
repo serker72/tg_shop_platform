@@ -56,10 +56,11 @@ EXPIRED-платёж ре-поллится в окне 25ч от `updated_at`:
 
 - `additionalStatus = PaidLate` **и** точное совпадение суммы/валюты инвойса
   → **авто-зачёт EXPIRED→PAID**.
-- `PaidPartial` или `paid_amount ≠ expected` → warning **`topup_paid_partial`**
-  + raw-снапшот, зачисления НЕТ — ручной разбор и ADJUSTMENT.
-- Несовпадение суммы/валюты инвойса с зафиксированными при создании →
-  warning **`topup_invoice_mismatch`** + raw, блок.
+- `PaidPartial` / `paid_amount ≠ expected` / несовпадение суммы-валюты
+  инвойса → warning **`topup_paid_partial`** / **`topup_invoice_mismatch`**
+  + raw ТОЛЬКО если `additionalStatus=PaidLate` (иначе EXPIRED-платёж
+  пропускается молча, без warning/raw); зачисления НЕТ — ручной разбор
+  и ADJUSTMENT.
 - Валюта магазина сменилась после создания платежа →
   **`topup_currency_drift`**: блок без коммита raw (защита от зачисления
   в чужой валюте).

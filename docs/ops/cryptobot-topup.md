@@ -48,7 +48,7 @@ CryptoBot и BTCPay; запрос статуса — `getInvoices?invoice_ids=<i
 |---|---|---|
 | `BILLING_INVOICE_POLL_SECONDS` | 60 (env, min 5) | период поллинга |
 | `POLL_BATCH_LIMIT` | 100 | платежей за тик, `ORDER BY random()` (tenant fairness) |
-| `PENDING_TTL_HOURS` | 25 | zombie-TTL: 1ч инвойса + 24ч grace → FAILED |
+| `PENDING_TTL_HOURS` | 25 | общий zombie-TTL: инвойс CryptoBot 45м / BTCPay 60м + ~24ч запас → FAILED |
 | `REJECTED_STREAK_LIMIT` | 5 | подряд permanent-отказов → FAILED (`raw_payload.rejected_streak`, событие `invoice_poll_rejected_failed`) |
 | `EXPIRED_POLL_WINDOW_HOURS` | 25 | окно re-poll EXPIRED от `updated_at` (late-политика) |
 
@@ -58,8 +58,8 @@ CryptoBot и BTCPay; запрос статуса — `getInvoices?invoice_ids=<i
   учитывается в rejected-streak.
 - Классификация ошибок: HTTP 429/5xx → transient (поллинг повторит), 4xx →
   permanent; envelope `ok:false`: code 429/≥500 → transient, иначе permanent.
-- PENDING старше 25ч без ответа API («zombie» `pending:%`) гасится в FAILED
-  локально (followup W1).
+- Общий zombie-TTL 25ч (инвойс CryptoBot 45м / BTCPay 60м + ~24ч запас):
+  «zombie» `pending:%` гасится в FAILED локально (followup W1).
 
 ## Late-политика (cryptobot_late, решение B1-A)
 
