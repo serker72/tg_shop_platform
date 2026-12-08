@@ -39,7 +39,7 @@
 - п.11 Loki-алерты: binance_op_error/unreconciled, userbot-ошибки, поллинг платежей; таблица алертов в docs/ops/observability.md.
 - п.19 reserved_by cutover: удаление колонки-дубля proxies.reserved_by, полный переход на sessions.proxy_id UNIQUE; НОВАЯ линейная ревизия ПОСЛЕ ревизии W3; upgrade/downgrade проверить; код пула перевести без dual-write.
 
-### W7 — п.2: документация (ПОСЛЕДНЕЙ, по финальному состоянию кода)
+### W7 — п.2: документация (ПОСЛЕДНЕЙ, по финальному состоянию кода) [ЗАКРЫТА: 8d4dbd4 + 6afbe99 (docs-fix 6 TP), make check 2285/0; артефакты followups/w7-*.md; «5 правок сверки» = 5 архитектурных фактов по уточнению пользователя]
 - docs/ops/cryptobot-topup.md (per-tenant токен/URL, testnet-pay @CryptoTestnetBot, fiat-инвойс/accepted_assets, expires 2700, cryptobot_late, URL-allowlist, mismatch-разбор).
 - docs/ops/btcpay-topup.md (Greenfield per-tenant, polling, PaidLate авто / PaidPartial+ADJUSTMENT UI, mismatch/drift, TTL 60м/25ч, rejected-streak 5, webhook_secret зарезервирован).
 - docs/ops/topup-operations.md (поток плательщика, выбор шлюза sf:topupgw, пресеты/ручной ввод, sf:topupchk, реквизиты Binance: точная сумма С хвостом + обязательный txid, XLM memo, late-механики всех трёх, Redis-ключи topup:inflight/topup:input/purchase:confirm, ADJUSTMENT UI, 5 правок сверки).
@@ -48,6 +48,7 @@
 - p.19 cutover upgrade-заметка (W6 F7): аудит-запрос marker-only резерваций перед drop — `SELECT p.id FROM proxies p WHERE p.reserved_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tenant_userbot_sessions s WHERE s.proxy_id = p.id AND NOT s.is_deleted)`; legacy-резервации II без сессии теряются при drop (реальных воркеров в II не было, риск низкий). Задокументировать в upgrade-доке cutover + процедура purge tombstone-сессий перед сменой purpose (composite FK RESTRICT, W6-fix F6).
 
 ## Финал кампании
+[ВЫПОЛНЕН 2026-12-26: полная верификация на HEAD 6afbe99 — unit 2285/0 (2 skipped), integration 865/0, единственный head proxy_reserved_by_cutover, i18n зелёный. Осталось: push 8d4dbd4+6afbe99 по подтверждению → ручная приёмка.]
 Полная верификация (make check + test-integration + линейность миграций + i18n) → STOP GATE → обновление PLAN.md/памяти → push по подтверждению → ручная приёмка по acceptance-iii-checklist.md (дополнить чек-лист новыми экранами ADJUSTMENT/re-claim).
 
 ## Known constraints
