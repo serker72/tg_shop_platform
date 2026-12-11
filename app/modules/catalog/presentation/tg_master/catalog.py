@@ -1838,7 +1838,6 @@ def catalog_dialog() -> Dialog:
                     on_click=on_product_delete,
                     when="can_edit",
                 ),
-                _back(CatalogSG.products, "pc_back"),
             ),
             MessageInput(
                 _drop_late_media,

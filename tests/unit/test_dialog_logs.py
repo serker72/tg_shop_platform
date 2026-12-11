@@ -741,6 +741,7 @@ async def test_log_filter_editor_headings_and_back_actions() -> None:
     # LogsSG.list — category b root: «Назад» present, «В меню» absent (menu-button wave).
     assert "Назад" in env.buttons()
     assert "В меню" not in env.buttons()
+    assert not ({"Отмена", "К фильтрам"} & set(env.buttons()))
 
 
 # --- round 3: first/last page jumps (reverse-keyset last) --------------------------------

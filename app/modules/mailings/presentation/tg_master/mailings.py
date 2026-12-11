@@ -90,8 +90,11 @@ _PREVIEW_IDS_CAP = 64
 
 
 def _track_preview(chat_id: int, message_id: int) -> None:
-    """Register a preview id; FIFO-cap the number of chats (pattern of _MEDIA_CACHE)."""
-    _PREVIEW_IDS.setdefault(chat_id, []).append(message_id)
+    """Register a preview id; FIFO-cap ids per chat (20, userbot pattern) and the number
+    of chats (pattern of _MEDIA_CACHE)."""
+    ids = _PREVIEW_IDS.setdefault(chat_id, [])
+    ids.append(message_id)
+    del ids[:-20]
     while len(_PREVIEW_IDS) > _PREVIEW_IDS_CAP:
         _PREVIEW_IDS.pop(next(iter(_PREVIEW_IDS)))
 
@@ -213,17 +216,32 @@ async def _cleanup_wizard(manager: DialogManager) -> None:
 
 async def cleanup_chat_previews(manager: DialogManager) -> None:
     """/start reset hook: delete this chat's previews regardless of dialog_data.
-    Ids whose deletion failed stay registered for the next /start."""
+
+    F3: a PERMANENT BadRequest (the preview was already deleted by hand / expired:
+    «message to delete not found» / «message can't be deleted») drops the id — no eternal
+    retry. Transient failures (RetryAfter, network, other BadRequest) keep the id for the
+    next /start. aiogram gives no symbolic codes in str(): description matching only.
+    """
     chat_id = _chat_id(manager)
     remaining: list[int] = []
     for message_id in _PREVIEW_IDS.get(chat_id, []):
         try:
             await _bot(manager).delete_message(chat_id, message_id)
+        except TelegramBadRequest as error:
+            if re.search(
+                r"message to delete not found|message can't be deleted",
+                str(error),
+                re.IGNORECASE,
+            ):
+                _log.debug("mailing_preview_already_gone", message_id=message_id)
+                continue
+            _log.warning("mailing_preview_delete_failed", message_id=message_id)
+            remaining.append(message_id)
         except TelegramAPIError:
             _log.warning("mailing_preview_delete_failed", message_id=message_id)
             remaining.append(message_id)
     if remaining:
-        _PREVIEW_IDS[chat_id] = remaining
+        _PREVIEW_IDS[chat_id] = remaining[-20:]
     else:
         _PREVIEW_IDS.pop(chat_id, None)
 
@@ -1106,8 +1124,7 @@ def mailings_dialog() -> Dialog:
         Window(
             Format("{notice}{delete_prompt}"),
             Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
-            SwitchTo(Format("{no}"), id="ml_del_no", state=MailingsSG.report),
-            nav_menu_row(),
+            nav_menu_row(SwitchTo(Format("{no}"), id="ml_del_no", state=MailingsSG.report)),
             state=MailingsSG.confirm_delete,
             getter=prompt_getter,
         ),

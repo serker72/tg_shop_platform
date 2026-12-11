@@ -439,8 +439,7 @@ def buttons_dialog() -> Dialog:
         Window(
             Format("{notice}{prompt}"),
             Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
-            SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list),
-            nav_menu_row(),
+            nav_menu_row(SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list)),
             state=MailingButtonsSG.confirm_delete,
             getter=confirm_getter,
         ),

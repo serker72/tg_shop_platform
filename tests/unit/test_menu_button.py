@@ -220,6 +220,46 @@ _B_STATES: set[Any] = {
     StaffSG.onboarding_results,
 }
 
+#: category a (wizard windows of pattern II, discovery §1) — also carry wiz_menu.
+_A_STATES: dict[str, set[Any]] = {
+    "tenants": {TenantsSG.create_name, TenantsSG.create_slug},
+    "staff": {StaffSG.add},
+    "roles": {RolesSG.create_name, RolesSG.create_slug},
+    "overrides": {
+        OverridesSG.module,
+        OverridesSG.permission,
+        OverridesSG.effect,
+        OverridesSG.scope,
+        OverridesSG.expires,
+        OverridesSG.reason,
+        OverridesSG.confirm,
+    },
+    "bots": {BotsSG.add_instruction, BotsSG.add_token},
+    "proxies": {ProxiesSG.add_label, ProxiesSG.add_capacity, ProxiesSG.add_url},
+    "catalog": {
+        CatalogSG.section_form,
+        CatalogSG.category_form,
+        CatalogSG.subcategory_form,
+        CatalogSG.product_name,
+        CatalogSG.product_create_prices,
+        CatalogSG.placement_pick,
+        CatalogSG.placement_copy,
+    },
+    "items": {ItemsSG.upload},
+    "mailings": {
+        MailingsSG.create_text,
+        MailingsSG.create_media,
+        MailingsSG.create_buttons,
+        MailingsSG.create_bot,
+        MailingsSG.preview,
+    },
+    "buttons": {
+        MailingButtonsSG.create_label,
+        MailingButtonsSG.create_type,
+        MailingButtonsSG.create_target,
+    },
+}
+
 _FACTORIES = {
     "tenants": tenants_dialog,
     "staff": staff_dialog,
@@ -266,7 +306,8 @@ def _has_menu_button(widget: Any) -> bool:
 def test_menu_button_matrix_c_windows_have_button_b_windows_do_not(name: str) -> None:
     dialog: Any = _FACTORIES[name]()
     with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
-    assert _C_STATES[name] <= with_menu, f"missing «В меню»: {_C_STATES[name] - with_menu}"
+    expected = _C_STATES[name] | _A_STATES.get(name, set())
+    assert with_menu == expected, f"extra: {with_menu - expected}, missing: {expected - with_menu}"
     assert not (with_menu & _B_STATES), f"forbidden «В меню»: {with_menu & _B_STATES}"
 
 
@@ -276,7 +317,14 @@ def test_main_menu_has_no_menu_button() -> None:
 
 
 def test_matrix_total_is_130_windows() -> None:
-    assert sum(len(states) for states in _C_STATES.values()) == 130
+    """Count REAL windows carrying wiz_menu across the dialog factories (minus the
+    category-a wizard windows), not the declared _C_STATES sizes."""
+    total = 0
+    for name, factory in _FACTORIES.items():
+        dialog: Any = factory()
+        with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
+        total += len(with_menu - _A_STATES.get(name, set()))
+    assert total == 130
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------
@@ -353,8 +401,12 @@ async def test_menu_button_preview_already_deleted_is_idempotent() -> None:
     await env.press("В меню")  # must not raise
     assert "Магазины" in env.buttons()
     assert all(not c["dialog_data"] for c in _contexts(env))
-    await env.send("/start")  # double cleanup: registry run again, still no exception
+    # F7: permanent BadRequest dropped the id — the registry is empty, no eternal retry.
+    assert not ui._PREVIEW_IDS.get(ACTOR)
+    deletes = bot.delete_message.await_count
+    await env.send("/start")  # double cleanup: the dropped id is NOT deleted again
     assert "Магазины" in env.buttons()
+    assert bot.delete_message.await_count == deletes
 
 
 async def test_menu_button_double_cleanup_window_then_open_main_menu() -> None:

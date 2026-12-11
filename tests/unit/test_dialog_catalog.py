@@ -202,6 +202,20 @@ async def _open_catalog(env: Env, tenant: SimpleNamespace) -> None:
     await env.press(".*Каталог.*", regex=True)
 
 
+async def test_product_card_has_single_back_button() -> None:
+    """F1: «Назад» вынесен из Column в нижний Row [Назад][В меню] — без дубля."""
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press(".*Товар.*", regex=True)
+    assert env.buttons().count("Назад") == 1
+    assert "В меню" in env.buttons()
+
+
 async def test_catalog_button_hidden_without_products_view() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = Env(
