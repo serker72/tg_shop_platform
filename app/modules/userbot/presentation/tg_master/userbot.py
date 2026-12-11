@@ -138,7 +138,13 @@ def _chat_id(manager: DialogManager) -> int:
 
 
 def _bot(manager: DialogManager) -> Any:
-    return manager.middleware_data.get("bot")
+    """Resolve the bot across harnesses: unit (Env) puts it in middleware_data; the real
+    aiogram-dialog DialogManager exposes ``manager.bot``. Prefer middleware, fall back.
+    """
+    bot = manager.middleware_data.get("bot")
+    if bot is None:
+        bot = getattr(manager, "bot", None)
+    return bot
 
 
 async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:
@@ -251,7 +257,7 @@ async def _drop_draft_media(manager: DialogManager) -> None:
         storage = await resolve(manager, cast(Any, StorageService))
         if storage is not None:
             await storage.delete(ref)
-    except (OSError, DomainError):
+    except Exception:  # noqa: BLE001 - best-effort compensation (runbook covers leftovers)
         _log.warning("userbot_draft_media_cleanup_failed", ref=ref)
 
 
