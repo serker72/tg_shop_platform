@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 
 import structlog
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
@@ -137,7 +138,7 @@ def _chat_id(manager: DialogManager) -> int:
 
 
 def _bot(manager: DialogManager) -> Any:
-    return manager.middleware_data["bot"]
+    return manager.middleware_data.get("bot")
 
 
 async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:
@@ -213,7 +214,7 @@ async def cleanup_userbot_login(manager: DialogManager) -> None:
     try:
         redis = await resolve(manager, Redis)
         await redis.delete(f"{_LOGIN_KEY_PREFIX}{UUID(str(sid))}")
-    except Exception:  # noqa: BLE001 - cleanup must not block reset
+    except (OSError, RedisError):
         _log.debug("userbot_login_cleanup_failed")
 
 
@@ -228,11 +229,15 @@ def _track_preview(chat_id: int, message_id: int) -> None:
 
 async def cleanup_userbot_previews(manager: DialogManager) -> None:
     chat_id = _chat_id(manager)
+    bot = _bot(manager)
     for message_id in _PREVIEWS.pop(chat_id, []):
+        if bot is None:
+            _log.debug("userbot_preview_delete_skipped_no_bot", message_id=message_id)
+            continue
         try:
-            await _bot(manager).delete_message(chat_id, message_id)
-        except Exception:  # noqa: BLE001 - best-effort cleanup
-            _log.debug("userbot_preview_delete_failed")
+            await bot.delete_message(chat_id, message_id)
+        except TelegramAPIError:
+            _log.debug("userbot_preview_delete_failed", message_id=message_id)
 
 
 async def _drop_draft_media(manager: DialogManager) -> None:
@@ -246,7 +251,7 @@ async def _drop_draft_media(manager: DialogManager) -> None:
         storage = await resolve(manager, cast(Any, StorageService))
         if storage is not None:
             await storage.delete(ref)
-    except Exception:  # noqa: BLE001 - best-effort compensation (runbook covers leftovers)
+    except (OSError, DomainError):
         _log.warning("userbot_draft_media_cleanup_failed", ref=ref)
 
 
