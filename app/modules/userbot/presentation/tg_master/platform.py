@@ -121,6 +121,7 @@ def _superuser_checker(manager: DialogManager) -> Callable[[int], Awaitable[None
                 IamUser.telegram_user_id == actor,
                 IamUser.is_superuser.is_(True),
                 IamUser.is_active.is_(True),
+                IamUser.is_deleted.is_(False),
             )
         )
         if row is None:

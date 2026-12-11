@@ -287,6 +287,7 @@ async def _db_superuser_ok(manager: DialogManager) -> bool:
             IamUser.telegram_user_id == actor_id(manager),
             IamUser.is_superuser.is_(True),
             IamUser.is_active.is_(True),
+            IamUser.is_deleted.is_(False),
         )
     )
     return row is not None
