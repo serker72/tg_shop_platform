@@ -35,6 +35,7 @@ from app.modules.logging.query import (
 from app.modules.logging.time_display import project_for_display
 from app.shared_kernel.presentation.pager import pager_row, pager_state
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 from app.shared_kernel.timezones import (
     AmbiguousLocalTimeError,
     NonexistentLocalTimeError,
@@ -790,6 +791,7 @@ def logs_dialog() -> Dialog:
             Row(_button("moderators")),
             Row(_button("apply"), _button("cancel")),
             Row(_button("clear")),
+            nav_menu_row(),
             state=LogsSG.filters,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -805,6 +807,7 @@ def logs_dialog() -> Dialog:
             Row(_button("action_type"), when="cat_actions"),
             Row(_button("moderator"), when="cat_moderators"),
             Row(_button("clear"), _button("return")),
+            nav_menu_row(),
             state=LogsSG.category,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -822,6 +825,7 @@ def logs_dialog() -> Dialog:
             ),
             Row(_button("prev", when="choice_prev"), _button("next", when="choice_next")),
             _button("return"),
+            nav_menu_row(),
             state=LogsSG.choices,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -830,10 +834,12 @@ def logs_dialog() -> Dialog:
             Format("{screen}"),
             MessageInput(_input, content_types=ContentType.TEXT),
             Button(Format("{cancel}"), id="return", on_click=_edit),
+            nav_menu_row(),
             state=LogsSG.input,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
         ),
+        getter=nav_texts_getter,
     )
 
 

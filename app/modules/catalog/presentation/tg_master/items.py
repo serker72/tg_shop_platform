@@ -57,6 +57,8 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
+    nav_texts_getter,
     nav_wizard_texts,
     register_reset_cleanup,
     wizard_back_button,
@@ -611,8 +613,8 @@ def items_dialog() -> Dialog:
             _list_widget("it_item", on_item_click),
             Row(
                 SwitchTo(Format("{btn_add}"), id="it_add", state=ItemsSG.upload, when="can_add"),
-                Cancel(Format("{btn_back}"), id="it_back"),
             ),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="it_back")),
             state=ItemsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
@@ -632,7 +634,7 @@ def items_dialog() -> Dialog:
         Window(
             Format("{text}"),
             _list_widget("pend_item", on_pending_click),
-            Cancel(Format("{btn_back}"), id="pend_back"),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="pend_back")),
             state=ItemsSG.pending,
             parse_mode=ParseMode.HTML,
             getter=pending_getter,
@@ -654,8 +656,8 @@ def items_dialog() -> Dialog:
                     state=ItemsSG.description,
                     when="can_edit",
                 ),
-                Button(Format("{btn_back}"), id="card_back", on_click=on_card_back),
             ),
+            nav_menu_row(Button(Format("{btn_back}"), id="card_back", on_click=on_card_back)),
             state=ItemsSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -668,9 +670,10 @@ def items_dialog() -> Dialog:
                 on_success=on_description,
                 on_error=_name_error,
             ),
-            SwitchTo(Format("{btn_back}"), id="desc_back", state=ItemsSG.card),
+            nav_menu_row(SwitchTo(Format("{btn_back}"), id="desc_back", state=ItemsSG.card)),
             state=ItemsSG.description,
             getter=description_getter,
         ),
+        getter=nav_texts_getter,
         on_close=_on_close,
     )

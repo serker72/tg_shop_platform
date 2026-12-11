@@ -59,6 +59,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back,
     wizard_back_button,
@@ -763,7 +764,7 @@ def tenants_dialog() -> Dialog:
                 height=PAGE_SIZE,
                 hide_on_single_page=True,
             ),
-            _back(TenantsSG.list, "t_del_back"),
+            nav_menu_row(_back(TenantsSG.list, "t_del_back")),
             state=TenantsSG.deleted,
             parse_mode=ParseMode.HTML,
             getter=deleted_getter,
@@ -818,8 +819,8 @@ def tenants_dialog() -> Dialog:
                 Button(
                     Format("{btn_restore}"), id="t_restore", on_click=on_restore, when="is_deleted"
                 ),
-                _back(TenantsSG.list, "t_card_back"),
             ),
+            nav_menu_row(_back(TenantsSG.list, "t_card_back")),
             state=TenantsSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -859,7 +860,7 @@ def tenants_dialog() -> Dialog:
                 on_success=on_rename,
                 on_error=on_invalid_name,
             ),
-            _back(TenantsSG.card, "t_rename_back"),
+            nav_menu_row(_back(TenantsSG.card, "t_rename_back")),
             state=TenantsSG.rename,
             getter=prompt_getter,
         ),
@@ -878,8 +879,8 @@ def tenants_dialog() -> Dialog:
                     "{btn_timezone}", "t_timezone", TenantsSG.timezone_presets, when="can_timezone"
                 ),
                 _select("t_chat", "chats", on_chat_field),
-                _back(TenantsSG.card, "t_settings_back"),
             ),
+            nav_menu_row(_back(TenantsSG.card, "t_settings_back")),
             state=TenantsSG.settings,
             getter=settings_getter,
         ),
@@ -887,8 +888,8 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 _select("t_lang_sel", "languages", on_language),
-                _back(TenantsSG.settings, "t_lang_back"),
             ),
+            nav_menu_row(_back(TenantsSG.settings, "t_lang_back")),
             state=TenantsSG.language,
             getter=language_getter,
         ),
@@ -898,14 +899,16 @@ def tenants_dialog() -> Dialog:
             _timezone_nav(
                 "{btn_search}", "tz_search", TenantsSG.timezone_search, when="btn_search"
             ),
-            _timezone_nav("{btn_back}", "tz_back", TenantsSG.settings, back=True),
+            nav_menu_row(_timezone_nav("{btn_back}", "tz_back", TenantsSG.settings, back=True)),
             state=TenantsSG.timezone_presets,
             getter=timezone_presets_getter,
         ),
         Window(
             text,
             TextInput(id="tz_query", on_success=on_timezone_search),
-            _timezone_nav("{btn_back}", "tz_search_back", TenantsSG.timezone_presets, back=True),
+            nav_menu_row(
+                _timezone_nav("{btn_back}", "tz_search_back", TenantsSG.timezone_presets, back=True)
+            ),
             state=TenantsSG.timezone_search,
             getter=timezone_search_getter,
         ),
@@ -913,7 +916,11 @@ def tenants_dialog() -> Dialog:
             text,
             Column(_select("tz_result", "zones", on_timezone_value)),
             Button(Format("{btn_next}"), id="tz_next", on_click=on_timezone_next, when="has_next"),
-            _timezone_nav("{btn_back}", "tz_results_back", TenantsSG.timezone_presets, back=True),
+            nav_menu_row(
+                _timezone_nav(
+                    "{btn_back}", "tz_results_back", TenantsSG.timezone_presets, back=True
+                )
+            ),
             state=TenantsSG.timezone_results,
             getter=timezone_results_getter,
         ),
@@ -922,14 +929,14 @@ def tenants_dialog() -> Dialog:
             TextInput(
                 id="t_chat_id", type_factory=parse_chat_id, on_success=on_chat, on_error=on_invalid
             ),
-            _back(TenantsSG.settings, "t_chat_back"),
+            nav_menu_row(_back(TenantsSG.settings, "t_chat_back")),
             state=TenantsSG.chat_input,
             getter=prompt_getter,
         ),
         Window(
             text,
             Button(Format("{btn_yes}"), id="t_yes", on_click=on_confirm),
-            _back(TenantsSG.card, "t_no"),
+            nav_menu_row(_back(TenantsSG.card, "t_no")),
             state=TenantsSG.confirm,
             getter=confirm_getter,
             parse_mode=ParseMode.HTML,

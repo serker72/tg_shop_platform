@@ -27,6 +27,10 @@ from app.modules.billing.presentation.tg_master.states import (
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -154,7 +158,9 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
-        SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu),
+        nav_menu_row(
+            SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu)
+        ),
         state=state,
         parse_mode=ParseMode.HTML,
         getter=input_getter,
@@ -200,7 +206,7 @@ def binance_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            Cancel(Format(_("Закрыть"))),
+            nav_menu_row(Cancel(Format(_("Закрыть")))),
             state=BinancePlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
@@ -209,4 +215,5 @@ def binance_platform_dialog() -> Dialog:
         _input_window(BinancePlatformSG.secret_input, "bp_secret_in", on_secret),
         _input_window(BinancePlatformSG.rub_input, "bp_rub_in", on_rub),
         _input_window(BinancePlatformSG.eur_input, "bp_eur_in", on_eur),
+        getter=nav_texts_getter,
     )

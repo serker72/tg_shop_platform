@@ -63,6 +63,10 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
     short,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 __all__ = ["PAGE_LIMIT", "effective_dialog", "paginate"]
 
@@ -374,7 +378,7 @@ def effective_dialog() -> Dialog:
             text,
             _pager("ef"),
             SwitchTo(Format("{btn_shops}"), id="ef_shops", state=EffectiveSG.tenant, when="ok"),
-            Cancel(Format("{btn_back}")),
+            nav_menu_row(Cancel(Format("{btn_back}"))),
             state=EffectiveSG.list,
             parse_mode=ParseMode.HTML,
             getter=general_getter,
@@ -395,6 +399,7 @@ def effective_dialog() -> Dialog:
                 hide_on_single_page=True,
             ),
             Button(Format("{btn_general}"), id="ef_t_general", on_click=on_general),
+            nav_menu_row(),
             state=EffectiveSG.tenant,
             parse_mode=ParseMode.HTML,
             getter=tenants_getter,
@@ -404,8 +409,10 @@ def effective_dialog() -> Dialog:
             _pager("efs"),
             SwitchTo(Format("{btn_shops}"), id="efs_shops", state=EffectiveSG.tenant),
             Button(Format("{btn_general}"), id="efs_general", on_click=on_general),
+            nav_menu_row(),
             state=EffectiveSG.shop,
             parse_mode=ParseMode.HTML,
             getter=shop_getter,
         ),
+        getter=nav_texts_getter,
     )

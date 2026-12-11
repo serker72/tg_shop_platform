@@ -62,7 +62,11 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
-from app.shared_kernel.presentation.tg_master.wizard_nav import register_reset_cleanup
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+    register_reset_cleanup,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -1164,7 +1168,7 @@ def userbot_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            _back(UserbotSG.tenants, "ub_sess_back"),
+            nav_menu_row(_back(UserbotSG.tenants, "ub_sess_back")),
             state=UserbotSG.sessions,
             getter=sessions_getter,
         ),
@@ -1190,7 +1194,7 @@ def userbot_dialog() -> Dialog:
                     when="can_reclaim",
                 ),
             ),
-            _back(UserbotSG.sessions, "ub_card_back"),
+            nav_menu_row(_back(UserbotSG.sessions, "ub_card_back")),
             state=UserbotSG.session_card,
             parse_mode=ParseMode.HTML,
             getter=session_card_getter,
@@ -1198,18 +1202,20 @@ def userbot_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="ub_phone_in", type_factory=str, on_success=on_phone),
-            _back(UserbotSG.sessions, "ub_phone_back"),
+            nav_menu_row(_back(UserbotSG.sessions, "ub_phone_back")),
             state=UserbotSG.phone_input,
             getter=input_getter,
         ),
         Window(
             Format(_("Введите код из Telegram сообщением (оно будет удалено):")),
             TextInput(id="ub_code_in", type_factory=str, on_success=on_code),
+            nav_menu_row(),
             state=UserbotSG.code_input,
         ),
         Window(
             Format(_("Введите пароль 2FA сообщением (оно будет удалено):")),
             TextInput(id="ub_pass_in", type_factory=str, on_success=on_password),
+            nav_menu_row(),
             state=UserbotSG.password_input,
         ),
         Window(
@@ -1229,7 +1235,7 @@ def userbot_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            _back(UserbotSG.session_card, "ub_mail_back"),
+            nav_menu_row(_back(UserbotSG.session_card, "ub_mail_back")),
             state=UserbotSG.mailings,
             getter=mailings_getter,
         ),
@@ -1265,7 +1271,7 @@ def userbot_dialog() -> Dialog:
                     Format(_("Удалить")), id="ub_del", on_click=ask_delete_mailing, when="can_edit"
                 ),
             ),
-            _back(UserbotSG.mailings, "ub_mcard_back"),
+            nav_menu_row(_back(UserbotSG.mailings, "ub_mcard_back")),
             state=UserbotSG.mailing_card,
             parse_mode=ParseMode.HTML,
             getter=mailing_card_getter,
@@ -1273,7 +1279,7 @@ def userbot_dialog() -> Dialog:
         Window(
             Format(_("Новый текст уведомления:")),
             TextInput(id="ub_edit_text_in", type_factory=str, on_success=on_edit_text),
-            _back(UserbotSG.mailing_card, "ub_edit_text_back"),
+            nav_menu_row(_back(UserbotSG.mailing_card, "ub_edit_text_back")),
             state=UserbotSG.edit_text,
         ),
         Window(
@@ -1281,25 +1287,25 @@ def userbot_dialog() -> Dialog:
                 _("Новые chat ID групп через запятую (только группы, аккаунт должен быть в них):")
             ),
             TextInput(id="ub_edit_chats_in", type_factory=str, on_success=on_edit_chats),
-            _back(UserbotSG.mailing_card, "ub_edit_chats_back"),
+            nav_menu_row(_back(UserbotSG.mailing_card, "ub_edit_chats_back")),
             state=UserbotSG.edit_chats,
         ),
         Window(
             Format(_("Новая частота и разброс в минутах, например 60 10:")),
             TextInput(id="ub_edit_sched_in", type_factory=str, on_success=on_edit_schedule),
-            _back(UserbotSG.mailing_card, "ub_edit_sched_back"),
+            nav_menu_row(_back(UserbotSG.mailing_card, "ub_edit_sched_back")),
             state=UserbotSG.edit_schedule,
         ),
         Window(
             Format(_("Chat ID групп через запятую (аккаунт должен быть добавлен в группы):")),
             TextInput(id="ub_chats_in", type_factory=str, on_success=on_chats),
-            Button(Format(_("Назад")), id="ub_chats_back", on_click=on_create_cancel),
+            nav_menu_row(Button(Format(_("Назад")), id="ub_chats_back", on_click=on_create_cancel)),
             state=UserbotSG.create_chats,
         ),
         Window(
             Format(_("Текст уведомления (без кнопок):")),
             TextInput(id="ub_text_in", type_factory=str, on_success=on_text),
-            _back(UserbotSG.create_chats, "ub_text_back"),
+            nav_menu_row(_back(UserbotSG.create_chats, "ub_text_back")),
             state=UserbotSG.create_text,
         ),
         Window(
@@ -1307,14 +1313,14 @@ def userbot_dialog() -> Dialog:
             MessageInput(on_media, id="ub_media_in"),
             Row(
                 Button(Format(_("Без медиа")), id="ub_skip_media", on_click=on_skip_media),
-                _back(UserbotSG.create_text, "ub_media_back"),
             ),
+            nav_menu_row(_back(UserbotSG.create_text, "ub_media_back")),
             state=UserbotSG.create_media,
         ),
         Window(
             Format(_("Частота и разброс в минутах, например 60 10:")),
             TextInput(id="ub_sched_in", type_factory=str, on_success=on_schedule),
-            _back(UserbotSG.create_media, "ub_sched_back"),
+            nav_menu_row(_back(UserbotSG.create_media, "ub_sched_back")),
             state=UserbotSG.create_schedule,
         ),
         Window(
@@ -1328,6 +1334,7 @@ def userbot_dialog() -> Dialog:
                 ),
                 Button(Format(_("В список")), id="ub_prev_done", on_click=on_preview_done),
             ),
+            nav_menu_row(),
             state=UserbotSG.preview,
             getter=preview_getter,
         ),
@@ -1335,17 +1342,18 @@ def userbot_dialog() -> Dialog:
             Format(_("Отозвать сессию? Доставка прекратится, прокси уйдёт в карантин.")),
             Row(
                 Button(Format(_("Да")), id="ub_revoke_yes", on_click=on_revoke),
-                _back(UserbotSG.session_card, "ub_revoke_no"),
             ),
+            nav_menu_row(_back(UserbotSG.session_card, "ub_revoke_no")),
             state=UserbotSG.confirm_delete_session,
         ),
         Window(
             Format(_("Удалить рассылку?")),
             Row(
                 Button(Format(_("Да")), id="ub_del_yes", on_click=on_delete_mailing),
-                _back(UserbotSG.mailing_card, "ub_del_no"),
             ),
+            nav_menu_row(_back(UserbotSG.mailing_card, "ub_del_no")),
             state=UserbotSG.confirm_delete_mailing,
         ),
+        getter=nav_texts_getter,
         on_close=_on_userbot_close,
     )

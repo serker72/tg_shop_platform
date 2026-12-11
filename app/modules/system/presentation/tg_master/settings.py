@@ -46,6 +46,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 
 __all__ = ["FIELDS", "SettingsSG", "parse_value", "settings_dialog"]
 
@@ -421,13 +422,14 @@ def settings_dialog() -> Dialog:
                 Button(Format("{btn_yes}"), id="yes", on_click=_on_confirm, when="allowed"),
                 SwitchTo(Format("{btn_no}"), id="no", state=SettingsSG.main),
             ),
+            nav_menu_row(),
             state=SettingsSG.confirm,
             getter=confirm_getter,
         ),
         Window(
             Format("{text}"),
             MessageInput(_on_input, content_types=[ContentType.TEXT]),
-            SwitchTo(Format("{btn_back}"), id="back", state=SettingsSG.main),
+            nav_menu_row(SwitchTo(Format("{btn_back}"), id="back", state=SettingsSG.main)),
             state=SettingsSG.edit,
             getter=edit_getter,
             parse_mode=ParseMode.HTML,
@@ -443,7 +445,9 @@ def settings_dialog() -> Dialog:
                 ),
                 Button(Format("{btn_no}"), id="ret_no", on_click=_on_retention_cancel),
             ),
+            nav_menu_row(),
             state=SettingsSG.retention_confirm,
             getter=retention_confirm_getter,
         ),
+        getter=nav_texts_getter,
     )

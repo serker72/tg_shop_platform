@@ -695,8 +695,10 @@ async def test_logs_back_exits_to_main_menu_without_reading_logs(revoked: bool) 
 
 
 def _assert_log_editor_navigation(env: Env, expected: str) -> None:
-    navigation = {"Назад", "Отмена", "В меню", "К фильтрам"}
+    navigation = {"Назад", "Отмена", "К фильтрам"}
     assert [button for button in env.buttons() if button in navigation] == [expected]
+    # menu-button wave: every editor window carries «В меню» as its own bottom row
+    assert "В меню" in env.buttons()
 
 
 async def test_log_filter_editor_headings_and_back_actions() -> None:
@@ -736,7 +738,9 @@ async def test_log_filter_editor_headings_and_back_actions() -> None:
     repo.search.assert_awaited_once()
     await env.press("Отмена")
     env.assert_html_heading("<b>Логи активности</b>")
-    _assert_log_editor_navigation(env, "Назад")
+    # LogsSG.list — category b root: «Назад» present, «В меню» absent (menu-button wave).
+    assert "Назад" in env.buttons()
+    assert "В меню" not in env.buttons()
 
 
 # --- round 3: first/last page jumps (reverse-keyset last) --------------------------------

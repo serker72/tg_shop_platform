@@ -58,6 +58,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back,
     wizard_back_button,
@@ -763,7 +764,7 @@ def proxies_dialog() -> Dialog:
             ),
             _type_picker(),
             Button(Format("{add}"), id="add", on_click=_add, when="can_add"),
-            SwitchTo(Format("{back}"), id="types", state=ProxiesSG.types),
+            nav_menu_row(SwitchTo(Format("{back}"), id="types", state=ProxiesSG.types)),
             # Old pool messages still send __cancel__; when only hides the button.
             Cancel(Format("{back}"), when=lambda *_: False),
             state=ProxiesSG.list,
@@ -782,7 +783,7 @@ def proxies_dialog() -> Dialog:
                 )
             ),
             SwitchTo(Format("{edit}"), id="edit", state=ProxiesSG.edit_purpose),
-            Button(Format("{back}"), id="list", on_click=_back_from_card),
+            nav_menu_row(Button(Format("{back}"), id="list", on_click=_back_from_card)),
             state=ProxiesSG.card,
             getter=_card,
             parse_mode=ParseMode.HTML,
@@ -790,7 +791,7 @@ def proxies_dialog() -> Dialog:
         Window(
             Format("{text}"),
             _type_picker(),
-            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.types),
+            nav_menu_row(SwitchTo(Format("{back}"), id="list", state=ProxiesSG.types)),
             state=ProxiesSG.add_purpose,
             getter=_types_view,
             parse_mode=ParseMode.HTML,
@@ -862,7 +863,7 @@ def proxies_dialog() -> Dialog:
                     on_click=_edit_purpose,
                 )
             ),
-            SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.edit_purpose,
             getter=_edit_purpose_view,
             parse_mode=ParseMode.HTML,
@@ -882,7 +883,7 @@ def proxies_dialog() -> Dialog:
                 on_click=_use_edit_global_capacity,
                 when="use_global_capacity",
             ),
-            SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.edit_capacity,
             getter=_edit_capacity_view,
             parse_mode=ParseMode.HTML,
@@ -897,6 +898,7 @@ def proxies_dialog() -> Dialog:
                 on_click=_apply,
             ),
             SwitchTo(Format("{no}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(),
             state=ProxiesSG.confirm,
             getter=_confirmation,
             parse_mode=ParseMode.HTML,

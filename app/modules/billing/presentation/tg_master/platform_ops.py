@@ -36,6 +36,10 @@ from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -713,7 +717,7 @@ def binance_ops_dialog() -> Dialog:
                     Format(_("Allowlist")), id="bo_a", state=BinanceOpsSG.allowlist, when="can_edit"
                 ),
             ),
-            Cancel(Format(_("Закрыть"))),
+            nav_menu_row(Cancel(Format(_("Закрыть")))),
             state=BinanceOpsSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
@@ -734,7 +738,7 @@ def binance_ops_dialog() -> Dialog:
                 state=BinanceOpsSG.allowlist_input,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.allowlist,
             parse_mode=ParseMode.HTML,
             getter=allowlist_getter,
@@ -742,7 +746,9 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format(_("Формат: COIN NETWORK ADDRESS LABEL [TAG]")),
             TextInput(id="bo_al_in", type_factory=str, on_success=on_allowlist_add),
-            SwitchTo(Format(_("Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist),
+            nav_menu_row(
+                SwitchTo(Format(_("Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist)
+            ),
             state=BinanceOpsSG.allowlist_input,
             parse_mode=ParseMode.HTML,
         ),
@@ -756,7 +762,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_withdraw_coin,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.withdraw_coin,
             parse_mode=ParseMode.HTML,
             getter=withdraw_coin_getter,
@@ -771,7 +777,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_withdraw_address,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.withdraw_address,
             parse_mode=ParseMode.HTML,
             getter=withdraw_address_getter,
@@ -779,7 +785,7 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="bo_w_amt", type_factory=str, on_success=on_withdraw_amount),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.withdraw_amount,
             parse_mode=ParseMode.HTML,
             getter=amount_getter,
@@ -792,7 +798,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_withdraw_confirm,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.withdraw_confirm,
             parse_mode=ParseMode.HTML,
             getter=withdraw_confirm_getter,
@@ -813,7 +819,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_redeem_all,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.redeem_list,
             parse_mode=ParseMode.HTML,
             getter=redeem_list_getter,
@@ -826,7 +832,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_redeem_confirm,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.redeem_confirm,
             parse_mode=ParseMode.HTML,
             getter=redeem_confirm_getter,
@@ -839,7 +845,9 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_redeem_all_confirm,
                 when="can_edit",
             ),
-            SwitchTo(Format(_("Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list),
+            nav_menu_row(
+                SwitchTo(Format(_("Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list)
+            ),
             state=BinanceOpsSG.redeem_all_confirm,
             parse_mode=ParseMode.HTML,
             getter=redeem_all_confirm_getter,
@@ -854,7 +862,7 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_convert_pick,
                 when="can_edit",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.convert_coin,
             parse_mode=ParseMode.HTML,
             getter=convert_coin_getter,
@@ -862,7 +870,7 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="bo_c_amt", type_factory=str, on_success=on_convert_amount),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.convert_amount,
             parse_mode=ParseMode.HTML,
             getter=amount_getter,
@@ -877,14 +885,14 @@ def binance_ops_dialog() -> Dialog:
                     Format(_("→ USDC")), id="bo_c_usdc", on_click=on_convert_usdc, when="can_edit"
                 ),
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.convert_confirm,
             parse_mode=ParseMode.HTML,
             getter=convert_confirm_getter,
         ),
         Window(
             Format("{text}"),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.balances,
             parse_mode=ParseMode.HTML,
             getter=balances_getter,
@@ -909,9 +917,10 @@ def binance_ops_dialog() -> Dialog:
                 on_click=on_reclaim_withdraw,
                 when="can_reclaim",
             ),
-            back,
+            nav_menu_row(back),
             state=BinanceOpsSG.result,
             parse_mode=ParseMode.HTML,
             getter=result_getter,
         ),
+        getter=nav_texts_getter,
     )

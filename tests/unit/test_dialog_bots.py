@@ -522,7 +522,7 @@ async def test_empty_bot_list_has_no_pager() -> None:
     await env.press("My shop (my-shop)")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_once_with(ACTOR, tenant.id, page=0)
-    assert set(env.buttons()) == {"➕ Добавить бота", "Назад"}
+    assert set(env.buttons()) == {"➕ Добавить бота", "Назад", "В меню"}
 
 
 async def test_shop_card_hides_bot_button_without_bots_manage() -> None:

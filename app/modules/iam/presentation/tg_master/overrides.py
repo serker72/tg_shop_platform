@@ -62,6 +62,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back,
     wizard_back_button,
@@ -642,7 +643,7 @@ def overrides_dialog() -> Dialog:
                 hide_on_single_page=True,
             ),
             Button(Format("{btn_add}"), id="ov_add", on_click=on_add, when="ok"),
-            Cancel(Format("{btn_back}")),
+            nav_menu_row(Cancel(Format("{btn_back}"))),
             state=OverridesSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
@@ -652,8 +653,8 @@ def overrides_dialog() -> Dialog:
             Column(
                 Button(Format("{btn_edit}"), id="ov_edit", on_click=on_edit, when="ok"),
                 Button(Format("{btn_delete}"), id="ov_del", on_click=on_ask_delete, when="ok"),
-                _back(OverridesSG.list, "ov_item_back"),
             ),
+            nav_menu_row(_back(OverridesSG.list, "ov_item_back")),
             state=OverridesSG.item,
             parse_mode=ParseMode.HTML,
             getter=item_getter,
@@ -765,7 +766,7 @@ def overrides_dialog() -> Dialog:
         Window(
             text,
             Button(Format("{btn_yes}"), id="ov_yes", on_click=on_delete, when="ok"),
-            _back(OverridesSG.item, "ov_del_back"),
+            nav_menu_row(_back(OverridesSG.item, "ov_del_back")),
             state=OverridesSG.delete,
             getter=step_getter,
         ),

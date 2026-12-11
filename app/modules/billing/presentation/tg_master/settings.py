@@ -28,6 +28,10 @@ from app.modules.iam.permissions import ACCOUNTING_MANAGE
 from app.modules.iam.presentation.tg_master.common import in_scope, snapshot_of
 from app.shared_kernel.domain.exceptions import ValidationError
 from app.shared_kernel.presentation.tg_master.common import resolve
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -224,11 +228,16 @@ async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
     await service.upsert(tenant_id, provider=provider, is_enabled=not row.is_enabled)
 
 
+async def _back_to_tenant(callback: Any, widget: Any, manager: DialogManager) -> None:
+    """«Назад» of the billing menu: back to the shop card (the Start caller)."""
+    await manager.done()
+
+
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
-        SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BillingSG.menu),
+        nav_menu_row(SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
         state=state,
         parse_mode=ParseMode.HTML,
         getter=input_getter,
@@ -282,6 +291,7 @@ def billing_dialog() -> Dialog:
                 ),
                 Button(Format("{toggle}"), id="b_toggle", on_click=on_toggle, when="can_edit"),
             ),
+            nav_menu_row(Button(Format(_("Назад")), id="b_back", on_click=_back_to_tenant)),
             state=BillingSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
@@ -291,4 +301,5 @@ def billing_dialog() -> Dialog:
         _input_window(BillingSG.key_input, "b_key_in", on_key),
         _input_window(BillingSG.secret_input, "b_secret_in", on_secret),
         _input_window(BillingSG.fee_input, "b_fee_in", on_fee),
+        getter=nav_texts_getter,
     )

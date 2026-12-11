@@ -60,6 +60,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
     nav_wizard_texts,
     register_reset_cleanup,
     wizard_back_button,
@@ -986,7 +987,7 @@ def mailings_dialog() -> Dialog:
                 on_last=_last_page,
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            Cancel(Format("{back_root}")),
+            nav_menu_row(Cancel(Format("{back_root}"))),
             state=MailingsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
@@ -1001,7 +1002,7 @@ def mailings_dialog() -> Dialog:
                 on_click=delete_mailing_request,
                 when="can_delete",
             ),
-            SwitchTo(back, id="back", state=MailingsSG.list),
+            nav_menu_row(SwitchTo(back, id="back", state=MailingsSG.list)),
             state=MailingsSG.report,
             parse_mode=ParseMode.HTML,
             getter=report_getter,
@@ -1106,6 +1107,7 @@ def mailings_dialog() -> Dialog:
             Format("{notice}{delete_prompt}"),
             Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
             SwitchTo(Format("{no}"), id="ml_del_no", state=MailingsSG.report),
+            nav_menu_row(),
             state=MailingsSG.confirm_delete,
             getter=prompt_getter,
         ),

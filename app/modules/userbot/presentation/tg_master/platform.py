@@ -26,6 +26,10 @@ from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
 from app.modules.userbot.service import UserbotService
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -134,7 +138,9 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
-        SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=UserbotPlatformSG.menu),
+        nav_menu_row(
+            SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=UserbotPlatformSG.menu)
+        ),
         state=state,
         parse_mode=ParseMode.HTML,
         getter=input_getter,
@@ -159,11 +165,12 @@ def userbot_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            Cancel(Format(_("Закрыть"))),
+            nav_menu_row(Cancel(Format(_("Закрыть")))),
             state=UserbotPlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
         ),
         _input_window(UserbotPlatformSG.id_input, "ubp_id_in", on_api_id),
         _input_window(UserbotPlatformSG.hash_input, "ubp_hash_in", on_api_hash),
+        getter=nav_texts_getter,
     )

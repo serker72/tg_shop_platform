@@ -173,7 +173,13 @@ def build_main_menu_dialog() -> Dialog:
 
 
 async def open_main_menu(manager: DialogManager) -> None:
-    """«В меню» target of the wizard nav row (registered into shared_kernel)."""
+    """«В меню» target of the wizard nav row (registered into shared_kernel).
+
+    RESET_STACK skips Dialog.on_close: run the reset registry first so item/userbot
+    previews, album timers, mailing previews and the userbot login context are dropped
+    from ANY window (idempotent: a wizard cleanup may have run already).
+    """
+    await run_reset_cleanups(manager)
     await manager.start(MainMenu.main, mode=StartMode.RESET_STACK)
 
 

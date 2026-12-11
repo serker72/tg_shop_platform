@@ -33,6 +33,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back_button,
     wizard_nav_row,
@@ -373,7 +374,7 @@ def buttons_dialog() -> Dialog:
                 page_size=0,
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            Cancel(Format("{back_root}")),
+            nav_menu_row(Cancel(Format("{back_root}"))),
             state=MailingButtonsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
@@ -430,7 +431,7 @@ def buttons_dialog() -> Dialog:
                 state=MailingButtonsSG.confirm_delete,
                 when="can_mutate",
             ),
-            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            nav_menu_row(SwitchTo(back, id="back", state=MailingButtonsSG.list)),
             state=MailingButtonsSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -439,6 +440,7 @@ def buttons_dialog() -> Dialog:
             Format("{notice}{prompt}"),
             Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
             SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list),
+            nav_menu_row(),
             state=MailingButtonsSG.confirm_delete,
             getter=confirm_getter,
         ),

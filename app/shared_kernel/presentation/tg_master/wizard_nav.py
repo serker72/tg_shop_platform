@@ -33,6 +33,9 @@ from app.core.i18n import gettext as _
 
 __all__ = [
     "list_handler",
+    "menu_button",
+    "nav_menu_row",
+    "nav_texts_getter",
     "nav_wizard_texts",
     "register_menu_opener",
     "register_reset_cleanup",
@@ -74,6 +77,27 @@ async def run_reset_cleanups(manager: DialogManager) -> None:
 def nav_wizard_texts() -> dict[str, str]:
     """Merge into the getter of every wizard window (dialog-level getter is enough)."""
     return {"wiz_back": _("Назад"), "wiz_list": _("В список"), "wiz_menu": _("В меню")}
+
+
+async def nav_texts_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, str]:
+    """Dialog-level getter: supplies the nav texts to every window of a non-wizard dialog."""
+    return nav_wizard_texts()
+
+
+def menu_button() -> Button:
+    """«В меню» for non-wizard windows: no per-window cleanup — ``open_main_menu`` runs
+    the reset registry (items/mailings/userbot previews, timers, login) before RESET_STACK."""
+    return Button(Format("{wiz_menu}"), id="wiz_menu", on_click=_menu_handler(None))
+
+
+def nav_menu_row(back: Any = None) -> Row:
+    """Bottom row ``[Назад][В меню]`` of non-wizard windows (no «В список»).
+    ``back`` is the existing «Назад» widget of the window; last widget of the Window.
+    ``back=None`` (windows without «Назад») renders a single ``[В меню]`` row.
+    """
+    buttons: list[Any] = [] if back is None else [back]
+    buttons.append(menu_button())
+    return Row(*buttons)
 
 
 def wizard_back(state: Any, *, id: str = "wiz_back") -> SwitchTo:
