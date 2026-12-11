@@ -137,7 +137,7 @@ def _chat_id(manager: DialogManager) -> int:
 
 
 def _bot(manager: DialogManager) -> Any:
-    return cast(Any, manager).bot
+    return manager.middleware_data["bot"]
 
 
 async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:

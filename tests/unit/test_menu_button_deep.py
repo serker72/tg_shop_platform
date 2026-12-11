@@ -263,9 +263,11 @@ async def test_deep_userbot_edit_schedule_resets_and_cleans(
     ub._DRAFT_MEDIA[ACTOR] = "userbot/ref"
     assert "В меню" in env.buttons()
     await env.press("В меню")
+    bot.delete_message.assert_awaited_with(ACTOR, 9200)  # cleanup_userbot_previews
     assert not ub._PREVIEWS.get(ACTOR)  # cleanup_userbot_previews popped the registry
     assert not ub._DRAFT_MEDIA.get(ACTOR)  # cleanup_userbot_draft_media
-    redis.delete.assert_awaited()  # cleanup_userbot_login dropped the one-shot context
+    # cleanup_userbot_login dropped the one-shot LOGIN key (not the draft-media key).
+    assert any(c.args[0].startswith(ub._LOGIN_KEY_PREFIX) for c in redis.delete.await_args_list)
     await _assert_reset(env)
 
 
@@ -283,6 +285,7 @@ async def test_userbot_preview_already_deleted_is_idempotent(
     await _open_userbot_edit_schedule(env)
     ub._PREVIEWS[ACTOR] = [9201]
     await env.press("В меню")  # must not raise
+    bot.delete_message.assert_awaited_with(ACTOR, 9201)
     await _assert_reset(env)
     assert not ub._PREVIEWS.get(ACTOR)
     deletes = bot.delete_message.await_count
