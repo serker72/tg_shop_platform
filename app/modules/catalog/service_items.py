@@ -86,7 +86,9 @@ class CatalogItemsService(CatalogService):
         user_id = (
             await self.session.scalars(
                 select(User.id).where(
-                    User.telegram_user_id == actor, User.is_active, ~User.is_deleted
+                    User.telegram_user_id == actor,
+                    User.is_active.is_(True),
+                    User.is_deleted.is_(False),
                 )
             )
         ).one_or_none()

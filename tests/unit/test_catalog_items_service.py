@@ -392,6 +392,7 @@ async def test_list_items_own_only_adds_sql_author_filter() -> None:
     assert len(args) == 3  # scope + product filter + author filter (SQL, not post-filter)
     expected = (ProductItem.uploaded_by == USER_ID).compile()
     assert args[2].compile().string == expected.string
+    assert args[2].right.effective_value == USER_ID  # bind value, not just the placeholder
 
 
 @pytest.mark.req("R-III.5")

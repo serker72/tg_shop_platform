@@ -344,7 +344,13 @@ class MailingService:
         elif media is not None:
             raise ValidationError("Unexpected media for text mailing", code="invalid_media")
         creator_id = (
-            await self.session.scalars(select(User.id).where(User.telegram_user_id == actor))
+            await self.session.scalars(
+                select(User.id).where(
+                    User.telegram_user_id == actor,
+                    User.is_active.is_(True),
+                    User.is_deleted.is_(False),
+                )
+            )
         ).one_or_none()
         if creator_id is None:
             raise EntityNotFoundError("User not found", code="user_not_found")

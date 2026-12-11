@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from structlog.testing import capture_logs
 
 from app.modules.bot_manager.repository import BotRepository
+from app.modules.iam.models import User
 from app.modules.iam.permissions import MAILINGS_MANAGE
 from app.modules.mailings import service as svc
 from app.modules.mailings.models import (
@@ -128,6 +130,30 @@ async def test_create_mailing_saves_media_under_tenant_key(env: SimpleNamespace)
     assert key == f"mailings/{env.tenant.id}/{mailing.id}/a.jpg"
     assert mailing.media_ref == key
     env.session.commit.assert_awaited_once()
+
+
+async def test_create_mailing_rejects_inactive_or_deleted_creator(env: SimpleNamespace) -> None:
+    """F3: the creator resolver follows the iam convention (is_active AND NOT is_deleted);
+    a filtered-out user is refused with user_not_found, nothing is persisted."""
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=uuid4())
+    env.repo.buttons_by_ids.return_value = []
+    tenant_result = Mock()
+    tenant_result.one_or_none.return_value = env.tenant
+    creator_result = Mock()
+    creator_result.one_or_none.return_value = None  # inactive/deleted filtered out in SQL
+    env.session.scalars.side_effect = [tenant_result, creator_result]
+    with pytest.raises(EntityNotFoundError) as exc:
+        await env.service.create_mailing(ACTOR, env.tenant.id, text="Hi", bot_id=uuid4())
+    assert exc.value.code == "user_not_found"
+    stmt = env.session.scalars.await_args_list[1].args[0]
+    expected = select(User.id).where(
+        User.telegram_user_id == ACTOR,
+        User.is_active.is_(True),
+        User.is_deleted.is_(False),
+    )
+    assert stmt.compile().string == expected.compile().string
+    env.repo.add.assert_not_awaited()
+    env.session.commit.assert_not_awaited()
 
 
 def _draft(tenant_id: object, snapshot: list[dict[str, object]]) -> Mailing:
