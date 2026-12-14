@@ -64,6 +64,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    bot_of,
     nav_menu_row,
     nav_texts_getter,
     register_reset_cleanup,
@@ -138,13 +139,9 @@ def _chat_id(manager: DialogManager) -> int:
 
 
 def _bot(manager: DialogManager) -> Any:
-    """Resolve the bot across harnesses: unit (Env) puts it in middleware_data; the real
-    aiogram-dialog DialogManager exposes ``manager.bot``. Prefer middleware, fall back.
-    """
-    bot = manager.middleware_data.get("bot")
-    if bot is None:
-        bot = getattr(manager, "bot", None)
-    return bot
+    """Resolve the bot across harnesses (real manager: ``middleware_data["bot"]``; the
+    ``manager.bot`` fallback is for test fakes only) - see :func:`bot_of`."""
+    return bot_of(manager)
 
 
 async def _session_busy(manager: DialogManager, session_id: UUID) -> bool:
@@ -236,10 +233,16 @@ def _track_preview(chat_id: int, message_id: int) -> None:
 async def cleanup_userbot_previews(manager: DialogManager) -> None:
     chat_id = _chat_id(manager)
     bot = _bot(manager)
+    if bot is None:
+        ids = _PREVIEWS.get(chat_id, [])
+        if ids:
+            _log.warning(
+                "userbot_preview_cleanup_skipped_no_bot",
+                chat_id=chat_id,
+                preview_ids=list(ids),
+            )
+        return  # the registry keeps the ids: the next /start retries
     for message_id in _PREVIEWS.pop(chat_id, []):
-        if bot is None:
-            _log.debug("userbot_preview_delete_skipped_no_bot", message_id=message_id)
-            continue
         try:
             await bot.delete_message(chat_id, message_id)
         except TelegramAPIError:

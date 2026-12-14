@@ -56,6 +56,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    bot_of,
     list_handler,
     nav_menu_row,
     nav_texts_getter,
@@ -317,11 +318,19 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
 
 
 async def _delete_preview(manager: DialogManager) -> None:
-    ids = manager.dialog_data.pop("preview_ids", [])
+    ids = manager.dialog_data.get("preview_ids") or []
     if not ids:
         return
-    bot = manager.middleware_data["bot"]
-    chat_id = int(manager.middleware_data["event_chat"].id)
+    bot = bot_of(manager)
+    if bot is None:
+        _log.warning("catalog_preview_delete_skipped_no_bot", preview_ids=list(ids))
+        return  # no pop: the ids stay in dialog_data, the next cleanup retries
+    chat = manager.middleware_data.get("event_chat")
+    if chat is None:
+        _log.warning("catalog_preview_delete_skipped_no_chat", preview_ids=list(ids))
+        return  # no pop: the ids stay in dialog_data, the next cleanup retries
+    chat_id = int(chat.id)
+    manager.dialog_data.pop("preview_ids", None)
     _PREVIEWS.pop(chat_id, None)
     for message_id in ids:
         with suppress(TelegramAPIError):
@@ -348,10 +357,17 @@ async def cleanup_chat_previews(bot: Any, chat_id: int) -> None:
 async def _reset_item_previews(manager: DialogManager) -> None:
     """Registry adapter: drop the chat's item previews and cancel its album buffers
     on /start (single reset hook; RESET_STACK skips Dialog.on_close)."""
-    bot = manager.middleware_data.get("bot")
+    bot = bot_of(manager)
     chat = manager.middleware_data.get("event_chat")
     if bot is None or chat is None:
-        return
+        _log.warning(
+            "catalog_preview_cleanup_skipped_no_bot"
+            if bot is None
+            else "catalog_preview_cleanup_skipped_no_chat",
+            chat_id=getattr(chat, "id", None),
+            reason="no_bot" if bot is None else "no_chat",
+        )
+        return  # the registry keeps the ids: the next /start retries
     chat_id = int(chat.id)
     await cleanup_chat_previews(bot, chat_id)
     for key in [k for k in _ALBUMS if k[0] == chat_id]:
@@ -585,7 +601,7 @@ async def _drop_preview_and_timers(manager: DialogManager) -> None:
     timers bound to this manager so no background switch hits a closed context.
     Shared by TWO paths (back/cancel, upload-nav); the reset path is a separate
     chat-scoped variant (RESET_STACK: the manager is already new)."""
-    with suppress(TelegramAPIError, KeyError):
+    with suppress(TelegramAPIError):
         await _delete_preview(manager)
     for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
         entry = _ALBUMS.pop(key)

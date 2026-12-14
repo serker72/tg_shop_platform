@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.logging.query import ActivityQueryRepository, Page
 from app.modules.userbot.models import MAILING_STATUS_IDLE, SESSION_STATUS_ACTIVE
 from app.modules.userbot.presentation.tg_master import userbot as ub
+from app.shared_kernel.presentation.tg_master.wizard_nav import run_reset_cleanups
 from tests.unit._master_bot_env import ACTOR, SUPER, Env, _tenant
 from tests.unit.test_dialog_catalog import (
     FakeCatalog,
@@ -369,3 +370,192 @@ async def test_items_preview_already_deleted_is_idempotent() -> None:
     await env.send("/start")  # double cleanup: popped registry -> no second delete
     await _assert_reset(env)
     assert bot.delete_message.await_count == deletes
+
+
+# --- (c) bot_of: no "bot" in middleware_data / no bot at all --------------------------------
+
+
+def _fake_manager(bot: Any, dialog_data: dict[str, Any] | None = None) -> SimpleNamespace:
+    """Harness fake WITHOUT ``"bot"`` in middleware_data: ``bot_of`` must use ``manager.bot``
+    (the real manager always carries ``middleware_data["bot"]``; the fallback is fakes-only)."""
+    return SimpleNamespace(
+        middleware_data={"event_chat": SimpleNamespace(id=ACTOR)},
+        dialog_data={} if dialog_data is None else dialog_data,
+        bot=bot,
+    )
+
+
+def _registries() -> tuple[dict[int, list[int]], ...]:
+    from app.modules.catalog.presentation.tg_master import items as items_ui
+    from app.modules.mailings.presentation.tg_master import mailings as ml
+
+    return ub._PREVIEWS, items_ui._PREVIEWS, ml._PREVIEW_IDS
+
+
+class _LogRecorder:
+    """Stand-in for a module's structlog ``_log``: records (level, event, kwargs) deterministically
+    (``capture_logs`` misses the loggers bound earlier in the session; ``caplog`` only sees the
+    stdlib factory of the Docker test image - the host harness uses PrintLogger)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def __getattr__(self, level: str) -> Any:
+        def _record(event: str, **kwargs: Any) -> None:
+            self.calls.append((level, event, kwargs))
+
+        return _record
+
+
+def _record_logs(monkeypatch: pytest.MonkeyPatch) -> dict[str, _LogRecorder]:
+    """Route ``_log`` of items / mailings / userbot / wizard_nav into recorders."""
+    from app.modules.catalog.presentation.tg_master import items as items_ui
+    from app.modules.mailings.presentation.tg_master import mailings as ml
+    from app.shared_kernel.presentation.tg_master import wizard_nav
+
+    recorders = {name: _LogRecorder() for name in ("items", "mailings", "userbot", "wizard_nav")}
+    monkeypatch.setattr(items_ui, "_log", recorders["items"])
+    monkeypatch.setattr(ml, "_log", recorders["mailings"])
+    monkeypatch.setattr(ub, "_log", recorders["userbot"])
+    monkeypatch.setattr(wizard_nav, "_log", recorders["wizard_nav"])
+    return recorders
+
+
+def _logged(recorder: _LogRecorder, event: str) -> list[tuple[str, dict[str, Any]]]:
+    """(level, kwargs) of every recorded call of the event."""
+    return [(level, kwargs) for level, name, kwargs in recorder.calls if name == event]
+
+
+async def test_reset_cleanups_delete_previews_via_manager_bot_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All three preview cleanups (items / mailings / userbot) reach the bot of a fake manager
+    that has ``bot`` only as an attribute."""
+    from app.modules.catalog.presentation.tg_master import items as items_ui
+    from app.modules.mailings.presentation.tg_master import mailings as ml
+
+    bot = AsyncMock()
+    logs = _record_logs(monkeypatch)
+    registries = _registries()
+    try:
+        ub._PREVIEWS[ACTOR] = [9300]
+        items_ui._PREVIEWS[ACTOR] = [9301, 9302]
+        ml._PREVIEW_IDS[ACTOR] = [9303]
+        await run_reset_cleanups(_fake_manager(bot))
+        assert not logs["wizard_nav"].calls  # no cleanup raised
+        assert bot.delete_message.await_count == 4
+        assert sorted(c.args for c in bot.delete_message.await_args_list) == [
+            (ACTOR, 9300),
+            (ACTOR, 9301),
+            (ACTOR, 9302),
+            (ACTOR, 9303),
+        ]
+        assert not ub._PREVIEWS.get(ACTOR)
+        assert not items_ui._PREVIEWS.get(ACTOR)
+        assert not ml._PREVIEW_IDS.get(ACTOR)
+    finally:
+        for registry in registries:
+            registry.pop(ACTOR, None)
+
+
+async def test_reset_cleanups_without_bot_keep_ids_and_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No bot in any source: items/mailings/userbot keep their ids (dialog_data + registries) and
+    warn instead of raising or silently skipping."""
+    from app.modules.catalog.presentation.tg_master import items as items_ui
+    from app.modules.mailings.presentation.tg_master import mailings as ml
+
+    registries = _registries()
+    logs = _record_logs(monkeypatch)
+    manager = _fake_manager(None, dialog_data={"preview_ids": [11, 12], "preview_message_id": 21})
+    del manager.bot  # no attribute either: bot_of has no source at all, so no delete is possible
+    try:
+        ub._PREVIEWS[ACTOR] = [31]
+        items_ui._PREVIEWS[ACTOR] = [11, 12]
+        ml._PREVIEW_IDS[ACTOR] = [21, 22]
+        await items_ui._delete_preview(manager)  # dialog_data path (back/cancel/upload)
+        await run_reset_cleanups(manager)
+        assert not logs["wizard_nav"].calls  # no cleanup raised
+        assert _logged(logs["items"], "catalog_preview_delete_skipped_no_bot") == [
+            ("warning", {"preview_ids": [11, 12]})
+        ]
+        assert _logged(logs["items"], "catalog_preview_cleanup_skipped_no_bot") == [
+            ("warning", {"chat_id": ACTOR, "reason": "no_bot"})
+        ]
+        assert _logged(logs["mailings"], "mailing_preview_cleanup_skipped_no_bot") == [
+            ("warning", {"chat_id": ACTOR})
+        ]
+        assert _logged(logs["userbot"], "userbot_preview_cleanup_skipped_no_bot") == [
+            ("warning", {"chat_id": ACTOR, "preview_ids": [31]})
+        ]
+        assert not _logged(logs["userbot"], "userbot_preview_delete_skipped_no_bot")  # event gone
+        assert not _logged(logs["mailings"], "mailing_preview_delete_skipped_no_bot")  # not touched
+        assert manager.dialog_data["preview_ids"] == [11, 12]  # kept for a retry
+        assert items_ui._PREVIEWS[ACTOR] == [11, 12]
+        assert ml._PREVIEW_IDS[ACTOR] == [21, 22]
+        assert ub._PREVIEWS[ACTOR] == [31]  # guard before the pop: kept for a retry
+    finally:
+        for registry in registries:
+            registry.pop(ACTOR, None)
+
+
+async def test_userbot_cleanup_without_bot_warns_once_and_keeps_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """userbot: ONE warning with chat_id + preview_ids, the registry intact; an empty registry
+    is silent (nothing to retry)."""
+    logs = _record_logs(monkeypatch)
+    manager = _fake_manager(None, dialog_data={})
+    del manager.bot
+    ub._PREVIEWS[ACTOR] = [41, 42]
+    try:
+        await ub.cleanup_userbot_previews(manager)
+        await ub.cleanup_userbot_previews(manager)  # second /start: still kept, warned again
+        assert _logged(logs["userbot"], "userbot_preview_cleanup_skipped_no_bot") == [
+            ("warning", {"chat_id": ACTOR, "preview_ids": [41, 42]}),
+            ("warning", {"chat_id": ACTOR, "preview_ids": [41, 42]}),
+        ]
+        assert ub._PREVIEWS[ACTOR] == [41, 42]
+        ub._PREVIEWS.pop(ACTOR)
+        logs["userbot"].calls.clear()
+        await ub.cleanup_userbot_previews(manager)
+        assert not logs["userbot"].calls  # empty registry: no warning
+        assert ACTOR not in ub._PREVIEWS
+    finally:
+        ub._PREVIEWS.pop(ACTOR, None)
+
+
+async def test_mailings_delete_preview_without_bot_keeps_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.mailings.presentation.tg_master import mailings as ml
+
+    logs = _record_logs(monkeypatch)
+    manager = _fake_manager(None, dialog_data={"preview_message_id": 21})
+    del manager.bot
+    ml._PREVIEW_IDS[ACTOR] = [21, 22]
+    try:
+        await ml._delete_preview(manager)
+        assert _logged(logs["mailings"], "mailing_preview_delete_skipped_no_bot") == [
+            ("warning", {"message_id": 21})
+        ]
+        assert manager.dialog_data["preview_message_id"] == 21  # not popped: retry later
+        assert ml._PREVIEW_IDS[ACTOR] == [21, 22]
+    finally:
+        ml._PREVIEW_IDS.pop(ACTOR, None)
+
+
+async def test_items_delete_preview_without_chat_keeps_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.catalog.presentation.tg_master import items as items_ui
+
+    logs = _record_logs(monkeypatch)
+    manager = _fake_manager(AsyncMock(), dialog_data={"preview_ids": [13]})
+    manager.middleware_data = {}  # no event_chat either
+    await items_ui._delete_preview(manager)
+    assert _logged(logs["items"], "catalog_preview_delete_skipped_no_chat") == [
+        ("warning", {"preview_ids": [13]})
+    ]
+    assert manager.dialog_data["preview_ids"] == [13]  # kept for a retry

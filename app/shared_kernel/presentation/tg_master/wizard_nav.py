@@ -32,6 +32,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 
 __all__ = [
+    "bot_of",
     "list_handler",
     "menu_button",
     "nav_menu_row",
@@ -72,6 +73,21 @@ async def run_reset_cleanups(manager: DialogManager) -> None:
             await cleanup(manager)
         except Exception:  # noqa: BLE001 - a failing cleanup must not block RESET_STACK
             _log.warning("wizard_reset_cleanup_failed", exc_info=True)
+
+
+def bot_of(manager: Any) -> Any | None:
+    """Current Bot for a DialogManager across harnesses.
+
+    On the real aiogram-dialog ``DialogManager`` the bot is ALWAYS available as
+    ``manager.middleware_data["bot"]``: ``ManagerImpl.middleware_data`` returns the aiogram
+    handler ``data`` and ``Dispatcher.feed_update`` puts ``"bot"`` into every update. The
+    ``getattr(manager, "bot", None)`` fallback exists ONLY for test fakes (e.g.
+    ``SimpleNamespace(bot=AsyncMock(), middleware_data={...})`` without ``"bot"``) - never rely
+    on it in production code. ``middleware_data`` itself is read defensively, so fakes without
+    the attribute do not raise. Returns ``None`` when neither source has a bot.
+    """
+    data = getattr(manager, "middleware_data", None) or {}
+    return data.get("bot") or getattr(manager, "bot", None)
 
 
 def nav_wizard_texts() -> dict[str, str]:

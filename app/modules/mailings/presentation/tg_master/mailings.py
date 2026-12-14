@@ -60,6 +60,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    bot_of,
     nav_menu_row,
     nav_wizard_texts,
     register_reset_cleanup,
@@ -172,7 +173,8 @@ def _error(error: DomainError) -> str:
 
 
 def _bot(manager: DialogManager) -> Any:
-    return manager.middleware_data["bot"]
+    """Bot across harnesses (real manager: ``middleware_data["bot"]``) - see :func:`bot_of`."""
+    return bot_of(manager)
 
 
 def _chat_id(manager: DialogManager) -> int:
@@ -180,12 +182,17 @@ def _chat_id(manager: DialogManager) -> int:
 
 
 async def _delete_preview(manager: DialogManager) -> None:
-    message_id = manager.dialog_data.pop("preview_message_id", None)
+    message_id = manager.dialog_data.get("preview_message_id")
     if message_id is None:
         return
-    chat_id = _chat_id(manager)
+    bot = _bot(manager)
+    if bot is None:
+        _log.warning("mailing_preview_delete_skipped_no_bot", message_id=message_id)
+        return  # no pop: the id stays in dialog_data + the registry for the next cleanup
+    chat_id = _chat_id(manager)  # before the pop: a missing event_chat must not lose the id
+    manager.dialog_data.pop("preview_message_id", None)
     try:
-        await _bot(manager).delete_message(chat_id, message_id)
+        await bot.delete_message(chat_id, message_id)
     except TelegramAPIError:
         _log.warning("mailing_preview_delete_failed", message_id=message_id)
         return  # keep the id in the registry: the /start reset hook retries it
@@ -223,10 +230,14 @@ async def cleanup_chat_previews(manager: DialogManager) -> None:
     next /start. aiogram gives no symbolic codes in str(): description matching only.
     """
     chat_id = _chat_id(manager)
+    bot = _bot(manager)
+    if bot is None:
+        _log.warning("mailing_preview_cleanup_skipped_no_bot", chat_id=chat_id)
+        return  # the registry keeps the ids: the next /start retries
     remaining: list[int] = []
     for message_id in _PREVIEW_IDS.get(chat_id, []):
         try:
-            await _bot(manager).delete_message(chat_id, message_id)
+            await bot.delete_message(chat_id, message_id)
         except TelegramBadRequest as error:
             if re.search(
                 r"message to delete not found|message can't be deleted",
