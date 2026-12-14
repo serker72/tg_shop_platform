@@ -99,6 +99,7 @@ SETTINGS_DEFAULT_COLUMNS = (
     "is_buy_enabled",
     "is_refill_enabled",
     "is_referral_enabled",
+    "is_captcha_enabled",
     "is_notifications_enabled",
     "faq",
     "extra",
@@ -332,7 +333,9 @@ async def test_tenant_settings_defaults(session: AsyncSession) -> None:
     query = text(f"SELECT {columns} FROM tenant_settings WHERE tenant_id = :t")  # noqa: S608
     orm_row = (await session.execute(query, {"t": orm_tenant.id})).one()
     raw_row = (await session.execute(query, {"t": raw_tenant.id})).one()
-    assert tuple(orm_row) == tuple(raw_row) == (False, True, True, False, True, {}, {}, "RUB")
+    assert (
+        tuple(orm_row) == tuple(raw_row) == (False, True, True, False, False, True, {}, {}, "RUB")
+    )
 
 
 # --- RBAC --------------------------------------------------------------------------------

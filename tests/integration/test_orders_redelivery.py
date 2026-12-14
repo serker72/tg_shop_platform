@@ -566,6 +566,8 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
         "(SELECT id FROM permissions WHERE slug = 'stock.view_own')"
     )
     query("DELETE FROM permissions WHERE slug = 'stock.view_own'")
+    # tenant_captcha (later linear revision): revert its column too.
+    query("ALTER TABLE tenant_settings DROP COLUMN is_captcha_enabled")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")
     rows = query(

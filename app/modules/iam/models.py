@@ -187,6 +187,10 @@ class TenantSettings(BaseEntity, Base):
     is_referral_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    #: Milestone III (captcha-first-start): captcha at the first /start of a newcomer.
+    is_captcha_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     is_notifications_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
     )

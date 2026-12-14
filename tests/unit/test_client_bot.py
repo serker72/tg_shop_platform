@@ -714,7 +714,7 @@ async def test_maintenance_edited_message_and_channel_post_send_no_stub(
 
 
 def test_build_dispatcher_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Production order tracing -> i18n -> click-log -> maintenance + FSM key builder."""
+    """Production order tracing -> i18n -> click-log -> maintenance -> captcha + FSM builder."""
     seen: dict[str, Any] = {}
     real_builder = client_router.build_client_router
 
@@ -739,6 +739,7 @@ def test_build_dispatcher_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
         "ClientI18nMiddleware",
         "ClientClickLogMiddleware",
         "ClientMaintenanceMiddleware",
+        "ClientCaptchaMiddleware",
     ]
     # aiogram adds its own internal update middlewares; check the order of ours.
     assert [name for name in names if name in expected] == expected

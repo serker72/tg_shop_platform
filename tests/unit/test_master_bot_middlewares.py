@@ -320,6 +320,16 @@ def test_describe_callback_no_message_falls_back() -> None:
     assert describe_update(_cb_update("shops", None)) == ("callback", "shops", "shops")
 
 
+def test_describe_callback_masks_captcha_token_and_pressed_number() -> None:
+    """Milestone III (review I6): a captcha press reaches the click-log as ``sf:captcha:*``
+    only - neither the one-shot token nor the pressed number."""
+    token = "0123456789abcdef"
+    data = f"sf:captcha:{token}"
+    msg = _message_with_keyboard([[InlineKeyboardButton(text="47", callback_data=data)]])
+    assert describe_update(_cb_update(data, msg)) == ("callback", "sf:captcha:*", "*")
+    assert describe_update(_cb_update(data, None)) == ("callback", "sf:captcha:*", "*")
+
+
 def test_describe_callback_no_keyboard_falls_back() -> None:
     msg = Message(message_id=1, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="x")
     assert describe_update(_cb_update("shops", msg)) == ("callback", "shops", "shops")

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-08 20:01+0300\n"
+"POT-Creation-Date: 2026-12-14 19:39+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -718,6 +718,12 @@ msgstr ""
 msgid "Зависшая блокировка сброшена. Повторите действие."
 msgstr ""
 
+msgid "Задание устарело. Нажмите /start, чтобы получить новое задание."
+msgstr ""
+
+msgid "Задание устарело. Решите новый пример."
+msgstr ""
+
 msgid "Заказы"
 msgstr ""
 
@@ -793,6 +799,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Итого: {total} {currency}"
+msgstr ""
+
+msgid "Каптча при первом входе (применяется в течение минуты)"
 msgstr ""
 
 msgid "Карточка прокси устарела. Повторите действие."
@@ -1126,6 +1135,12 @@ msgid "Не удалось удалить сообщение. Удалите е�
 msgstr ""
 
 msgid "Не удалось удалить сообщение. Удалите его вручную."
+msgstr ""
+
+msgid "Неверно. Решите новый пример."
+msgstr ""
+
+msgid "Неверно. Решите пример на картинке."
 msgstr ""
 
 msgid "Неверный адрес прокси. Допустимые схемы: socks5, socks4 и http."
@@ -1789,6 +1804,17 @@ msgstr ""
 msgid "Проверить оплату"
 msgstr ""
 
+msgid ""
+"Проверка временно недоступна. Нажмите /start, чтобы получить новое "
+"задание."
+msgstr ""
+
+msgid "Проверка уже отправлена. Решите пример на картинке."
+msgstr ""
+
+msgid "Проверка: решите пример на картинке."
+msgstr ""
+
 msgid "Проданная единица неизменяема."
 msgstr ""
 
@@ -1989,10 +2015,17 @@ msgstr ""
 msgid "Следующий запуск: {at}"
 msgstr ""
 
+#, python-brace-format
+msgid "Слишком много неверных ответов. Попробуйте снова через {seconds} сек."
+msgstr ""
+
 msgid "Смена назначения занятого прокси запрещена."
 msgstr ""
 
 msgid "Сначала выберите раздел."
+msgstr ""
+
+msgid "Сначала пройдите проверку."
 msgstr ""
 
 #, python-brace-format

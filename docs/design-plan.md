@@ -251,7 +251,7 @@ app/modules/catalog/
 
 
 8. `tenant_settings`: Настройки магазинов.
-* `id` (uuid), tenant_id (Unique, uuid), is_store_open (boolean), is_buy_enabled (boolean), is_refill_enabled (boolean), is_referral_enabled (boolean), is_notifications_enabled (boolean),
+* `id` (uuid), tenant_id (Unique, uuid), is_store_open (boolean), is_buy_enabled (boolean), is_refill_enabled (boolean), is_referral_enabled (boolean), is_captcha_enabled (boolean), is_notifications_enabled (boolean),
 default_language_code (String), support_chat_id (bigint), news_chat_id (bigint), faq (jsonb), extra (jsonb).
 
 

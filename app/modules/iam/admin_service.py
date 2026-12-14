@@ -170,6 +170,7 @@ TENANT_SETTINGS_FIELDS: Final[Mapping[str, str]] = {
     "is_buy_enabled": "bool",
     "is_refill_enabled": "bool",
     "is_referral_enabled": "bool",
+    "is_captcha_enabled": "bool",
     "is_notifications_enabled": "bool",
     "default_language_code": "language",
     "support_chat_id": "chat",

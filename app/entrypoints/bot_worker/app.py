@@ -21,14 +21,17 @@ from app.modules.bot_manager.worker import BotWorker, worker_heartbeat_forever
 from app.modules.logging.ports import ActivityLogger
 from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
 from app.modules.storefront.presentation.tg_client.middlewares import (
+    ClientCaptchaMiddleware,
     ClientClickLogMiddleware,
     ClientI18nMiddleware,
     ClientMaintenanceMiddleware,
+    CustomerCaptchaGate,
 )
 from app.modules.storefront.presentation.tg_client.router import (
     LanguageContextCache,
     build_client_router,
     locale_loader,
+    start_flow,
 )
 from app.modules.system.cache import SystemSettingsCache
 from app.modules.system.maintenance import MaintenanceGate
@@ -46,7 +49,8 @@ def build_dispatcher(
     """Shared client-bot Dispatcher (task 12).
 
     FSM keys are per bot (``DefaultKeyBuilder(with_bot_id=True)``, Q18); outer middleware
-    order: tracing -> i18n -> click-log -> maintenance (click-log wraps maintenance).
+    order: tracing -> i18n -> click-log -> maintenance -> captcha (click-log wraps both
+    gates: ``result="maintenance"`` / ``result="captcha"``).
     ``default_timezone`` is ``Settings.default_timezone`` (effective customer timezone).
     """
     storage = RedisStorage(redis, key_builder=DefaultKeyBuilder(prefix="fsm", with_bot_id=True))
@@ -60,6 +64,16 @@ def build_dispatcher(
     dispatcher.update.outer_middleware(ClientClickLogMiddleware(activity))
     gate = MaintenanceGate(SystemSettingsCache(redis, session_factory))
     dispatcher.update.outer_middleware(ClientMaintenanceMiddleware(gate))
+    # First-/start captcha (milestone III): after maintenance, before the routers. A correct
+    # answer continues with the regular /start flow (upsert -> language choice) + payload.
+    # Review W3: the tenant toggle is cached in Redis for 60 s (no DB read when off).
+    dispatcher.update.outer_middleware(
+        ClientCaptchaMiddleware(
+            CustomerCaptchaGate(session_factory, redis),
+            redis,
+            start_flow(session_factory, i18n),
+        )
+    )
     dispatcher.include_router(
         build_client_router(session_factory, i18n, default_timezone=default_timezone)
     )

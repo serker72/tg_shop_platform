@@ -111,6 +111,7 @@ def _setting_label(key: str) -> str:
         "is_buy_enabled": _("Покупки включены"),
         "is_refill_enabled": _("Пополнение баланса"),
         "is_referral_enabled": _("Реферальная программа"),
+        "is_captcha_enabled": _("Каптча при первом входе (применяется в течение минуты)"),
         "is_notifications_enabled": _("Уведомления"),
         "default_language_code": _("Язык по умолчанию"),
         "support_chat_id": _("Чат поддержки"),

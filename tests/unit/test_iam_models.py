@@ -176,6 +176,7 @@ def test_server_defaults_match_python_defaults() -> None:
         "is_buy_enabled": (True, "true"),
         "is_refill_enabled": (True, "true"),
         "is_referral_enabled": (False, "false"),
+        "is_captcha_enabled": (False, "false"),
         "is_notifications_enabled": (True, "true"),
     }
     for name, (python, server) in expected.items():
