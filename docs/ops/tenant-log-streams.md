@@ -15,6 +15,8 @@
 | `catalog` — «Каталог» | `catalog_change` (вкл/выкл, создание, правка…), `stock_upload` (единиц, медиа), `stock_item_change` (одобрение/отклонение/правка/архив) |
 | `ops` — «Операции» | `settings_change`, `role_change`, `staff_change`, `balance_adjustment`, `mailing_started`, `mailing_finished` |
 
+В событии `topup` для Binance `txid` — заявленный клиентом on-chain txid (`Payment.external_id` после `submit_txid`); плейсхолдер `pending:<id>` в лог не попадает.
+
 Настройка — таблица `tenant_log_channels` (одна строка на `(tenant_id, stream)`: `chat_id`,
 опциональный `message_thread_id`, `is_enabled`). Контракт события и маршрутизация —
 `app/shared_kernel/infrastructure/tenant_log_events.py` (`LogStream` — единственный источник

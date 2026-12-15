@@ -35,6 +35,7 @@ from app.entrypoints.bot_worker.mailings import (
     register_mailing_consumer,
 )
 from app.entrypoints.bot_worker.tenant_logs import (
+    TenantLogConsumer,
     declare_tenant_log_topology,
     register_tenant_log_consumer,
 )
@@ -150,8 +151,20 @@ async def scheduler_component(
     # RabbitBroker.__aenter__ only connects; it does not start subscribers.
     # Declare the DLQ and register the command consumer before broker.start(),
     # which is the point where FastStream activates delivery.
+    # D1 (fix-plan 3): the log bot session of the tenant log consumer is closed AFTER the broker
+    # stop (LIFO of the exit stack) - ``stop`` drains the in-flight deliveries, which must not
+    # hit a closed aiohttp session (dead letter) or reopen it (leak). A no-op until the consumer
+    # is registered.
+    tenant_log_consumer: TenantLogConsumer | None = None
+
+    async def close_log_bot(*_: object) -> None:
+        if tenant_log_consumer is not None:
+            async with asyncio.timeout(3):
+                await tenant_log_consumer.aclose()
+
     async with AsyncExitStack() as broker_stack:
         if worker is None:
+            broker_stack.push_async_exit(close_log_bot)
             await broker_stack.enter_async_context(broker)
         else:
 
@@ -160,6 +173,8 @@ async def scheduler_component(
                     await broker.stop()
 
             # Register before connect, including cancellation during the first connection.
+            # LIFO: ``broker.stop()`` runs first, ``close_log_bot`` after it (D1).
+            broker_stack.push_async_exit(close_log_bot)
             broker_stack.push_async_exit(close_broker)
             await broker.connect()
         await declare_bot_command_topology(broker)
@@ -249,8 +264,6 @@ async def scheduler_component(
                         await asyncio.gather(reconcile, return_exceptions=True)
                     if worker is not None:
                         await worker.shutdown()
-                    # A7/B9: close the log bot session of the tenant log consumer (idempotent).
-                    await tenant_log_consumer.aclose()
             finally:
                 if renew is not None:
                     renew.cancel()

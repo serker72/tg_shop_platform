@@ -337,7 +337,8 @@ async def on_toggle(callback: CallbackQuery, button: Button, manager: DialogMana
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
-        set_notice(manager, error_text("log_channel_not_found"))
+        if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
+            set_notice(manager, error_text("log_channel_not_found"))
         return
     await mutate(
         manager,
@@ -356,7 +357,8 @@ async def on_thread_clear(callback: CallbackQuery, button: Button, manager: Dial
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
-        set_notice(manager, error_text("log_channel_not_found"))
+        if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
+            set_notice(manager, error_text("log_channel_not_found"))
         return
     await _save(manager, tenant, stream, chat_id=channel.chat_id, thread_id=None)
 
@@ -553,7 +555,11 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
         _fail_log(tenant, stream, channel, error)
         set_notice(
             manager,
-            _failed(error, _("Проверьте права сервис-бота логов; при сбое сети повторите позже.")),
+            _failed(
+                error,
+                _login_hint(error)
+                or _("Проверьте права сервис-бота логов; при сбое сети повторите позже."),
+            ),
         )
     except Exception as error:  # noqa: BLE001 - the dialog reports any unexpected failure
         _fail_log(tenant, stream, channel, error)

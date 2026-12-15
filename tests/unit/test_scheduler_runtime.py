@@ -248,10 +248,12 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch.setattr(component_mod, "declare_tenant_log_topology", declare_tenant_logs)
     monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
 
-    closed: list[int] = []
+    # A7/B9 + D1 (fix-plan 3): the shutdown order - ``broker.stop()`` (in-flight deliveries)
+    # BEFORE ``aclose`` of the log bot session, the latter exactly once.
+    shutdown: list[str] = []
 
     async def aclose() -> None:
-        closed.append(1)
+        shutdown.append("aclose")
 
     def register_tenant_logs(*args: Any, **kwargs: Any) -> Any:
         # W3: the tenant.logs consumer is registered right after its topology, before the relay.
@@ -292,6 +294,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
 
     killer = sigterm_when(started)
     async with TestRabbitBroker(broker):
+        # ``TestRabbitBroker`` replaces ``broker.stop`` with a mock: wrap THAT one (the component
+        # calls it through ``broker.__aexit__``) to record the shutdown order.
+        patched_stop = broker.stop
+
+        async def stop_spy(*args: Any, **kwargs: Any) -> Any:
+            shutdown.append("stop")
+            return await patched_stop(*args, **kwargs)
+
+        monkeypatch.setattr(broker, "stop", stop_spy)
         with capture_logs() as logs:
             code = await asyncio.wait_for(
                 serve_components(ctx, [component_mod.scheduler_component]), timeout=WAIT_TIMEOUT
@@ -312,7 +323,8 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "relay_stop",
     ]
     assert ctx.supervisor.failed == []
-    assert closed == [1]  # A7/B9: the log bot session is closed on shutdown (once)
+    assert shutdown.count("aclose") == 1  # A7/B9: the log bot session is closed once
+    assert shutdown.index("stop") < shutdown.index("aclose")  # D1: in-flight drained first
     assert (
         metrics.registry.get_sample_value(
             "scheduler_runs_total", {"task": "proxy.rehabilitate", "result": "published"}

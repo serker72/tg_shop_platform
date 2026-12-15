@@ -1069,7 +1069,7 @@ async def test_unauthorized_log_bot_token_is_acked_with_hourly_warning(
 async def test_transient_failure_inside_disable_is_requeued_not_dead_lettered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A3: the channel is switched off already; a DB failure of the notification path is
+    """A3 / D2: a DB failure BEFORE the commit of the disable (the channel is still on) is
     requeued with the attempt header instead of a dead letter."""
     h = _register(monkeypatch)
     h.channels[TENANT] = _channel()
@@ -1092,6 +1092,87 @@ async def test_transient_failure_inside_disable_is_requeued_not_dead_lettered(
     assert any(e["event"] == "tenant_log_requeue_transient" for e in logs)
     assert not any(
         e["event"] in ("tenant_log_channel_disabled", "tenant_log_dead_letter") for e in logs
+    )
+
+
+async def test_transient_failure_before_disable_commit_is_requeued_and_channel_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D2 (a): a ``RedisError`` while the holders are read (BEFORE the commit of the disable) ->
+    requeue, ``disable_by_system`` is not called (the channel stays on), no dead letter."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    h.bot.send_message.side_effect = TelegramForbiddenError(Mock(), "Forbidden: bot kicked")
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    disabled: list[str] = []
+
+    class _Service:
+        def __init__(self, session: Any) -> None:
+            pass
+
+        async def disable_by_system(self, tenant_id: UUID, stream: str, reason: str) -> object:
+            disabled.append(stream)
+            return object()
+
+    async def holders(session: Any, permissions: Any) -> list[int]:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(consumer, "TenantLogChannelService", _Service)
+    monkeypatch.setattr(consumer, "_manage_holders", holders)
+    body = _envelope()
+    with capture_logs() as logs:
+        await h.handle(body, _message())
+    assert disabled == []  # nothing is switched off: the redelivery repeats the whole disable
+    assert h.broker.published[0]["body"] is body
+    assert h.broker.published[0]["headers"][consumer.ATTEMPT_HEADER] == "1"
+    assert any(e["event"] == "tenant_log_requeue_transient" for e in logs)
+    assert not any(
+        e["event"] in ("tenant_log_channel_disabled", "tenant_log_dead_letter") for e in logs
+    )
+
+
+async def test_transient_failure_after_disable_commit_is_acked_with_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D2 (b): a transient failure AFTER the commit of the disable (the personal message path)
+    -> warning ``tenant_log_channel_disable_post_commit_failed`` + ACK, no requeue (the
+    redelivery would skip the switched-off channel without the DM or dead-letter it)."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    h.bot.send_message.side_effect = TelegramForbiddenError(Mock(), "Forbidden: bot kicked")
+    disabled: list[str] = []
+
+    class _Service:
+        def __init__(self, session: Any) -> None:
+            pass
+
+        async def disable_by_system(self, tenant_id: UUID, stream: str, reason: str) -> object:
+            disabled.append(stream)
+            return object()
+
+    async def holders(session: Any, permissions: Any) -> list[int]:
+        return [111]
+
+    async def notify(*args: Any, **kwargs: Any) -> None:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(consumer, "TenantLogChannelService", _Service)
+    monkeypatch.setattr(consumer, "_manage_holders", holders)
+    monkeypatch.setattr(consumer, "_notify_admins", notify)
+    with capture_logs() as logs:
+        await h.handle(_envelope(), _message())  # returns normally = ACK
+    assert disabled == ["clients"]  # the channel is switched off already
+    assert h.broker.published == []
+    warnings = [e for e in logs if e["event"] == "tenant_log_channel_disable_post_commit_failed"]
+    assert len(warnings) == 1 and warnings[0]["error"] == "RedisError"
+    assert (warnings[0]["tenant_id"], warnings[0]["message_id"], warnings[0]["traceparent"]) == (
+        str(TENANT),
+        None,
+        "00-abc-def-01",
+    )
+    assert any(e["event"] == "tenant_log_channel_disabled" for e in logs)
+    assert not any(
+        e["event"] in ("tenant_log_requeue_transient", "tenant_log_dead_letter") for e in logs
     )
 
 
@@ -1135,19 +1216,27 @@ async def test_transient_requeue_backs_off_before_republish(
 async def test_missing_stock_media_is_sent_as_text_without_media(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B5: ``StorageObjectNotFoundError`` -> warning + the text without the media."""
+    """B5: ``StorageObjectNotFoundError`` -> warning + the text without the media; the warning
+    carries the delivery context (D5: tenant, stream, message id, trace parent)."""
     storage = AsyncMock()
     storage.get.side_effect = StorageObjectNotFoundError("object missing")
     h = _register(monkeypatch, storage=storage)
     h.channels[TENANT] = _channel()
     payload = {"product_title": "Ключ", "items_count": 1, "media_keys": ["k/1.jpg"]}
+    message = SimpleNamespace(headers={"traceparent": "00-abc-def-01"}, message_id="amqp-1")
     with capture_logs() as logs:
         await h.handle(
-            _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), _message()
+            _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), message
         )
-    assert [e["event"] for e in logs if e["event"] == "tenant_log_media_missing"] == [
-        "tenant_log_media_missing"
-    ]
+    warnings = [e for e in logs if e["event"] == "tenant_log_media_missing"]
+    assert len(warnings) == 1
+    assert (
+        warnings[0]["key"],
+        warnings[0]["tenant_id"],
+        warnings[0]["stream"],
+        warnings[0]["type"],
+    ) == ("k/1.jpg", str(TENANT), "catalog", "stock_upload")
+    assert (warnings[0]["message_id"], warnings[0]["traceparent"]) == ("amqp-1", "00-abc-def-01")
     h.bot.send_message.assert_awaited_once()
     assert "📥 Загрузка стока" in h.bot.send_message.await_args.args[1]
     h.bot.send_media_group.assert_not_awaited()

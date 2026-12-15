@@ -30,8 +30,9 @@ Error policy (user decision 3 - the channel is switched off STRICTLY on permanen
 * transient (network / Telegram server / storage / Redis / DB / exhausted RetryAfter /
   ``TelegramRetryAfter`` on the log bot login) -> backoff (2 / 4 / 8 s) and requeue with the
   ``x-tenant-log-attempt`` header, after :data:`TRANSIENT_MAX_ATTEMPTS` -> DLQ. A transient
-  failure INSIDE the auto-disable (DB / Redis after the channel is switched off) is requeued
-  as well, never dead-lettered (fix-plan 1 / A3).
+  failure of the auto-disable BEFORE its commit (DB / Redis on the way to the personal message)
+  is requeued as well, never dead-lettered (fix-plan 1 / A3) - the redelivery repeats the whole
+  disable; AFTER the commit it is a warning + ACK (fix-plan 3 / D2).
 
 Delivery is at-least-once WITHOUT de-duplication (user decision 5): the ACK follows the send,
 so a crash between the two re-delivers the event and the channel may show a rare duplicate.
@@ -709,15 +710,17 @@ class Plan:
     caption: str | None  # set when the WHOLE text fits into a caption (<= 1024 units)
 
 
-async def load_media(storage: StorageService, keys: Any) -> list[Media]:
-    """``BufferedInputFile`` per storage key (first :data:`MEDIA_MAX`); photo/video by extension."""
+async def load_media(storage: StorageService, keys: Any, **context: Any) -> list[Media]:
+    """``BufferedInputFile`` per storage key (first :data:`MEDIA_MAX`); photo/video by extension.
+    ``context`` (tenant, stream, message id, trace parent) goes into the
+    ``tenant_log_media_missing`` warning (D5)."""
     media: list[Media] = []
     for key in list(keys)[:MEDIA_MAX] if isinstance(keys, (list, tuple)) else []:
         try:
             data = await storage.get(key)
         except StorageObjectNotFoundError:
             # B5: a missing file is not worth a dead letter - the text goes without it.
-            _log.warning("tenant_log_media_missing", key=str(key))
+            _log.warning("tenant_log_media_missing", key=str(key), **context)
             continue
         extension = key.rsplit(".", 1)[-1].lower() if "." in key else ""
         media.append(
@@ -976,7 +979,7 @@ def register_tenant_log_consumer(
             media: list[Media] = []
             try:
                 if envelope.event_type is TenantLogEventType.STOCK_UPLOAD:
-                    media = await load_media(storage, envelope.payload.get("media_keys"))
+                    media = await load_media(storage, envelope.payload.get("media_keys"), **context)
                 plan = build_plan(text, media)
                 try:
                     if plan.caption is not None:
@@ -1059,41 +1062,66 @@ def register_tenant_log_consumer(
     ) -> None:
         """Permanent error: switch the channel off by the system and notify the holders.
 
+        D2 (fix-plan 3, variant 1): the shop, the language and the holders are read BEFORE the
+        commit of the disable. A transient failure on that way rolls back - ``handle`` requeues
+        and the redelivery repeats the WHOLE disable, so the holders get their message. A
+        transient failure AFTER the commit is accepted like the shutdown window below: warning
+        ``tenant_log_channel_disable_post_commit_failed`` + ACK, never a requeue (the redelivery
+        would ACK-skip the switched-off channel without the DM or dead-letter it).
+
         Shutdown window (B8, accepted and documented - fix-plan 1): a cancellation between the
         commit of the disable and the personal message leaves the channel OFF without the DM;
         the redelivery sees no enabled channel and is ACKed, the DM is NOT re-sent. The channel
         state is visible in the shop card -> "Log channels".
         """
         reason = error.reason.strip()[:200] or type(error).__name__
-        async with session_factory() as session:
-            changed = await TenantLogChannelService(session).disable_by_system(
-                envelope.tenant_id, envelope.stream.value, reason
-            )
-            holders = (
-                await _manage_holders(session, PermissionService(session, PermissionCache(redis)))
-                if changed is not None
-                else []
-            )
-            shop = await session.scalar(select(Tenant.name).where(Tenant.id == envelope.tenant_id))
-            language = (await _render_context(session, envelope.tenant_id))[0]
-        _log.error(
-            "tenant_log_channel_disabled",
-            reason=reason,
-            changed=changed is not None,
-            holders=len(holders),
-            **context,
-        )
-        if holders:
-            translation = gettext_module.translation(
-                I18N_DOMAIN, str(LOCALES_DIR), languages=[language, DEFAULT_LOCALE], fallback=True
-            )
-            await _notify_admins(
-                holders,
-                stream=envelope.stream,
-                shop=str(shop or envelope.tenant_id),
+        committed = False
+        try:
+            async with session_factory() as session:
+                # D2: everything the personal message needs is read BEFORE the commit - a
+                # transient failure here rolls back and the redelivery repeats the whole disable.
+                shop = await session.scalar(
+                    select(Tenant.name).where(Tenant.id == envelope.tenant_id)
+                )
+                language = (await _render_context(session, envelope.tenant_id))[0]
+                holders = await _manage_holders(
+                    session, PermissionService(session, PermissionCache(redis))
+                )
+                changed = await TenantLogChannelService(session).disable_by_system(
+                    envelope.tenant_id, envelope.stream.value, reason
+                )
+                committed = True
+            _log.error(
+                "tenant_log_channel_disabled",
                 reason=reason,
-                gettext=translation.gettext,
-                settings=settings,
+                changed=changed is not None,
+                holders=len(holders) if changed is not None else 0,
+                **context,
+            )
+            if changed is not None and holders:
+                translation = gettext_module.translation(
+                    I18N_DOMAIN,
+                    str(LOCALES_DIR),
+                    languages=[language, DEFAULT_LOCALE],
+                    fallback=True,
+                )
+                await _notify_admins(
+                    holders,
+                    stream=envelope.stream,
+                    shop=str(shop or envelope.tenant_id),
+                    reason=reason,
+                    gettext=translation.gettext,
+                    settings=settings,
+                )
+        except TRANSIENT_ERRORS as exc:
+            if not committed:
+                raise  # nothing is switched off yet: ``handle`` requeues, the redelivery retries
+            # The channel is OFF already: a requeue would be ACK-skipped by the redelivery (no
+            # enabled channel) without the DM or dead-lettered - accepted like the B8 window.
+            _log.warning(
+                "tenant_log_channel_disable_post_commit_failed",
+                error=type(exc).__name__,
+                **context,
             )
 
     async def handle(body: dict[str, Any], message: RabbitMessage) -> None:
@@ -1128,8 +1156,9 @@ def register_tenant_log_consumer(
             try:
                 await disable(envelope, exc, context)
             except TRANSIENT_ERRORS as transient:
-                # A3: the channel is switched off already; a DB / Redis hiccup of the
-                # notification path is requeued, not dead-lettered.
+                # A3 / D2: a DB / Redis hiccup BEFORE the commit of the disable is requeued,
+                # not dead-lettered (the channel is still on, the redelivery repeats the whole
+                # disable); after the commit ``disable`` ACKs with a warning itself.
                 await requeue(body, message, attempts, transient, context)
         except (TelegramBadRequest, TelegramUnauthorizedError) as exc:
             _log.error(

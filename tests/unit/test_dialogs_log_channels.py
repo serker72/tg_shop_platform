@@ -437,6 +437,12 @@ _METHOD: Any = cast(Any, SimpleNamespace())
             None,
             "Not Found: chat not found",
         ),
+        (
+            TelegramUnauthorizedError(_METHOD, "Unauthorized"),  # the token revoked after the login
+            "Токен сервис-бота логов невалиден — обратитесь к администратору платформы.",
+            "Проверьте права сервис-бота логов",
+            "Unauthorized",
+        ),
         (RuntimeError("boom"), "RuntimeError", "boom", "boom"),  # the unexpected branch
     ],
 )
@@ -697,6 +703,22 @@ async def test_service_refusal_on_read_renders_the_refusal_window() -> None:
     await env.forge("lc_back", "lc_back", "lc_test")
     assert env.text() == error_text("permission_denied")
     assert "Сначала задайте chat_id" not in env.text()
+    assert set(_touching(fake)) == {"get_channel"}  # reads only, nothing was changed
+
+
+@pytest.mark.parametrize("button", ["lc_toggle", "lc_thread_clear"])
+async def test_service_refusal_on_read_is_kept_by_toggle_and_thread_clear(button: str) -> None:
+    """W4-B5 / (e) for the mutations (fix-plan 3): a refused ``get_channel`` in ``on_toggle`` /
+    ``on_thread_clear`` keeps the refusal notice - «Лог-канал не настроен» must not replace it;
+    nothing is mutated."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
+    await env.forge("lc_test", "lc_test", button)
+    assert env.text() == error_text("permission_denied")
+    assert "Лог-канал не настроен" not in env.text()
     assert set(_touching(fake)) == {"get_channel"}  # reads only, nothing was changed
 
 

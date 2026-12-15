@@ -757,12 +757,19 @@ async def test_placement_audit_verb_is_explicit_and_unresolved_payload_warns(
 
 def test_every_catalog_audit_call_site_resolves_a_log_verb() -> None:
     """A5: every ``self._audit(...)`` call of :class:`CatalogService` passes ``log_action`` (or a
-    non-literal payload requires it); a literal payload must map to a verb - nothing silent."""
+    non-literal payload requires it); a literal payload must map to a verb - nothing silent.
+
+    D3 (fix-plan 3): ``log_action`` resolves the verb ONLY as a string literal. A conditional verb
+    whose other branch is ``None`` (``copy_placement``: ``_LOG_BULK_COPY if log_bulk else None``)
+    falls back to the payload mapping in that branch - so its literal payload keys must map to
+    a verb on their own (exactly ``{"restored", "subcategory_id"}`` / ``{"subcategory_id"}`` do).
+    """
     import ast
     import inspect
 
     tree = ast.parse(inspect.getsource(CatalogService))
     unresolved: list[str] = []
+    conditional: set[frozenset[str]] = set()
     calls = 0
     for node in ast.walk(tree):
         if not (
@@ -775,8 +782,19 @@ def test_every_catalog_audit_call_site_resolves_a_log_verb() -> None:
             continue
         calls += 1
         keywords = {keyword.arg for keyword in node.keywords}
-        if "log_action" in keywords:
-            continue
+        verb = next(
+            (keyword.value for keyword in node.keywords if keyword.arg == "log_action"), None
+        )
+        if isinstance(verb, ast.Constant) and isinstance(verb.value, str):
+            continue  # an explicit literal verb is the only form resolved on its own (D3)
+        if (
+            isinstance(verb, ast.IfExp)
+            and isinstance(verb.body, ast.Constant)
+            and isinstance(verb.body.value, str)
+            and isinstance(verb.orelse, ast.Constant)
+            and isinstance(verb.orelse.value, str)
+        ):
+            continue  # both branches are literal verbs (``"price_change" if ... else "update..."``)
         payload = node.args[5] if len(node.args) > 5 else None
         keys = None
         if isinstance(payload, ast.Dict):
@@ -785,10 +803,21 @@ def test_every_catalog_audit_call_site_resolves_a_log_verb() -> None:
                 for key in payload.keys
                 if isinstance(key, ast.Constant) and isinstance(key.value, str)
             ) - {"bulk"}
+        if (
+            isinstance(verb, ast.IfExp)
+            and isinstance(verb.orelse, ast.Constant)
+            and verb.orelse.value is None
+            and keys is not None
+        ):
+            conditional.add(keys)  # D3: the ``None`` branch relies on the payload mapping
         if keys is None or keys not in _CATALOG_LOG_VERBS:
             unresolved.append(f"line {node.lineno}: keywords={sorted(str(k) for k in keywords)}")
     assert calls > 10
     assert not unresolved, unresolved
+    assert {keys: _CATALOG_LOG_VERBS[keys] for keys in conditional} == {
+        frozenset({"restored", "subcategory_id"}): "restore",
+        frozenset({"subcategory_id"}): "create",
+    }
 
 
 def _assert_real(service: Any, outbox: Any) -> None:
