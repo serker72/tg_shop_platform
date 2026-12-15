@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from aiogram.types import Chat, Message, Update, User
 from dishka import AsyncContainer, make_async_container
+from faststream_outbox import OutboxBroker
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -51,6 +52,7 @@ from app.modules.logging.models import UserActivity
 from app.modules.system.ioc import SystemProvider
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.infrastructure.database import build_session_factory
+from app.shared_kernel.infrastructure.outbox import build_outbox_broker
 from app.shared_kernel.infrastructure.providers import DatabaseProvider, RedisProvider
 from app.shared_kernel.presentation.tg_master.common import (
     CONTAINER_NAME,
@@ -73,7 +75,8 @@ async def container(settings: Settings, clean_db: AsyncEngine) -> AsyncIterator[
         RedisProvider(),
         IamProvider(),
         SystemProvider(),
-        context={Settings: settings},
+        # The IAM admin services publish tenant log events through the shared outbox broker.
+        context={Settings: settings, OutboxBroker: build_outbox_broker(clean_db)},
     )
     try:
         yield built

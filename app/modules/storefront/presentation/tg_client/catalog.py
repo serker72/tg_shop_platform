@@ -1174,6 +1174,7 @@ def build_catalog_router(
                         session,
                         audit=SqlAuditLogger(),
                         activity=activity if activity is not None else _NoopActivity(),
+                        tenant_log=_tenant_log_for(session),
                     )
                     result = await service.purchase(
                         tenant_id,
@@ -1254,6 +1255,12 @@ def build_catalog_router(
         # sync Engine (has .url) or Connection (fall back to its .engine)
         sync_engine = bind if hasattr(bind, "url") else bind.engine
         return build_outbox_broker(AsyncEngine(sync_engine))
+
+    def _tenant_log_for(current: Any) -> Any:
+        """Tenant log publisher on the session's outbox (milestone III, ``tenant.logs``)."""
+        from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
+
+        return TenantLogPublisher(_outbox_for(current))
 
     async def topup_menu(callback: CallbackQuery, **data: Any) -> None:
         from app.modules.storefront.presentation.tg_client.keyboards import (
@@ -1490,6 +1497,7 @@ def build_catalog_router(
                         session,
                         outbox=_outbox_for(session),
                         audit=SqlAuditLogger(),
+                        tenant_log=_tenant_log_for(session),
                     )
                     payment = await service.create_topup(
                         tenant_id, customer.id, amount, provider=provider
@@ -1642,7 +1650,10 @@ def build_catalog_router(
                         return
                     provider = build_provider(settings, platform=platform)
                     service = BinanceTopupService(
-                        session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                        session,
+                        outbox=_outbox_for(session),
+                        audit=SqlAuditLogger(),
+                        tenant_log=_tenant_log_for(session),
                     )
                     payment = await service.create_deposit(
                         tenant_id, customer.id, amount, coin, provider=provider
@@ -1691,7 +1702,12 @@ def build_catalog_router(
             return
         async with session_factory.begin() as session:
             customer = await _topup_customer(session, tenant_id, callback.from_user.id)
-            service = TopupService(session, outbox=_outbox_for(session), audit=SqlAuditLogger())
+            service = TopupService(
+                session,
+                outbox=_outbox_for(session),
+                audit=SqlAuditLogger(),
+                tenant_log=_tenant_log_for(session),
+            )
             payment = await service.get_payment(tenant_id, payment_id, customer.id)
         if payment is None or payment.provider != "binance" or payment.status != "PENDING":
             await callback.answer(_("Недоступно."))
@@ -1772,7 +1788,10 @@ def build_catalog_router(
                     return
                 provider = build_provider(settings, platform=platform)
                 service = BinanceTopupService(
-                    session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                    session,
+                    outbox=_outbox_for(session),
+                    audit=SqlAuditLogger(),
+                    tenant_log=_tenant_log_for(session),
                 )
                 result = await service.submit_txid(
                     tenant_id, customer_id, payment_id, (message.text or ""), provider=provider
@@ -1941,6 +1960,7 @@ def build_catalog_router(
                 session,
                 outbox=_outbox_for(session),
                 audit=SqlAuditLogger(),
+                tenant_log=_tenant_log_for(session),
             )
             customer = await session.scalar(
                 _select(_Customer).where(
@@ -1985,7 +2005,10 @@ def build_catalog_router(
                         if invoice.status == "PAID":
                             if payment.provider == "binance":
                                 binance = BinanceTopupService(
-                                    session, outbox=_outbox_for(session), audit=SqlAuditLogger()
+                                    session,
+                                    outbox=_outbox_for(session),
+                                    audit=SqlAuditLogger(),
+                                    tenant_log=_tenant_log_for(session),
                                 )
                                 await binance.confirm_deposit(payment.id, record=invoice.raw)
                             else:

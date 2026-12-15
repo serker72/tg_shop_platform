@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Final
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from faststream_outbox import OutboxBroker
 from opentelemetry.propagate import inject
@@ -56,8 +56,10 @@ __all__ = [
     "as_log_stream",
     "build_envelope",
     "channel_enabled",
+    "log_display",
     "stream_of",
     "tenant_log_idempotency_key",
+    "unique_log_key",
 ]
 
 #: Durable shared queue (competing consumers); relayed by ``RELAY_QUEUES``.
@@ -141,6 +143,27 @@ def tenant_log_idempotency_key(event_type: TenantLogEventType | str, entity_id: 
     """``<type>:<entity id>`` - unique across every outbox queue (a bare id could collide with
     the ``billing.events`` / ``bot.mailings`` keys of the same entity)."""
     return f"{as_event_type(event_type).value}:{entity_id}"
+
+
+def unique_log_key(event_type: TenantLogEventType | str) -> str:
+    """``<type>:<uuid4>`` for events WITHOUT a natural key (settings / role / staff / catalog /
+    stock changes): every occurrence must pass the ``timer_conflict="ignore"`` dedup of the
+    outbox, so the key carries a unique component.
+    """
+    return tenant_log_idempotency_key(event_type, uuid4())
+
+
+def log_display(
+    *, username: str | None = None, name: str | None = None, telegram_id: int | None = None
+) -> str:
+    """Human title of a Telegram person: ``@username`` > name > ``id <telegram_id>``."""
+    user = (username or "").strip().lstrip("@")
+    if user:
+        return f"@{user}"
+    title = (name or "").strip()
+    if title:
+        return title
+    return f"id {telegram_id}" if telegram_id is not None else ""
 
 
 def build_envelope(

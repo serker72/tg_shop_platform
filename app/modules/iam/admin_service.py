@@ -38,6 +38,7 @@ from typing import Any, Final
 from uuid import UUID
 
 import structlog
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,6 +80,13 @@ from app.shared_kernel.domain.exceptions import (
     ValidationError,
 )
 from app.shared_kernel.infrastructure.base_repository import BaseRepository
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    unique_log_key,
+)
 from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
@@ -368,6 +376,49 @@ def _jsonable(value: Any) -> Any:
 # --- base -----------------------------------------------------------------------------
 
 
+#: Audit actions that are tenant log events (milestone III, stream ``ops``) -> (event type,
+#: action verb). Tenant / self-service / log-channel actions are deliberately NOT mapped.
+_LOG_EVENTS: Final[Mapping[str, tuple[TenantLogEventType, str]]] = {
+    "iam.tenant.settings_update": (TenantLogEventType.SETTINGS_CHANGE, "update"),
+    "iam.user.create": (TenantLogEventType.STAFF_CHANGE, "add"),
+    "iam.user.activate": (TenantLogEventType.STAFF_CHANGE, "activate"),
+    "iam.user.deactivate": (TenantLogEventType.STAFF_CHANGE, "disable"),
+    "iam.user.delete": (TenantLogEventType.STAFF_CHANGE, "remove"),
+    "iam.user.restore": (TenantLogEventType.STAFF_CHANGE, "restore"),
+    "iam.moderator.assign": (TenantLogEventType.STAFF_CHANGE, "assign_moderator"),
+    "iam.moderator.unassign": (TenantLogEventType.STAFF_CHANGE, "unassign_moderator"),
+    "iam.role.create": (TenantLogEventType.ROLE_CHANGE, "create"),
+    "iam.role.rename": (TenantLogEventType.ROLE_CHANGE, "rename"),
+    "iam.role.change_slug": (TenantLogEventType.ROLE_CHANGE, "change_slug"),
+    "iam.role.activate": (TenantLogEventType.ROLE_CHANGE, "activate"),
+    "iam.role.deactivate": (TenantLogEventType.ROLE_CHANGE, "deactivate"),
+    "iam.role.delete": (TenantLogEventType.ROLE_CHANGE, "delete"),
+    "iam.role.set_permissions": (TenantLogEventType.ROLE_CHANGE, "set_permissions"),
+    "iam.user_role.assign": (TenantLogEventType.ROLE_CHANGE, "assign_role"),
+    "iam.user_role.revoke": (TenantLogEventType.ROLE_CHANGE, "revoke_role"),
+    "iam.override.upsert": (TenantLogEventType.ROLE_CHANGE, "upsert_override"),
+    "iam.override.remove": (TenantLogEventType.ROLE_CHANGE, "remove_override"),
+}
+
+
+def _role_log_details(
+    verb: str, before: Mapping[str, Any] | None, after: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Compact changed fields of a ``role_change`` (no state dumps)."""
+    prev, nxt = before or {}, after or {}
+    if verb == "set_permissions":
+        granted, revoked = set(nxt.get("permissions") or ()), set(prev.get("permissions") or ())
+        return {"granted": sorted(granted - revoked), "revoked": sorted(revoked - granted)}
+    if verb == "create":
+        return {"permissions": sorted(nxt.get("permissions") or ())}
+    if verb in ("rename", "change_slug", "activate", "deactivate"):
+        key = {"rename": "name", "change_slug": "slug"}.get(verb, "is_active")
+        return {key: nxt.get(key)}
+    if verb in ("assign_role", "revoke_role"):
+        return {"role": (nxt or prev).get("role")}
+    return {k: v for k, v in (nxt or prev).items() if k != "concurrent_update"}
+
+
 class _AdminService:
     """Shared plumbing: authorization, audit, transaction, invalidation after commit.
 
@@ -385,6 +436,7 @@ class _AdminService:
         clock: Callable[[], datetime] = _utcnow,
         invalidation_failures: CacheInvalidationFailures = iam_cache_invalidation_failures_total,
         on_language_change: Callable[[], Awaitable[None]] | None = None,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self._session = session
         self._permissions = permissions
@@ -393,6 +445,8 @@ class _AdminService:
         self._clock = clock
         self._failures = invalidation_failures
         self._on_language_change = on_language_change
+        #: Tenant log source (milestone III, stream ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
         self._noop = False
         #: Result of the last mutating call: ``False`` -> Redis did not confirm the
         #: invalidation (change stored, stale permissions possible until the TTL).
@@ -451,6 +505,7 @@ class _AdminService:
         before: Mapping[str, Any] | None = None,
         after: Mapping[str, Any] | None = None,
     ) -> None:
+        payload = {"before": _jsonable(before), "after": _jsonable(after)}
         await self._audit_logger.record(
             self._session,
             AuditEvent(
@@ -460,10 +515,125 @@ class _AdminService:
                 actor_id=actor_telegram_id,
                 entity_type=entity_type,
                 entity_id=entity_id,
-                payload={"before": _jsonable(before), "after": _jsonable(after)},
+                payload=payload,
                 result="success",
             ),
         )
+        # Tenant log hook: ONLY the mapped audit actions (see ``_LOG_EVENTS``) become events.
+        mapped = _LOG_EVENTS.get(action)
+        if mapped is None or self._tenant_log is None or entity_id is None:
+            return
+        await self._publish_log(
+            *mapped,
+            actor_telegram_id=actor_telegram_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            tenant_id=tenant_id,
+            before=payload["before"],
+            after=payload["after"],
+        )
+
+    async def _log_tenants(
+        self, entity_type: str, entity_id: UUID, tenant_id: UUID | None
+    ) -> list[UUID]:
+        """Shops a logged action belongs to: the audit tenant, else (staff / role definitions
+        are global) every shop the affected staff member is assigned to via ``tenant_moderators``
+        (a role: the shops of the staff holding it). No shop -> no event: there is no
+        platform-wide log channel.
+        """
+        if tenant_id is not None:
+            return [tenant_id]
+        if entity_type == "user":
+            rows = await self._session.scalars(
+                select(TenantModerator.tenant_id)
+                .where(TenantModerator.user_id == entity_id)
+                .distinct()
+            )
+        elif entity_type == "role":
+            rows = await self._session.scalars(
+                select(TenantModerator.tenant_id)
+                .join(UserRole, UserRole.user_id == TenantModerator.user_id)
+                .where(UserRole.role_id == entity_id)
+                .distinct()
+            )
+        else:
+            return []
+        return list(rows)
+
+    async def _log_person(self, *, user_id: UUID | None, telegram_id: int | None) -> str:
+        """``@username`` / ``id <telegram_id>`` of a staff user (by id or Telegram id)."""
+        stmt = select(User.telegram_user_name, User.telegram_user_id)
+        if user_id is not None:
+            stmt = stmt.where(User.id == user_id)
+        else:
+            stmt = stmt.where(User.telegram_user_id == telegram_id)
+        row = (await self._session.execute(stmt)).one_or_none()
+        return log_display(
+            username=row[0] if row is not None else None,
+            telegram_id=row[1] if row is not None else telegram_id,
+        )
+
+    async def _publish_log(
+        self,
+        event_type: TenantLogEventType,
+        verb: str,
+        *,
+        actor_telegram_id: int,
+        entity_type: str,
+        entity_id: UUID,
+        tenant_id: UUID | None,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+    ) -> None:
+        """Append ``settings_change`` / ``role_change`` / ``staff_change`` to ``tenant.logs``
+        inside the caller's transaction; one event per affected shop (unique key each).
+        """
+        if self._tenant_log is None:
+            return
+        tenants = await self._log_tenants(entity_type, entity_id, tenant_id)
+        if not tenants:
+            return
+        actor_display = await self._log_person(telegram_id=actor_telegram_id, user_id=None)
+        state: Mapping[str, Any] = after if after is not None else (before or {})
+        if event_type is TenantLogEventType.SETTINGS_CHANGE:
+            payload: dict[str, Any] = {
+                "changes": {
+                    key: {"before": (before or {}).get(key), "after": value}
+                    for key, value in (after or {}).items()
+                },
+                "actor_display": actor_display,
+            }
+        elif event_type is TenantLogEventType.STAFF_CHANGE:
+            payload = {
+                "action": verb,
+                "staff_display": await self._log_person(user_id=entity_id, telegram_id=None),
+                "details": {k: v for k, v in state.items() if k != "timezone"},
+                "actor_display": actor_display,
+            }
+        else:
+            title = str(entity_id)
+            if entity_type == "role":
+                name = await self._session.scalar(select(Role.name).where(Role.id == entity_id))
+                if name:
+                    title = str(name)
+            else:
+                title = await self._log_person(user_id=entity_id, telegram_id=None) or title
+            payload = {
+                "action": verb,
+                "entity_type": entity_type,
+                "entity_title": title,
+                "details": _role_log_details(verb, before, after),
+                "actor_display": actor_display,
+            }
+        for log_tenant in tenants:
+            await self._tenant_log.publish(
+                self._session,
+                tenant_id=log_tenant,
+                stream=LogStream.OPS,
+                event_type=event_type,
+                payload=payload,
+                idempotency_key=unique_log_key(event_type),
+            )
 
     def _ensure_clean_session(self) -> None:
         for name in ("new", "dirty", "deleted"):

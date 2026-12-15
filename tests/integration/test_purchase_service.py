@@ -707,3 +707,57 @@ async def test_legacy_zero_price_refused(maker: async_sessionmaker[AsyncSession]
             )
             == 0
         )
+
+
+async def test_purchase_log_events_carry_running_purchase_numbers(
+    maker: async_sessionmaker[AsyncSession], clean_db: AsyncEngine
+) -> None:
+    """tenant-log-streams W2: two purchases of ONE customer -> ``purchase`` envelopes in the
+    outbox with ``purchase_number`` 1 then 2 (COUNT after the flush, current order included)."""
+    import json
+
+    from app.modules.iam.models import TenantLogChannel
+    from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
+    from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
+
+    seed = await _seed(maker, units=2)
+    outbox = build_outbox_broker(clean_db)
+    async with maker() as session:
+        session.add(TenantLogChannel(tenant_id=seed.tenant_id, stream="clients", chat_id=-1001))
+        await session.commit()
+    async with maker() as session:
+        service = _service(session)
+        service._tenant_log = TenantLogPublisher(outbox)
+        first = await service.purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+    async with maker() as session:
+        service = _service(session)
+        service._tenant_log = TenantLogPublisher(outbox)
+        second = await service.purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+    rows: Any = []
+    try:
+        async with clean_db.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(outbox_messages.c.id, outbox_messages.c.payload)
+                    .where(outbox_messages.c.queue == "tenant.logs")
+                    .order_by(outbox_messages.c.id)
+                )
+            ).all()
+        envelopes = [json.loads(p) if isinstance(p, (bytes, str)) else p for _, p in rows]
+        assert [e["type"] for e in envelopes] == ["purchase", "purchase"]
+        assert all(
+            e["stream"] == "clients" and e["tenant_id"] == str(seed.tenant_id) for e in envelopes
+        )
+        assert [e["payload"]["purchase_number"] for e in envelopes] == [1, 2]
+        assert [e["payload"]["order_id"] for e in envelopes] == [
+            str(first.order.id),
+            str(second.order.id),
+        ]
+        assert envelopes[1]["payload"]["amount"] == str(second.order.total_amount)
+        assert envelopes[1]["payload"]["customer_display"] == f"id {BUYER}"
+    finally:
+        if rows:
+            async with clean_db.begin() as conn:
+                await conn.execute(
+                    outbox_messages.delete().where(outbox_messages.c.id.in_([r[0] for r in rows]))
+                )

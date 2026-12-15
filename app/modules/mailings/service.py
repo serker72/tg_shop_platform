@@ -48,6 +48,13 @@ from app.shared_kernel.domain.exceptions import (
 from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.domain.tenant import TenantScope
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    tenant_log_idempotency_key,
+)
 from app.shared_kernel.presentation.telegram_text import (
     CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
 )
@@ -77,6 +84,12 @@ _log = structlog.get_logger(__name__)
 
 class _Permissions(Protocol):
     async def require(self, actor: int, slug: str, tenant_id: UUID | None = None) -> object: ...
+
+
+def _log_title(mailing: Mailing) -> str:
+    """``mailings`` has no title column: the log title is the first line of the text."""
+    lines = (mailing.text or "").strip().splitlines()
+    return lines[0].strip()[:80] if lines else ""
 
 
 def button_snapshot(button: MailingButton) -> dict[str, Any]:
@@ -214,6 +227,7 @@ class MailingService:
         permissions: _Permissions,
         publisher: MailingPublisher,
         storage: StorageService,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self.session = session
         self.permissions = permissions
@@ -221,6 +235,36 @@ class MailingService:
         self.storage = storage
         self.repo = MailingRepository(session)
         self.bots = BotRepository(session)
+        #: Tenant log source (milestone III, stream ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
+
+    async def _publish_started(self, actor: int, mailing: Mailing) -> None:
+        """``mailing_started`` into ``tenant.logs`` INSIDE the launch transaction (the audience
+        is frozen right before: ``audience_count`` = recipients). No publisher / no enabled
+        channel -> nothing.
+        """
+        if self._tenant_log is None:
+            return
+        from app.modules.iam.models import User
+
+        username = await self.session.scalar(
+            select(User.telegram_user_name).where(User.telegram_user_id == actor)
+        )
+        await self._tenant_log.publish(
+            self.session,
+            tenant_id=mailing.tenant_id,
+            stream=LogStream.OPS,
+            event_type=TenantLogEventType.MAILING_STARTED,
+            payload={
+                "mailing_id": str(mailing.id),
+                "title": _log_title(mailing),
+                "audience_count": mailing.total_recipients,
+                "actor_display": log_display(username=username, telegram_id=actor),
+            },
+            idempotency_key=tenant_log_idempotency_key(
+                TenantLogEventType.MAILING_STARTED, mailing.id
+            ),
+        )
 
     async def _require(self, actor: int, tenant_id: UUID, *, write: bool = False) -> Tenant:
         await self.permissions.require(actor, MAILINGS_MANAGE, tenant_id)
@@ -527,6 +571,8 @@ class MailingService:
             mailing.status = MAILING_STATUS_QUEUED
             await self.session.flush()
             await self.publisher.publish_transactional(mailing.id, self.session)
+            # Tenant log event: same transaction as the RUN_MAILING command.
+            await self._publish_started(actor, mailing)
             _log.info(
                 "mailing_queued",
                 mailing_id=str(mailing.id),

@@ -61,6 +61,13 @@ from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.modules.logging.ports import AuditLogger
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    tenant_log_idempotency_key,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -182,11 +189,20 @@ class PaymentSettingsService:
 class TopupService:
     """Invoice creation + idempotent, verified PAID confirmation."""
 
-    def __init__(self, session: AsyncSession, *, outbox: Any, audit: AuditLogger) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        outbox: Any,
+        audit: AuditLogger,
+        tenant_log: TenantLogPublisher | None = None,
+    ) -> None:
         self._session = session
         self._publisher = BillingEventsPublisher(outbox)
         self._audit = audit
         self._balances = BalanceService(session)
+        #: Tenant log source (milestone III, stream ``clients``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
 
     async def create_topup(
         self, tenant_id: UUID, customer_id: UUID, amount: Decimal, *, provider: str = "btcpay"
@@ -248,6 +264,46 @@ class TopupService:
 
     def _expected_total(self, payment: Payment) -> Decimal:
         return payment.amount + compute_fee(payment.amount, payment.fee_percent)
+
+    async def _publish_topup_log(self, payment: Payment, balance: Any) -> None:
+        """Append ``topup`` to ``tenant.logs`` INSIDE the PAID transaction (one point for every
+        provider: BTCPay / CryptoBot / Binance, PaidLate included). No publisher / no enabled
+        channel -> nothing.
+        """
+        if self._tenant_log is None:
+            return
+        from app.modules.bot_manager.models import Customer
+
+        row = (
+            await self._session.execute(
+                select(Customer.username, Customer.telegram_user_id).where(
+                    Customer.id == payment.customer_id
+                )
+            )
+        ).one_or_none()
+        payload: dict[str, Any] = {
+            "payment_id": str(payment.id),
+            "provider": str(payment.provider),
+            "customer_id": str(payment.customer_id),
+            "customer_display": log_display(
+                username=row[0] if row is not None else None,
+                telegram_id=row[1] if row is not None else None,
+            ),
+            "amount": str(payment.amount),
+            "currency": payment.currency,
+            "balance_after": str(balance),
+        }
+        txid = getattr(payment, "txid", None)
+        if txid:
+            payload["txid"] = str(txid)
+        await self._tenant_log.publish(
+            self._session,
+            tenant_id=payment.tenant_id,
+            stream=LogStream.CLIENTS,
+            event_type=TenantLogEventType.TOPUP,
+            payload=payload,
+            idempotency_key=tenant_log_idempotency_key(TenantLogEventType.TOPUP, payment.id),
+        )
 
     async def confirm_paid(self, payment_id: UUID, *, invoice: InvoiceInfo) -> bool:
         """Idempotent credit in ONE transaction; verification per D3/D5/B1-A/D11.
@@ -366,6 +422,8 @@ class TopupService:
                     Balance.customer_id == payment.customer_id,
                 )
             )
+            # Tenant log event (same PAID transaction, before the commit; ``clients`` stream).
+            await self._publish_topup_log(payment, balance)
             await self._audit.record(
                 self._session,
                 AuditEvent(
@@ -520,9 +578,16 @@ class BinanceTopupService:
     confirm_paid path (ledger credits exactly the fiat amount).
     """
 
-    def __init__(self, session: AsyncSession, *, outbox: Any, audit: AuditLogger) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        outbox: Any,
+        audit: AuditLogger,
+        tenant_log: TenantLogPublisher | None = None,
+    ) -> None:
         self._session = session
-        self._topup = TopupService(session, outbox=outbox, audit=audit)
+        self._topup = TopupService(session, outbox=outbox, audit=audit, tenant_log=tenant_log)
 
     async def create_deposit(
         self,

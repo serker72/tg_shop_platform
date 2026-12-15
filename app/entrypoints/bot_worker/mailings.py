@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import gettext as gettext_module
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, cast
 from uuid import UUID, uuid4
@@ -59,6 +59,12 @@ from app.modules.mailings.repository import MailingRepository
 from app.modules.mailings.service import catalog_button_target_exists
 from app.shared_kernel.domain.storage import StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    tenant_log_idempotency_key,
+)
 
 MAILING_DLQ: Final = "bot.mailings.dlq"
 MAILING_QUEUE_ARGUMENTS: Final[dict[str, Any]] = {
@@ -404,6 +410,7 @@ async def process_mailing(
     report_sender: ReportSender | None = None,
     metrics: MailingsMetrics | None = None,
     owner: UUID | None = None,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> str:
     """Claim -> PENDING batches -> COMPLETED/FAILED + report. Returns the terminal result.
 
@@ -424,6 +431,9 @@ async def process_mailing(
     if bot_row is None or bot_row.is_deleted:
         await repo.fail_remaining_pending(mailing.id, "bot_unavailable", owner=owner)
         counts, updated = await repo.finish(mailing.id, MAILING_STATUS_FAILED, owner=owner)
+        await _publish_finished(
+            tenant_log, session, mailing, MAILING_STATUS_FAILED, counts, updated
+        )
         await session.commit()
         if not updated:  # W1: lost the claim -> no duplicate report/metric
             return "skipped"
@@ -507,6 +517,8 @@ async def process_mailing(
         await repo.fail_remaining_pending(mailing.id, "invalid_token", owner=owner)
     status = MAILING_STATUS_FAILED if fatal else MAILING_STATUS_COMPLETED
     counts, updated = await repo.finish(mailing.id, status, owner=owner)
+    # Tenant log event in the SAME transaction as the final counts (lost claim -> nothing).
+    await _publish_finished(tenant_log, session, mailing, status, counts, updated)
     await session.commit()
     if not updated:  # W1: a takeover finished it first -> no duplicate report/metric
         return "skipped"
@@ -539,6 +551,48 @@ def _apply_counts(mailing: Mailing, status: str, counts: dict[str, int]) -> None
     mailing.failed_count = counts.get(DELIVERY_STATUS_FAILED, 0)
 
 
+def _mailing_title(mailing: Mailing) -> str:
+    """``mailings`` has no title column: the log title is the first line of the text
+    (<= 80 chars); a ``title`` / ``name`` attribute wins when a model adds one later.
+    """
+    title = getattr(mailing, "title", None) or getattr(mailing, "name", None)
+    if title:
+        return str(title)
+    lines = (getattr(mailing, "text", "") or "").strip().splitlines()
+    return lines[0].strip()[:80] if lines else ""
+
+
+async def _publish_finished(
+    tenant_log: TenantLogPublisher | None,
+    session: AsyncSession,
+    mailing: Mailing,
+    status: str,
+    counts: Mapping[str, int],
+    updated: bool,
+) -> None:
+    """``mailing_finished`` into ``tenant.logs`` (stream ``ops``) INSIDE the transaction that
+    fixed the final counts (before its commit). No publisher / lost claim / no enabled
+    channel -> nothing; the delivery result never depends on it.
+    """
+    if tenant_log is None or not updated:
+        return
+    await tenant_log.publish(
+        session,
+        tenant_id=mailing.tenant_id,
+        stream=LogStream.OPS,
+        event_type=TenantLogEventType.MAILING_FINISHED,
+        payload={
+            "mailing_id": str(mailing.id),
+            "title": _mailing_title(mailing),
+            "sent": counts.get(DELIVERY_STATUS_SENT, 0),
+            "failed": counts.get(DELIVERY_STATUS_FAILED, 0),
+            "blocked": counts.get(DELIVERY_STATUS_BLOCKED, 0),
+            "status": status,
+        },
+        idempotency_key=tenant_log_idempotency_key(TenantLogEventType.MAILING_FINISHED, mailing.id),
+    )
+
+
 async def _fail_exhausted(
     session_factory: async_sessionmaker[AsyncSession],
     mailing_id: UUID,
@@ -547,6 +601,7 @@ async def _fail_exhausted(
     report_sender: ReportSender | None,
     metrics: MailingsMetrics | None,
     owner: UUID,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> None:
     """After the transient cap: remaining PENDING -> FAILED, mailing FAILED + report."""
     async with session_factory() as session:
@@ -561,6 +616,9 @@ async def _fail_exhausted(
             return
         await repo.fail_remaining_pending(mailing_id, "transient_attempts_exhausted", owner=owner)
         counts, updated = await repo.finish(mailing_id, MAILING_STATUS_FAILED, owner=owner)
+        await _publish_finished(
+            tenant_log, session, mailing, MAILING_STATUS_FAILED, counts, updated
+        )
         await session.commit()
         if not updated:  # W1: no row fenced -> skip report/metric (no duplicate)
             return
@@ -585,6 +643,7 @@ def register_mailing_consumer(
     bot_factory: BotFactory = _default_bot_factory,
     report_sender: ReportSender | None = None,
     metrics: MailingsMetrics | None = None,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> Callable[[dict[str, Any], RabbitMessage], Awaitable[None]]:
     """One durable shared-queue subscriber per replica (competing consumers).
 
@@ -616,6 +675,7 @@ def register_mailing_consumer(
                     report_sender=report_sender,
                     metrics=metrics,
                     owner=owner,
+                    tenant_log=tenant_log,
                 )
         except TRANSIENT_ERRORS as exc:
             if metrics:
@@ -631,6 +691,7 @@ def register_mailing_consumer(
                     report_sender=report_sender,
                     metrics=metrics,
                     owner=owner,
+                    tenant_log=tenant_log,
                 )
                 return
             _log.warning(

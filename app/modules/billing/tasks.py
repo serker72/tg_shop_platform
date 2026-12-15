@@ -27,6 +27,7 @@ from app.modules.billing.topup import (
     TopupService,
 )
 from app.modules.logging.audit import SqlAuditLogger
+from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
 
 if TYPE_CHECKING:
     from faststream.rabbit import RabbitBroker
@@ -69,6 +70,7 @@ async def poll_pending_payments(
     *,
     outbox: Any,
     client: httpx.AsyncClient | None = None,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> int:
     """One pass over PENDING/EXPIRED payments of ALL providers; returns PAID confirms."""
     now = datetime.now(UTC)
@@ -90,7 +92,9 @@ async def poll_pending_payments(
     for stale in stale_quotes:
         try:
             async with session_factory() as session:
-                service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                service = TopupService(
+                    session, outbox=outbox, audit=SqlAuditLogger(), tenant_log=tenant_log
+                )
                 if await service.mark_final(stale.id, "EXPIRED"):
                     _log.warning(
                         "invoice_poll_quote_expired",
@@ -118,7 +122,9 @@ async def poll_pending_payments(
     for zombie in zombies:
         try:
             async with session_factory() as session:
-                service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                service = TopupService(
+                    session, outbox=outbox, audit=SqlAuditLogger(), tenant_log=tenant_log
+                )
                 if await service.mark_final(zombie.id, "FAILED"):
                     _log.warning(
                         "invoice_poll_ttl_failed",
@@ -166,7 +172,9 @@ async def poll_pending_payments(
                     and payment.created_at < now - timedelta(hours=PENDING_TTL_HOURS)
                 ):
                     async with session_factory() as session:
-                        service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                        service = TopupService(
+                            session, outbox=outbox, audit=SqlAuditLogger(), tenant_log=tenant_log
+                        )
                         if await service.mark_final(payment.id, "FAILED"):
                             _log.warning(
                                 "invoice_poll_ttl_failed",
@@ -178,11 +186,16 @@ async def poll_pending_payments(
                     settings, client=poll_client, platform=platform
                 ).get_invoice(payment.external_id)
                 async with session_factory() as session:
-                    service = TopupService(session, outbox=outbox, audit=SqlAuditLogger())
+                    service = TopupService(
+                        session, outbox=outbox, audit=SqlAuditLogger(), tenant_log=tenant_log
+                    )
                     if invoice.status == "PAID":
                         if payment.provider == "binance":
                             binance = BinanceTopupService(
-                                session, outbox=outbox, audit=SqlAuditLogger()
+                                session,
+                                outbox=outbox,
+                                audit=SqlAuditLogger(),
+                                tenant_log=tenant_log,
                             )
                             if await binance.confirm_deposit(payment.id, record=invoice.raw):
                                 confirmed += 1
@@ -236,6 +249,7 @@ def register_billing_tasks(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     outbox: Any,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> Any:
     """Register ``billing.invoice_poll`` (Schedule.every) + competing-consumer subscriber."""
     from faststream import AckPolicy
@@ -254,7 +268,9 @@ def register_billing_tasks(
 
     async def handle_invoice_poll(body: dict[str, Any]) -> None:
         try:
-            confirmed = await poll_pending_payments(session_factory, outbox=outbox)
+            confirmed = await poll_pending_payments(
+                session_factory, outbox=outbox, tenant_log=tenant_log
+            )
         except Exception:
             # REJECT_ON_ERROR: no redelivery loop; the next slot repeats the
             # idempotent poll (confirm_paid is guarded by the status transition).

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from dishka import Provider, Scope, make_async_container, provide
+from faststream_outbox import OutboxBroker
 from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -217,6 +218,11 @@ class _FakeSessionProvider(Provider):
     @provide(scope=Scope.APP)
     def settings_cache(self) -> SystemSettingsCache:
         return MagicMock(spec=SystemSettingsCache)
+
+    @provide(scope=Scope.APP)
+    def outbox_broker(self) -> OutboxBroker:
+        # The IAM admin services publish tenant log events through the shared outbox broker.
+        return MagicMock(spec=OutboxBroker)
 
 
 async def test_ttl_from_settings_cache() -> None:

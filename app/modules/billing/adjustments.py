@@ -30,6 +30,13 @@ from app.modules.iam.models import DEFAULT_SHOP_CURRENCY, Tenant, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    tenant_log_idempotency_key,
+)
 
 __all__ = [
     "ADJUSTMENT_MAX_AMOUNT",
@@ -70,10 +77,55 @@ def validate_adjustment_reason(reason: str) -> None:
 class AdjustmentService:
     """Manual ± correction; commits ledger + balance + audit as ONE transaction."""
 
-    def __init__(self, session: AsyncSession, *, audit: SqlAuditLogger | None = None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        audit: SqlAuditLogger | None = None,
+        tenant_log: TenantLogPublisher | None = None,
+    ) -> None:
         self._session = session
         self._audit = audit or SqlAuditLogger()
         self._balances = BalanceService(session)
+        #: Tenant log source (milestone III, stream ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
+
+    async def _publish_log(
+        self,
+        *,
+        tenant_id: UUID,
+        customer: Customer,
+        amount: Decimal,
+        currency: str,
+        reason: str,
+        new_amount: Decimal,
+        reference: str,
+    ) -> None:
+        """Append ``balance_adjustment`` to ``tenant.logs`` INSIDE the correction transaction
+        (key = the ledger reference ``adjustment:<uuid>`` = the id of the correction).
+        """
+        if self._tenant_log is None:
+            return
+        await self._tenant_log.publish(
+            self._session,
+            tenant_id=tenant_id,
+            stream=LogStream.OPS,
+            event_type=TenantLogEventType.BALANCE_ADJUSTMENT,
+            payload={
+                "customer_id": str(customer.id),
+                "customer_display": log_display(
+                    username=customer.username, telegram_id=customer.telegram_user_id
+                ),
+                "amount": format(amount, "f"),
+                "currency": currency,
+                "reason": reason,
+                "new_balance": format(new_amount, "f"),
+                "reference": reference,
+            },
+            idempotency_key=tenant_log_idempotency_key(
+                TenantLogEventType.BALANCE_ADJUSTMENT, reference
+            ),
+        )
 
     # ---------- wizard reads (Owner-only at the dialog layer) ----------
     async def list_tenants(self) -> list[Tenant]:
@@ -187,6 +239,16 @@ class AdjustmentService:
                     },
                     result="success",
                 ),
+            )
+            # Tenant log event (same transaction, before the commit; ``ops`` stream).
+            await self._publish_log(
+                tenant_id=tenant_id,
+                customer=customer,
+                amount=amount,
+                currency=currency,
+                reason=reason,
+                new_amount=new_amount,
+                reference=reference,
             )
             await self._session.commit()
         except DomainError as exc:

@@ -18,8 +18,8 @@ from uuid import UUID, uuid4
 import structlog
 from sqlalchemy import select
 
-from app.modules.catalog.models import ProductItem
-from app.modules.catalog.service import CatalogService, _validate_description
+from app.modules.catalog.models import Product, ProductItem
+from app.modules.catalog.service import CatalogService, _localized, _validate_description
 from app.modules.iam.models import Tenant, User
 from app.modules.iam.permissions import (
     PRODUCTS_RESTOCK,
@@ -35,6 +35,11 @@ from app.shared_kernel.domain.exceptions import (
     ValidationError,
 )
 from app.shared_kernel.infrastructure.base_repository import ScopedPage
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    unique_log_key,
+)
 
 __all__ = ["CatalogItemsService", "MEDIA_MAX_BYTES", "media_type_of"]
 
@@ -163,6 +168,8 @@ class CatalogItemsService(CatalogService):
                     item.id,
                     {"media_type": media_type, "is_published": published},
                 )
+                # Tenant log: ONE stock_upload per upload call (= one user batch), same tx.
+                await self._publish_stock_upload(actor, tenant_id, product, keys)
         except BaseException:
             for key in keys:
                 try:
@@ -228,6 +235,7 @@ class CatalogItemsService(CatalogService):
             await self._audit(
                 actor, tenant_id, "product_change", "product_item", item.id, {"approved": True}
             )
+            await self._publish_stock_change(actor, tenant_id, "approve", item, {})
             return item
 
     async def reject_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> None:
@@ -240,6 +248,7 @@ class CatalogItemsService(CatalogService):
             await self._audit(
                 actor, tenant_id, "product_change", "product_item", item.id, {"rejected": True}
             )
+            await self._publish_stock_change(actor, tenant_id, "reject", item, {"rejected": True})
 
     async def set_item_fixed(
         self, actor: int, tenant_id: UUID, item_id: UUID, *, flag: bool
@@ -254,6 +263,9 @@ class CatalogItemsService(CatalogService):
             await self.session.flush()
             await self._audit(
                 actor, tenant_id, "product_change", "product_item", item.id, {"is_fixed": flag}
+            )
+            await self._publish_stock_change(
+                actor, tenant_id, "set_fixed", item, {"is_fixed": flag}
             )
             return item
 
@@ -273,6 +285,9 @@ class CatalogItemsService(CatalogService):
             await self._audit(
                 actor, tenant_id, "product_change", "product_item", item.id, {"description": True}
             )
+            await self._publish_stock_change(
+                actor, tenant_id, "update_description", item, {"description": value}
+            )
             return item
 
     async def archive_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
@@ -286,4 +301,55 @@ class CatalogItemsService(CatalogService):
             await self._audit(
                 actor, tenant_id, "product_change", "product_item", item.id, {"archived": True}
             )
+            await self._publish_stock_change(actor, tenant_id, "archive", item, {})
             return item
+
+    # --- tenant log sources (milestone III, stream ``catalog``) ---------------------------
+
+    async def _publish_stock_upload(
+        self, actor: int, tenant_id: UUID, product: Product, keys: Sequence[str]
+    ) -> None:
+        """ONE ``stock_upload`` per upload call = one user batch: an album is ONE call that
+        creates ONE unit with several media files; single photos are separate units and
+        separate calls (nothing to aggregate above the service). ``items_count`` = units
+        created by the call; ``media_keys`` = first <=10 storage keys. Same transaction.
+        """
+        if self._tenant_log is None:
+            return
+        lang = await self._default_lang(tenant_id)
+        await self._tenant_log.publish(
+            self.session,
+            tenant_id=tenant_id,
+            stream=LogStream.CATALOG,
+            event_type=TenantLogEventType.STOCK_UPLOAD,
+            payload={
+                "product_id": str(product.id),
+                "product_title": _localized(getattr(product, "name_i18n", None), lang),
+                "items_count": 1,
+                "media_keys": list(keys[:10]),
+                "actor_display": await self.log_actor_display(actor),
+            },
+            idempotency_key=unique_log_key(TenantLogEventType.STOCK_UPLOAD),
+        )
+
+    async def _publish_stock_change(
+        self, actor: int, tenant_id: UUID, action: str, item: ProductItem, details: dict[str, Any]
+    ) -> None:
+        """``stock_item_change`` (approve / reject / set_fixed / update_description / archive)
+        inside the mutation transaction; ``details`` = reason / price / description fields."""
+        if self._tenant_log is None:
+            return
+        await self._tenant_log.publish(
+            self.session,
+            tenant_id=tenant_id,
+            stream=LogStream.CATALOG,
+            event_type=TenantLogEventType.STOCK_ITEM_CHANGE,
+            payload={
+                "action": action,
+                "item_id": str(item.id),
+                "product_title": await self.log_entity_title(tenant_id, "product", item.product_id),
+                "actor_display": await self.log_actor_display(actor),
+                "details": details,
+            },
+            idempotency_key=unique_log_key(TenantLogEventType.STOCK_ITEM_CHANGE),
+        )

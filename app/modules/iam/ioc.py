@@ -7,6 +7,7 @@ Requires ``redis.asyncio.Redis`` (``RedisProvider``), ``AsyncSession``
 from __future__ import annotations
 
 from dishka import Provider, Scope, provide
+from faststream_outbox import OutboxBroker
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,7 @@ from app.modules.iam.language_cache import invalidate_language_context
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.service import PermissionService
 from app.modules.system.cache import SystemSettingsCache
+from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
 
 __all__ = ["IamProvider"]
 
@@ -42,32 +44,43 @@ class IamProvider(Provider):
 
     @provide(scope=Scope.REQUEST)
     def provide_tenant_admin_service(
-        self, session: AsyncSession, permissions: PermissionService, redis: Redis
+        self,
+        session: AsyncSession,
+        permissions: PermissionService,
+        redis: Redis,
+        outbox_broker: OutboxBroker,
     ) -> TenantAdminService:
         async def on_language_change() -> None:
             # Bump the client LanguageContext generation after a committed
             # default_language_code change (task 13, best effort).
             await invalidate_language_context(redis)
 
-        return TenantAdminService(session, permissions, on_language_change=on_language_change)
+        return TenantAdminService(
+            session,
+            permissions,
+            on_language_change=on_language_change,
+            tenant_log=TenantLogPublisher(outbox_broker),
+        )
 
     @provide(scope=Scope.REQUEST)
     def provide_user_admin_service(
-        self, session: AsyncSession, permissions: PermissionService
+        self, session: AsyncSession, permissions: PermissionService, outbox_broker: OutboxBroker
     ) -> UserAdminService:
-        return UserAdminService(session, permissions)
+        return UserAdminService(session, permissions, tenant_log=TenantLogPublisher(outbox_broker))
 
     @provide(scope=Scope.REQUEST)
     def provide_role_admin_service(
-        self, session: AsyncSession, permissions: PermissionService
+        self, session: AsyncSession, permissions: PermissionService, outbox_broker: OutboxBroker
     ) -> RoleAdminService:
-        return RoleAdminService(session, permissions)
+        return RoleAdminService(session, permissions, tenant_log=TenantLogPublisher(outbox_broker))
 
     @provide(scope=Scope.REQUEST)
     def provide_access_admin_service(
-        self, session: AsyncSession, permissions: PermissionService
+        self, session: AsyncSession, permissions: PermissionService, outbox_broker: OutboxBroker
     ) -> AccessAdminService:
-        return AccessAdminService(session, permissions)
+        return AccessAdminService(
+            session, permissions, tenant_log=TenantLogPublisher(outbox_broker)
+        )
 
     @provide(scope=Scope.REQUEST)
     def provide_admin_queries(self, session: AsyncSession) -> IamAdminQueries:

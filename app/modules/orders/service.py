@@ -19,7 +19,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +34,13 @@ from app.modules.logging.events import ActivityEvent, AuditEvent
 from app.modules.logging.ports import ActivityLogger, AuditLogger
 from app.modules.orders.models import Order, OrderItem
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, ValidationError
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    tenant_log_idempotency_key,
+)
 
 __all__ = [
     "PURCHASE_MAX_QUANTITY",
@@ -101,12 +108,19 @@ class PurchaseService:
     """Customer-facing purchase; no IAM permissions (the buyer is a Customer)."""
 
     def __init__(
-        self, session: AsyncSession, *, audit: AuditLogger, activity: ActivityLogger
+        self,
+        session: AsyncSession,
+        *,
+        audit: AuditLogger,
+        activity: ActivityLogger,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self._session = session
         self._audit = audit
         self._activity = activity
         self._balances = BalanceService(session)
+        #: Tenant log source (milestone III, stream ``clients``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
 
     async def _get_or_create_customer(self, tenant_id: UUID, telegram_user_id: int) -> Customer:
         """The buyer's Customer row (UNIQUE (tenant_id, telegram_user_id) slot)."""
@@ -124,6 +138,65 @@ class PurchaseService:
         if customer is None:  # pragma: no cover - the row exists after the upsert
             raise DomainError("Customer not found", code="customer_not_found")
         return customer
+
+    async def _publish_purchase_log(
+        self,
+        *,
+        tenant_id: UUID,
+        order: Order,
+        customer: Customer,
+        card: Any,
+        placement_id: UUID,
+        lang: str | None,
+        total: Decimal,
+        balance_after: Decimal,
+        default_language: str,
+    ) -> None:
+        """Append ``purchase`` to ``tenant.logs`` INSIDE the purchase transaction.
+
+        ``purchase_number`` = every order of the customer in this shop INCLUDING the current
+        one (``COUNT(*)`` after the flush; the balance ``FOR UPDATE`` serializes the customer's
+        purchases). Titles follow the tenant default language, not the buyer's locale. No
+        publisher / no enabled channel -> nothing (the business result never depends on it).
+        """
+        if self._tenant_log is None:
+            return
+        purchase_number = int(
+            await self._session.scalar(
+                select(func.count())
+                .select_from(Order)
+                .where(Order.tenant_id == tenant_id, Order.customer_id == customer.id)
+            )
+            or 0
+        )
+        product_title = card.name
+        if lang and lang != default_language:
+            default_card = await StorefrontService(self._session).get_card(
+                tenant_id, placement_id, default_language
+            )
+            if default_card is not None:
+                product_title = default_card.name
+        await self._tenant_log.publish(
+            self._session,
+            tenant_id=tenant_id,
+            stream=LogStream.CLIENTS,
+            event_type=TenantLogEventType.PURCHASE,
+            payload={
+                "order_id": str(order.id),
+                "customer_id": str(customer.id),
+                "customer_display": log_display(
+                    username=customer.username, telegram_id=customer.telegram_user_id
+                ),
+                "product_id": str(card.product_id),
+                "product_title": product_title,
+                "quantity": order.quantity,
+                "amount": str(total),
+                "currency": order.currency,
+                "balance_after": str(balance_after),
+                "purchase_number": purchase_number,
+            },
+            idempotency_key=tenant_log_idempotency_key(TenantLogEventType.PURCHASE, order.id),
+        )
 
     async def purchase(
         self,
@@ -226,6 +299,18 @@ class PurchaseService:
                     )
                 )
             await self._session.flush()
+            # Tenant log event (same transaction, before the commit; ``clients`` stream).
+            await self._publish_purchase_log(
+                tenant_id=tenant_id,
+                order=order,
+                customer=customer,
+                card=card,
+                placement_id=placement_id,
+                lang=lang,
+                total=total,
+                balance_after=balance.amount,
+                default_language=ctx.default_language,
+            )
             # 4. Financial audit inside the transaction (errors roll everything back).
             remainder = balance.amount
             await self._audit.record(

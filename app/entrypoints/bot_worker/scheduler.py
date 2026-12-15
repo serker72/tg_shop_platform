@@ -46,7 +46,7 @@ from app.modules.orders.tasks import register_orders_tasks
 from app.modules.userbot.publisher import USERBOT_QUEUE
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE, SharedOutboxRelay
-from app.shared_kernel.infrastructure.tenant_log_events import TENANT_LOG_QUEUE
+from app.shared_kernel.infrastructure.tenant_log_events import TENANT_LOG_QUEUE, TenantLogPublisher
 
 BOT_RUNTIME_READINESS = "bot_runtime"
 
@@ -126,7 +126,12 @@ async def scheduler_component(
     )
     outbox_broker = await ctx.container.get(OutboxBroker)
     register_billing_tasks(
-        registry, broker, settings=settings, session_factory=session_factory, outbox=outbox_broker
+        registry,
+        broker,
+        settings=settings,
+        session_factory=session_factory,
+        outbox=outbox_broker,
+        tenant_log=TenantLogPublisher(outbox_broker),
     )
     # task-10 §7: redelivery of paid-but-undelivered orders (same rules as billing).
     register_orders_tasks(
@@ -165,6 +170,7 @@ async def scheduler_component(
             settings=settings,
             storage=await ctx.container.get(StorageService),
             metrics=MailingsMetrics(ctx.metrics.registry),
+            tenant_log=TenantLogPublisher(outbox_broker),
         )
         # Billing events (task-09): durable shared queue + DLQ, registered before
         # broker.start() and NOT gated by bot_runtime (same rule as mailings).

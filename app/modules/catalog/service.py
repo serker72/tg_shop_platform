@@ -16,10 +16,10 @@ soft-delete; re-placing a pair restores the tombstone and explicitly sets
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 from uuid import UUID, uuid4
 
 import structlog
@@ -44,7 +44,7 @@ from app.modules.catalog.repository import (
     SectionRepository,
     SubcategoryRepository,
 )
-from app.modules.iam.models import DEFAULT_LANGUAGE_CODE, Language, Tenant, TenantSettings
+from app.modules.iam.models import DEFAULT_LANGUAGE_CODE, Language, Tenant, TenantSettings, User
 from app.modules.iam.permissions import (
     PRODUCTS_CREATE,
     PRODUCTS_DELETE,
@@ -62,6 +62,13 @@ from app.shared_kernel.domain.exceptions import (
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.domain.tenant import TenantScope
 from app.shared_kernel.infrastructure.base_repository import BaseRepository, ScopedPage
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    unique_log_key,
+)
 
 __all__ = ["PRICE_MAX", "parse_price", "write_i18n", "CatalogService"]
 
@@ -129,6 +136,31 @@ def _validate_description(text: str) -> str:
     return text
 
 
+#: Audit payload keys -> ``catalog_change`` action (the audit carries no verb). Ambiguous
+#: payloads (``{"name": ...}`` = create OR rename, product update) pass ``log_action`` explicitly.
+_CATALOG_LOG_VERBS: Final[Mapping[frozenset[str], str]] = {
+    frozenset({"deleted"}): "delete",
+    frozenset({"prices"}): "price_change",
+    frozenset({"prices", "description"}): "price_change",
+    frozenset({"is_active"}): "set_active",
+    frozenset({"is_unlimited"}): "set_unlimited",
+    frozenset({"media"}): "set_media",
+    frozenset({"section_id"}): "move",
+    frozenset({"subcategory_id"}): "create",
+    frozenset({"restored", "subcategory_id"}): "restore",
+    frozenset({"linked", "subcategory_id"}): "toggle_subcategory",
+    frozenset({"description"}): "update_description",
+}
+#: Verb of a placement audit written by ``copy_placement``: collected, one event per call.
+_LOG_BULK_COPY = "copy"
+
+
+def _localized(data: dict[str, str] | None, lang: str) -> str:
+    """``<i18n JSON>[lang]``, else the first available language (tenant default language first)."""
+    texts = data or {}
+    return texts.get(lang) or (next(iter(texts.values())) if texts else "") or ""
+
+
 class CatalogService:
     def __init__(
         self,
@@ -137,6 +169,7 @@ class CatalogService:
         permissions: _Permissions,
         audit: AuditLogger,
         storage: StorageService,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self.session = session
         self.permissions = permissions
@@ -150,6 +183,10 @@ class CatalogService:
         self.placements = ProductPlacementRepository(session)
         self.items = ProductItemRepository(session)  # reserved for task-06 (product_items)
         self._noop = False
+        #: Tenant log source (milestone III, stream ``catalog``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
+        #: Audits of ONE batch call (``bulk_*`` / ``copy_placement``) -> one event per call.
+        self._pending_log: list[tuple[str, UUID, dict[str, Any]]] = []
 
     # --- guards ---------------------------------------------------------------------------
 
@@ -163,6 +200,7 @@ class CatalogService:
         in task-07). Only a missing/soft-deleted tenant is refused here.
         """
         self._noop = False
+        self._pending_log.clear()
         await self.permissions.require(actor, slug, tenant_id)
         tenant = (
             await self.session.scalars(select(Tenant).where(Tenant.id == tenant_id))
@@ -221,6 +259,8 @@ class CatalogService:
         entity_type: str,
         entity_id: UUID,
         payload: dict[str, Any],
+        *,
+        log_action: str | None = None,
     ) -> None:
         await self.audit.record(
             self.session,
@@ -235,6 +275,101 @@ class CatalogService:
                 result="success",
             ),
         )
+        # Tenant log hook: every catalog audit is ONE ``catalog_change`` (stock units publish
+        # their own stock_* events in service_items; batch calls are aggregated).
+        if self._tenant_log is None or entity_type == "product_item":
+            return
+        verb = log_action or _CATALOG_LOG_VERBS.get(frozenset(payload) - {"bulk"}, "")
+        if not verb:
+            return
+        if payload.get("bulk") or verb == _LOG_BULK_COPY:
+            self._pending_log.append((entity_type, entity_id, dict(payload)))
+            return
+        if verb == "toggle_subcategory":
+            verb = "link_subcategory" if payload.get("linked") else "unlink_subcategory"
+        await self._publish_log(actor, tenant_id, verb, entity_type, entity_id, payload)
+
+    async def _publish_log(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        action: str,
+        entity_type: str,
+        entity_id: UUID,
+        details: Mapping[str, Any],
+    ) -> None:
+        """Append ``catalog_change`` to ``tenant.logs`` inside the caller's transaction (no
+        publisher / no enabled channel -> nothing)."""
+        if self._tenant_log is None:
+            return
+        await self._tenant_log.publish(
+            self.session,
+            tenant_id=tenant_id,
+            stream=LogStream.CATALOG,
+            event_type=TenantLogEventType.CATALOG_CHANGE,
+            payload={
+                "action": action,
+                "entity_type": entity_type,
+                "entity_id": str(entity_id),
+                "entity_title": await self.log_entity_title(tenant_id, entity_type, entity_id),
+                "details": {k: v for k, v in details.items() if k != "bulk"},
+                "actor_display": await self.log_actor_display(actor),
+            },
+            idempotency_key=unique_log_key(TenantLogEventType.CATALOG_CHANGE),
+        )
+
+    async def publish_batch_log(
+        self, actor: int, tenant_id: UUID, action: str, *, changed: int
+    ) -> None:
+        """ONE ``catalog_change`` per batch call (``bulk_*`` / ``copy_placement``): the title
+        lists the first affected entities, ``details.count`` = number of entities changed."""
+        pending, self._pending_log = self._pending_log, []
+        if self._tenant_log is None or not pending or not changed:
+            return
+        titles = [await self.log_entity_title(tenant_id, kind, eid) for kind, eid, _ in pending[:3]]
+        await self._publish_log(
+            actor,
+            tenant_id,
+            action,
+            pending[0][0],
+            pending[0][1],
+            {"count": changed, "entity_ids": [str(eid) for _, eid, _ in pending], **pending[0][2]},
+        )
+        if len(titles) > 1:
+            pass  # titles of several entity types: the payload carries the first entity only
+
+    async def log_entity_title(self, tenant_id: UUID, entity_type: str, entity_id: UUID) -> str:
+        """Localized title of a catalog entity on the shop default language (``name_i18n``)."""
+        models: dict[str, type[Any]] = {
+            "section": Section,
+            "category": Category,
+            "subcategory": Subcategory,
+            "product": Product,
+            "product_placement": ProductPlacement,
+        }
+        model = models.get(entity_type)
+        if model is None:
+            return str(entity_id)
+        row = await self.session.get(model, entity_id)
+        if row is None:
+            return str(entity_id)
+        lang = await self._default_lang(tenant_id)
+        if model is ProductPlacement:
+            row = await self.session.get(Product, row.product_id)
+            if row is None:
+                return str(entity_id)
+        return _localized(getattr(row, "name_i18n", None), lang)
+
+    async def log_actor_display(self, actor: int) -> str:
+        """``@username`` of the staff actor, else ``id <telegram_id>``."""
+        row = (
+            await self.session.execute(
+                select(User.telegram_user_name, User.telegram_user_id).where(
+                    User.telegram_user_id == actor
+                )
+            )
+        ).one_or_none()
+        return log_display(username=row[0] if row is not None else None, telegram_id=actor)
 
     def _scope(self, tenant_id: UUID) -> TenantScope:
         return TenantScope(tenant_id=tenant_id)
@@ -263,7 +398,13 @@ class CatalogService:
                 Section(tenant_id=tenant_id, name_i18n=write_i18n(None, lang, value))
             )
             await self._audit(
-                actor, tenant_id, "product_change", "section", section.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "section",
+                section.id,
+                {"name": value},
+                log_action="create",
             )
             return section
 
@@ -278,7 +419,13 @@ class CatalogService:
             section.name_i18n = write_i18n(section.name_i18n, lang, value)
             await self.session.flush()
             await self._audit(
-                actor, tenant_id, "product_change", "section", section.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "section",
+                section.id,
+                {"name": value},
+                log_action="rename",
             )
             return section
 
@@ -328,7 +475,13 @@ class CatalogService:
                 )
             )
             await self._audit(
-                actor, tenant_id, "product_change", "category", category.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "category",
+                category.id,
+                {"name": value},
+                log_action="create",
             )
             return category
 
@@ -343,7 +496,13 @@ class CatalogService:
             category.name_i18n = write_i18n(category.name_i18n, lang, value)
             await self.session.flush()
             await self._audit(
-                actor, tenant_id, "product_change", "category", category.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "category",
+                category.id,
+                {"name": value},
+                log_action="rename",
             )
             return category
 
@@ -440,7 +599,13 @@ class CatalogService:
                 Subcategory(tenant_id=tenant_id, name_i18n=write_i18n(None, lang, value))
             )
             await self._audit(
-                actor, tenant_id, "product_change", "subcategory", subcategory.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "subcategory",
+                subcategory.id,
+                {"name": value},
+                log_action="create",
             )
             return subcategory
 
@@ -457,7 +622,13 @@ class CatalogService:
             subcategory.name_i18n = write_i18n(subcategory.name_i18n, lang, value)
             await self.session.flush()
             await self._audit(
-                actor, tenant_id, "product_change", "subcategory", subcategory.id, {"name": value}
+                actor,
+                tenant_id,
+                "product_change",
+                "subcategory",
+                subcategory.id,
+                {"name": value},
+                log_action="rename",
             )
             return subcategory
 
@@ -537,6 +708,7 @@ class CatalogService:
                 "product",
                 product.id,
                 {"name": value, "prices": self._product_prices_payload(product)},
+                log_action="create",
             )
             return product
 
@@ -588,7 +760,15 @@ class CatalogService:
                 self._noop = True
                 return product
             await self.session.flush()
-            await self._audit(actor, tenant_id, "product_change", "product", product.id, payload)
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "product",
+                product.id,
+                payload,
+                log_action="update",
+            )
             return product
 
     async def set_product_prices(
@@ -699,6 +879,7 @@ class CatalogService:
         *,
         overrides: dict[str, Any],
         description_i18n: dict[str, str] | None,
+        log_bulk: bool = False,
     ) -> ProductPlacement | None:
         """Create or restore one placement; ``None`` when a live pair already exists.
 
@@ -728,6 +909,7 @@ class CatalogService:
                 "product_placement",
                 existing.id,
                 {"restored": True, "subcategory_id": str(subcategory_id)},
+                log_action=_LOG_BULK_COPY if log_bulk else None,
             )
             return existing
         placement = await self.placements.create(
@@ -746,6 +928,7 @@ class CatalogService:
             "product_placement",
             placement.id,
             {"subcategory_id": str(subcategory_id)},
+            log_action=_LOG_BULK_COPY if log_bulk else None,
         )
         return placement
 
@@ -799,9 +982,11 @@ class CatalogService:
                         if source.description_override_i18n
                         else None
                     ),
+                    log_bulk=True,
                 )
                 if result is not None:
                     copied += 1
+            await self.publish_batch_log(actor, tenant_id, "copy_placement", changed=copied)
         if not copied:
             self._noop = True
         return copied
@@ -999,6 +1184,7 @@ class CatalogService:
                     {"prices": self._product_prices_payload(product), "bulk": True},
                 )
             await self.session.flush()
+            await self.publish_batch_log(actor, tenant_id, "bulk_set_prices", changed=len(products))
         return len(products)
 
     async def bulk_set_placements_active(
@@ -1058,4 +1244,7 @@ class CatalogService:
                     {"prices": self._placement_prices_payload(placement), "bulk": True},
                 )
             await self.session.flush()
+            await self.publish_batch_log(
+                actor, tenant_id, "bulk_set_prices", changed=len(placements)
+            )
         return len(placements)
