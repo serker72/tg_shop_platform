@@ -709,6 +709,7 @@ async def test_legacy_zero_price_refused(maker: async_sessionmaker[AsyncSession]
         )
 
 
+@pytest.mark.req("R-III.7")
 async def test_purchase_log_events_carry_running_purchase_numbers(
     maker: async_sessionmaker[AsyncSession], clean_db: AsyncEngine
 ) -> None:

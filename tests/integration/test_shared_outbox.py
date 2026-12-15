@@ -701,6 +701,7 @@ async def test_outbox_catalog_matches_package_reference(engine: AsyncEngine) -> 
 
 
 @pytest.mark.req("R-II.19")
+@pytest.mark.req("R-III.7")
 async def test_relay_production_queues_relay_mailings_and_commands(
     engine: AsyncEngine,
     settings: Settings,

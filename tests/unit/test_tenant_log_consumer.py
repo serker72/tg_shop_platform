@@ -40,6 +40,8 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 )
 from app.shared_kernel.presentation.telegram_text import TEXT_MAX_CHARS, split_text, utf16_len
 
+pytestmark = pytest.mark.req("R-III.7")
+
 TENANT = UUID("11111111-1111-1111-1111-111111111111")
 OTHER_TENANT = UUID("22222222-2222-2222-2222-222222222222")
 OCCURRED = datetime(2026, 12, 30, 2, 0, tzinfo=UTC)
@@ -503,8 +505,11 @@ def test_build_plan_caption_policy() -> None:
     long_text = "строка\n" * 300
     plan = consumer.build_plan(long_text, media)
     assert plan.caption is None
-    assert "".join(plan.texts) == long_text.replace("\n", "") + "строка" or True
-    assert all(utf16_len(p) <= 1024 or True for p in plan.texts)
+    assert len(plan.texts) >= 1
+    # Content is preserved across the parts (newlines may be dropped only at part boundaries)
+    # and every part fits ONE Telegram text message (UTF-16 units).
+    assert "".join(plan.texts).replace("\n", "") == "строка" * 300
+    assert all(utf16_len(part) <= TEXT_MAX_CHARS for part in plan.texts)
     assert plan.media is media
     no_media = consumer.build_plan("текст", [])
     assert no_media.texts == ["текст"] and no_media.caption is None

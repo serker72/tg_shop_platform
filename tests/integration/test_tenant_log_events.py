@@ -51,7 +51,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 )
 from tests.integration._guards import guarded_rabbit_broker, guarded_rabbit_url
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.7")]
 
 CHAT_ID = -1001234567890
 OTHER_CHAT_ID = -1009876543210
@@ -357,3 +357,46 @@ async def test_soft_deleted_tenant_keeps_channel_but_publishes_and_delivers_noth
     finally:
         async with engine.begin() as conn:
             await conn.execute(outbox_messages.delete().where(outbox_messages.c.timer_id == key))
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("list_channels", ()),
+        ("get_channel", ("clients",)),
+        ("set_channel", ("ops", OTHER_CHAT_ID)),
+        ("set_enabled", ("clients", False)),
+    ],
+)
+async def test_log_channel_service_requires_manage_for_every_method(
+    engine: AsyncEngine,
+    clean_db: AsyncEngine,
+    redis_client: Any,
+    method: str,
+    args: tuple[Any, ...],
+) -> None:
+    """Every method of ``TenantLogChannelService`` is guarded by ``tenants.manage``: a user
+    without the right gets ``PermissionDeniedError`` on list / get / set_channel / set_enabled
+    (nothing is written); a service built WITHOUT a permission checker denies as well."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        owner = User(telegram_user_id=next(_IDS), is_superuser=True)
+        stranger = User(telegram_user_id=next(_IDS))
+        session.add_all([owner, stranger])
+        await session.commit()
+        tenant = await _new_tenant(session)
+        service = TenantLogChannelService(
+            session, PermissionService(session, PermissionCache(redis_client))
+        )
+        await service.set_channel(owner.telegram_user_id, tenant.id, "clients", CHAT_ID)
+        tenant_id, actor, owner_id = tenant.id, stranger.telegram_user_id, owner.telegram_user_id
+
+        with pytest.raises(PermissionDeniedError):
+            await getattr(service, method)(actor, tenant_id, *args)
+        # ``permissions=None`` is not "allow all": the same refusal for the owner too.
+        with pytest.raises(PermissionDeniedError):
+            await getattr(TenantLogChannelService(session), method)(owner_id, tenant_id, *args)
+
+        # Nothing was written by the refused calls: the owner's channel is intact and enabled.
+        kept = await service.get_channel(owner_id, tenant_id, "clients")
+        assert kept is not None and kept.chat_id == CHAT_ID and kept.is_enabled is True
+        assert await service.get_channel(owner_id, tenant_id, "ops") is None

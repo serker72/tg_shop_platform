@@ -19,6 +19,8 @@ import app.shared_kernel.infrastructure.tenant_log_events as events
 from app.shared_kernel.infrastructure.tenant_log_events import LogStream, TenantLogEventType
 from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher as Publisher
 
+pytestmark = pytest.mark.req("R-III.7")
+
 
 async def _append_through_real_encoder(
     broker: Any,

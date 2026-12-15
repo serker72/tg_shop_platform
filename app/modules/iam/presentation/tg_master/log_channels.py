@@ -387,7 +387,8 @@ async def on_thread_id(
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
-        set_notice(manager, error_text("log_channel_not_found"))
+        if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
+            set_notice(manager, error_text("log_channel_not_found"))
         return
     if await _save(manager, tenant, stream, chat_id=channel.chat_id, thread_id=value):
         await manager.switch_to(LogChannelsSG.stream)

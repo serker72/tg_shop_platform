@@ -39,7 +39,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 )
 from tests.integration._guards import guarded_rabbit_broker, guarded_rabbit_url
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.7")]
 
 CHAT_ID = -1001234567891
 THREAD_ID = 5
@@ -364,3 +364,41 @@ async def test_album_charges_one_rate_token_per_media_on_real_redis(
     finally:
         await redis_client.delete(key)
     bot.send_message.assert_not_awaited()
+
+
+async def test_manage_holders_returns_active_manage_holders_only(
+    engine: AsyncEngine, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    """Recipients of the auto-disable DM = ACTIVE ``tenants.manage`` holders only: the superuser
+    and an active admin; a deleted / deactivated admin and a moderator without the right are
+    excluded. Real PostgreSQL / Redis, the real ``PermissionService``."""
+    from app.entrypoints.bot_worker.tenant_logs import _manage_holders
+    from app.modules.iam.cache import PermissionCache
+    from app.modules.iam.models import Role, User, UserRole
+    from app.modules.iam.service import PermissionService
+
+    ids = iter(range(2_400_000_000, 2_400_000_010))
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        admin_role = await session.scalar(select(Role.id).where(Role.slug == "admin"))
+        moderator_role = await session.scalar(select(Role.id).where(Role.slug == "moderator"))
+        assert admin_role is not None and moderator_role is not None
+        superuser = User(telegram_user_id=next(ids), telegram_user_name="root", is_superuser=True)
+        admin = User(telegram_user_id=next(ids), telegram_user_name="admin")
+        deleted_admin = User(telegram_user_id=next(ids), is_deleted=True)
+        inactive_admin = User(telegram_user_id=next(ids), is_active=False)
+        moderator = User(telegram_user_id=next(ids))
+        session.add_all([superuser, admin, deleted_admin, inactive_admin, moderator])
+        await session.flush()
+        for holder in (admin, deleted_admin, inactive_admin):
+            session.add(UserRole(user_id=holder.id, role_id=admin_role))
+        session.add(UserRole(user_id=moderator.id, role_id=moderator_role))
+        await session.commit()
+        expected = sorted(u.telegram_user_id for u in (superuser, admin))
+
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        confirmed = await _manage_holders(
+            session, PermissionService(session, PermissionCache(redis_client))
+        )
+        assert confirmed == expected
+        # Without a checker the SQL selection alone gives the same active holders.
+        assert await _manage_holders(session, None) == expected

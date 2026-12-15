@@ -180,6 +180,7 @@ async def test_rehabilitate_subscriber_via_broker(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("production", [False, True])
+@pytest.mark.req("R-III.7")
 async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch: pytest.MonkeyPatch, production: bool
 ) -> None:

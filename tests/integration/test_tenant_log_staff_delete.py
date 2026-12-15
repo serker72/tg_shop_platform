@@ -22,7 +22,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
     TenantLogPublisher,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.7")]
 
 _IDS = iter(range(2_300_000_000, 2_300_000_050))
 

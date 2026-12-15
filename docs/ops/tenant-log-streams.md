@@ -90,6 +90,10 @@ per-chat (`asyncio.Lock` FIFO): медленный чат не блокируе�
 
 ## Очереди, RetryAfter, повтор и DLQ
 
+Окно повтора (B8): авто-выключение канала фиксируется commit до рассылки уведомлений админам — если
+transient-ошибка возникла уже после commit, повтор обработки не откатывает выключение: сообщение
+принимается с warning и ACK, DM админам за эту попытку не отправляется.
+
 - `tenant.logs` — durable, classic, `x-dead-letter-exchange=""`,
   `x-dead-letter-routing-key=tenant.logs.dlq`; DLQ объявляется до старта брокера
   (`declare_tenant_log_topology`). Топология — в `app/entrypoints/bot_worker/scheduler.py`.

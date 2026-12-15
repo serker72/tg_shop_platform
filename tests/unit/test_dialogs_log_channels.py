@@ -32,6 +32,8 @@ from app.shared_kernel.domain.exceptions import PermissionDeniedError, Validatio
 from app.shared_kernel.presentation.tg_master.common import error_text
 from tests.unit._master_bot_env import ACTOR, Env, Recorder, _tenant
 
+pytestmark = pytest.mark.req("R-III.7")
+
 CLIENTS = "✅ Клиенты — -1001234567890, топик #7"
 CATALOG = "⛔ Каталог — -1001234567890"
 OPS = "⚪ Операции — не настроен"

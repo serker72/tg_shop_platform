@@ -11,7 +11,7 @@ import pytest
 
 from app.entrypoints.bot_worker.rate_limit import SlidingWindowRateLimiter
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.7")]
 
 CHAT_ID = -1001234567893
 LIMIT = 15

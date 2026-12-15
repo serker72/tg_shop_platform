@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.modules.catalog.service import CatalogService
 from app.modules.iam.admin_service import TenantAdminService
@@ -23,7 +23,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
     TenantLogPublisher,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.7")]
 
 CHAT_ID = -1001234567890
 _IDS = iter(range(2_200_000_000, 2_200_000_100))
@@ -103,3 +103,143 @@ async def test_catalog_and_settings_changes_reach_outbox_with_their_streams(
                         outbox_messages.c.id.in_([row_id for row_id, _ in rows])
                     )
                 )
+
+
+async def _tenant_events(engine: AsyncEngine, tenant_id: Any) -> list[tuple[int, dict[str, Any]]]:
+    """``tenant.logs`` envelopes of ONE shop (plain ids: the purge must not load ORM rows)."""
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                select(outbox_messages.c.id, outbox_messages.c.payload)
+                .where(outbox_messages.c.queue == TENANT_LOG_QUEUE)
+                .order_by(outbox_messages.c.id)
+            )
+        ).all()
+    own: list[tuple[int, dict[str, Any]]] = []
+    for row_id, payload in rows:
+        envelope = json.loads(payload) if isinstance(payload, (bytes, str)) else payload
+        if envelope["tenant_id"] == str(tenant_id):
+            own.append((row_id, envelope))
+    return own
+
+
+async def _purge(engine: AsyncEngine, rows: list[tuple[int, dict[str, Any]]]) -> None:
+    if rows:
+        async with engine.begin() as conn:
+            await conn.execute(
+                outbox_messages.delete().where(
+                    outbox_messages.c.id.in_([row_id for row_id, _ in rows])
+                )
+            )
+
+
+async def test_public_entry_points_publish_their_events(
+    engine: AsyncEngine, clean_db: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PUBLIC entry points themselves publish into the REAL outbox: ``upload_item`` with 3
+    files = EXACTLY ONE ``stock_upload`` with 3 media keys, ``approve_item`` -> one
+    ``stock_item_change`` (stream catalog); ``AdjustmentService.adjust`` -> one
+    ``balance_adjustment`` (ops); ``TopupService.confirm_paid`` (BTCPay) -> one ``topup``
+    without a txid (clients). Real PostgreSQL, the real billing seed helpers."""
+    from decimal import Decimal
+    from unittest.mock import AsyncMock
+
+    from app.modules.billing.adjustments import AdjustmentService
+    from app.modules.billing.topup import TopupService
+    from app.modules.catalog.service_items import CatalogItemsService
+    from app.modules.logging.audit import SqlAuditLogger
+    from tests.integration.test_billing_payments import FakeProvider, _create, _seed
+
+    outbox = build_outbox_broker(engine)
+    publisher = TenantLogPublisher(outbox)
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        tenant = Tenant(name="W2 items", slug=f"w2i-{uuid4().hex[:8]}", requires_moderation=True)
+        owner = User(telegram_user_id=next(_IDS), telegram_user_name="owner", is_superuser=True)
+        session.add_all([tenant, owner])
+        await session.commit()
+        session.add(TenantSettings(tenant_id=tenant.id))
+        session.add(TenantLogChannel(tenant_id=tenant.id, stream="catalog", chat_id=CHAT_ID))
+        await session.commit()
+        catalog_tenant_id, actor = tenant.id, owner.telegram_user_id
+        items = CatalogItemsService(
+            session,
+            permissions=_Allow(),
+            audit=SqlAuditLogger(),
+            storage=AsyncMock(),
+            tenant_log=publisher,
+        )
+        catalog = CatalogService(
+            session,
+            permissions=_Allow(),
+            audit=SqlAuditLogger(),
+            storage=AsyncMock(),
+            tenant_log=publisher,
+        )
+        product = await catalog.create_product(
+            actor,
+            catalog_tenant_id,
+            name="Ключ",
+            price_rub=Decimal("1"),
+            price_usd=Decimal("1"),
+            price_eur=Decimal("1"),
+        )
+        item = await items.upload_item(
+            actor,
+            catalog_tenant_id,
+            product.id,
+            files=[(b"a", "photo"), (b"b", "photo"), (b"c", "photo")],
+        )
+        assert item.is_published is False  # moderation is on: the approval is a separate event
+        assert (await items.approve_item(actor, catalog_tenant_id, item.id)).is_published is True
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    seed = await _seed(maker)
+    fake = FakeProvider()
+    payment = await _create(maker, seed, fake, monkeypatch)
+    invoice = await fake.get_invoice(payment.external_id)
+    async with maker() as session:
+        session.add_all(
+            [
+                TenantLogChannel(tenant_id=seed.tenant_id, stream="clients", chat_id=CHAT_ID),
+                TenantLogChannel(tenant_id=seed.tenant_id, stream="ops", chat_id=CHAT_ID),
+            ]
+        )
+        await session.commit()
+        topup = TopupService(session, outbox=outbox, audit=SqlAuditLogger(), tenant_log=publisher)
+        assert await topup.confirm_paid(payment.id, invoice=invoice) is True
+        balance = await AdjustmentService(session, tenant_log=publisher).adjust(
+            tenant_id=seed.tenant_id,
+            customer_id=seed.customer_id,
+            amount=Decimal("10"),
+            reason="ручная сверка",
+            actor=actor,
+        )
+    assert balance == Decimal("110.00")  # 100.00 credited by the confirmed topup + 10
+
+    catalog_rows: list[tuple[int, dict[str, Any]]] = []
+    billing_rows: list[tuple[int, dict[str, Any]]] = []
+    try:
+        catalog_rows = await _tenant_events(engine, catalog_tenant_id)
+        stock_events = [env for _, env in catalog_rows if env["type"].startswith("stock_")]
+        # One album of 3 files = ONE unit = ONE event; the approval is its own event.
+        assert [env["type"] for env in stock_events] == ["stock_upload", "stock_item_change"]
+        upload, change = stock_events
+        assert upload["stream"] == "catalog" and len(upload["payload"]["media_keys"]) == 3
+        assert upload["payload"]["items_count"] == 1
+        assert upload["payload"]["product_title"] == "Ключ"
+        assert upload["payload"]["actor_display"] == "@owner"
+        assert change["stream"] == "catalog" and change["payload"]["action"] == "approve"
+        assert change["payload"]["item_id"] == str(item.id)
+
+        billing_rows = await _tenant_events(engine, seed.tenant_id)
+        assert sorted((env["stream"], env["type"]) for _, env in billing_rows) == [
+            ("clients", "topup"),
+            ("ops", "balance_adjustment"),
+        ]
+        topup_event = next(env for _, env in billing_rows if env["type"] == "topup")
+        assert topup_event["payload"].get("txid") is None  # BTCPay has no txid (Binance only)
+        assert Decimal(topup_event["payload"]["amount"]) == Decimal("100.00")
+        adjustment = next(env for _, env in billing_rows if env["type"] == "balance_adjustment")
+        assert Decimal(adjustment["payload"]["amount"]) == Decimal("10")
+    finally:
+        await _purge(engine, catalog_rows + billing_rows)

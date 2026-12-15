@@ -347,7 +347,7 @@ def _log_channels_manager(request: AsyncContainer, actor: int, tenant_id: Any) -
     )
 
 
-@pytest.mark.req("R-II.4")
+@pytest.mark.req("R-III.7")
 async def test_dialog_log_channels_real_db(
     container: AsyncContainer, clean_db: AsyncEngine, redis_client: Any
 ) -> None:

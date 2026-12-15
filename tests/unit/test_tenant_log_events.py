@@ -30,6 +30,8 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
     tenant_log_idempotency_key,
 )
 
+pytestmark = pytest.mark.req("R-III.7")
+
 # --- publisher -------------------------------------------------------------------------
 
 

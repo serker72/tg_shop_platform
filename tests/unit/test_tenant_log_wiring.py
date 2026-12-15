@@ -51,6 +51,9 @@ ACTOR = 4242
 CLIENT_BOT = Path("app/modules/storefront/presentation/tg_client/catalog.py")
 
 
+pytestmark = pytest.mark.req("R-III.7")
+
+
 class Recorder:
     """Fake TenantLogPublisher: records every publish and returns the scripted gate result."""
 
@@ -98,6 +101,7 @@ class FakeSession:
         self._scalar = scalar
         self._get = get
         self.statements: list[Any] = []
+        self.commits = 0
 
     async def scalars(self, stmt: Any) -> _Result:
         self.statements.append(stmt)
@@ -113,6 +117,15 @@ class FakeSession:
 
     async def get(self, model: Any, ident: Any) -> Any:
         return self._get(model, ident) if self._get is not None else None
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+    async def rollback(self) -> None:
+        return None
+
+    async def flush(self) -> None:
+        return None
 
 
 def _fake(**kwargs: Any) -> Any:
@@ -636,6 +649,262 @@ async def test_mailing_finished_payload_same_tx_and_lost_claim_skip() -> None:
     await mailing_worker._publish_finished(rec, session, mailing, "FAILED", {}, False)
     await mailing_worker._publish_finished(None, session, mailing, "FAILED", {}, True)
     assert len(rec.calls) == 1  # lost claim / no publisher -> nothing
+
+
+def _mailing(mailing_id: Any, text: str = "Акция!\nВторая строка") -> Any:
+    return _ns(
+        id=mailing_id,
+        tenant_id=TENANT,
+        text=text,
+        status="DRAFT",
+        buttons_snapshot=[],
+        total_recipients=0,
+    )
+
+
+def _mailing_service(rec: Any, session: Any, publisher: Any = None) -> Any:
+    from app.modules.mailings.service import MailingService
+
+    return MailingService(
+        session,
+        permissions=_PERMISSIONS,
+        publisher=publisher if publisher is not None else _ns(),
+        storage=_ns(),
+        tenant_log=rec,
+    )
+
+
+async def test_mailing_started_payload_key_and_audience_count() -> None:
+    """``MailingService._publish_started``: stream ``ops`` / ``mailing_started``, key
+    ``mailing_started:<id>``, title = the FIRST line of the text clipped to 80 chars,
+    ``audience_count`` = the frozen recipients, ``actor_display``; no publisher -> nothing."""
+    rec = _rec()
+    mailing_id = uuid4()
+    session = _fake(scalar="manager")
+    service = _mailing_service(rec, session)
+    await service._publish_started(ACTOR, _mailing(mailing_id))
+    call = rec.last
+    assert call["session"] is session
+    assert call["stream"] is LogStream.OPS
+    assert call["event_type"] is TenantLogEventType.MAILING_STARTED
+    assert call["idempotency_key"] == f"mailing_started:{mailing_id}"
+    assert call["payload"] == {
+        "mailing_id": str(mailing_id),
+        "title": "Акция!",
+        "audience_count": 0,
+        "actor_display": "@manager",
+    }
+    # Only the first line, clipped to 80 chars; the audience is whatever ``launch`` froze.
+    mailing = _mailing(mailing_id, text="я" * 100 + "\nхвост")
+    mailing.total_recipients = 7
+    await service._publish_started(ACTOR, mailing)
+    assert rec.last["payload"]["title"] == "я" * 80
+    assert rec.last["payload"]["audience_count"] == 7
+    # No username -> ``id <telegram id>``; a blank text -> an empty title.
+    await _mailing_service(rec, _fake(scalar=None))._publish_started(
+        ACTOR, _mailing(mailing_id, text=" \n")
+    )
+    assert rec.last["payload"]["title"] == ""
+    assert rec.last["payload"]["actor_display"] == f"id {ACTOR}"
+    # No publisher -> nothing is published.
+    await _mailing_service(None, session)._publish_started(ACTOR, mailing)
+    assert len(rec.calls) == 3
+
+
+async def test_launch_publishes_mailing_started_in_the_command_transaction() -> None:
+    """``launch``: the RUN_MAILING command and ``mailing_started`` go through the SAME session
+    inside ONE launch transaction (a single commit); a repeated launch publishes nothing."""
+    from unittest.mock import AsyncMock
+
+    rec = _rec()
+    mailing_id = uuid4()
+    mailing = _mailing(mailing_id)
+    tenant = _ns(id=TENANT, is_active=True, is_deleted=False)
+    session = _fake(scalars=[tenant], scalar="manager")
+    command = AsyncMock()
+    service = _mailing_service(
+        rec, session, publisher=_ns(supports_transactional=True, publish_transactional=command)
+    )
+    service.repo = _ns(
+        get=AsyncMock(return_value=mailing),
+        buttons_by_ids=AsyncMock(return_value=[]),
+        freeze_recipients=AsyncMock(return_value=7),
+    )
+    launched = await service.launch(ACTOR, mailing_id)
+    assert launched is mailing
+    assert mailing.status == "QUEUED" and mailing.total_recipients == 7
+    command.assert_awaited_once_with(mailing_id, session)
+    call = rec.last
+    assert call["session"] is session
+    assert call["event_type"] is TenantLogEventType.MAILING_STARTED
+    assert call["idempotency_key"] == f"mailing_started:{mailing_id}"
+    assert call["payload"]["audience_count"] == 7
+    assert call["payload"]["title"] == "Акция!"
+    assert session.commits == 1  # one transaction: command + event + commit
+    # A repeated launch (already QUEUED) neither re-publishes the command nor the event.
+    assert await service.launch(ACTOR, mailing_id) is mailing
+    assert command.await_count == 1 and len(rec.calls) == 1 and session.commits == 1
+
+
+async def test_process_mailing_publishes_finished_in_finish_tx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``process_mailing`` publishes EXACTLY ONE ``mailing_finished`` after ``repo.finish`` and
+    BEFORE the commit that fixes the final counts (same session); a lost claim publishes
+    nothing; ``_fail_exhausted`` publishes ``status=FAILED`` and skips a foreign live claim."""
+    from typing import cast
+    from unittest.mock import AsyncMock
+
+    class _TracedSession(FakeSession):
+        trace: list[str]
+
+        async def commit(self) -> None:
+            self.trace.append("commit")
+            self.commits += 1
+
+    def _traced(**kwargs: Any) -> _TracedSession:
+        traced = _TracedSession(**kwargs)
+        traced.trace = []
+        return traced
+
+    trace: list[str] = []
+
+    class _Traced(Recorder):
+        async def publish(self, session: Any, **kwargs: Any) -> bool:
+            trace.append("publish")
+            return await super().publish(session, **kwargs)
+
+    rec = _Traced()
+    mailing_id, owner = uuid4(), uuid4()
+    counts = {DELIVERY_STATUS_SENT: 2, DELIVERY_STATUS_FAILED: 1}
+    mailing = _ns(
+        id=mailing_id,
+        tenant_id=TENANT,
+        bot_id=uuid4(),
+        text="Акция!\nВторая",
+        media_ref=None,
+        buttons_snapshot=[],
+    )
+
+    def _finish(*_args: Any, **_kwargs: Any) -> tuple[dict[str, int], bool]:
+        trace.append("finish")
+        return counts, True
+
+    repo = _ns(
+        claim=AsyncMock(return_value=mailing),
+        pending_batch=AsyncMock(return_value=[]),
+        finish=AsyncMock(side_effect=_finish),
+        fail_remaining_pending=AsyncMock(),
+        heartbeat=AsyncMock(),
+    )
+    monkeypatch.setattr(mailing_worker, "MailingRepository", lambda session: repo)
+    notify = AsyncMock()
+    monkeypatch.setattr(mailing_worker, "_notify_creator", notify)
+    bot_row = _ns(is_deleted=False, proxy_id=None, encrypted_token="tok", telegram_bot_id=7)
+    session = _traced(scalars=[bot_row])
+    session.trace = trace  # ONE trace: session commits + repo.finish + the publisher
+    bot = _ns(session=_ns(close=_noop))
+    settings = _ns(proxy=_ns(tenants_use_proxy=False), mailing=_ns(batch_size=10))
+    result = await mailing_worker.process_mailing(
+        cast("Any", session),
+        mailing_id,
+        settings=settings,
+        storage=_ns(),
+        limiter=_ns(),
+        bot_factory=lambda *_args: bot,
+        owner=owner,
+        tenant_log=cast("Any", rec),
+    )
+    assert result == "COMPLETED"
+    repo.claim.assert_awaited_once_with(
+        mailing_id, ttl_seconds=mailing_worker.CLAIM_TTL_SECONDS, owner=owner
+    )
+    repo.finish.assert_awaited_once_with(mailing_id, "COMPLETED", owner=owner)
+    # finish -> publish -> the commit that fixes the counts: one transaction, same session.
+    assert trace[-3:] == ["finish", "publish", "commit"]
+    assert trace.count("publish") == 1
+    call = rec.last
+    assert call["session"] is session
+    assert call["event_type"] is TenantLogEventType.MAILING_FINISHED
+    assert call["idempotency_key"] == f"mailing_finished:{mailing_id}"
+    assert call["payload"] == {
+        "mailing_id": str(mailing_id),
+        "title": "Акция!",
+        "sent": 2,
+        "failed": 1,
+        "blocked": 0,
+        "status": "COMPLETED",
+    }
+    notify.assert_awaited_once()
+
+    # Lost claim (a takeover finished it first): no event, no report.
+    lost, lost_rec = _traced(scalars=[bot_row]), _rec()
+    repo.finish = AsyncMock(return_value=(counts, False))
+    notify.reset_mock()
+    before = len(trace)
+    assert (
+        await mailing_worker.process_mailing(
+            session=cast("Any", lost),
+            mailing_id=mailing_id,
+            settings=settings,
+            storage=_ns(),
+            limiter=_ns(),
+            bot_factory=lambda *_args: bot,
+            owner=owner,
+            tenant_log=lost_rec,
+        )
+        == "skipped"
+    )
+    assert lost_rec.calls == [] and "publish" not in trace[before:]
+    notify.assert_not_awaited()
+
+    # After the transient cap: the mailing is FAILED and the event says so (same session).
+    class _Session(FakeSession):
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+    exhausted, rec3 = _Session(), _rec()
+    stale = _ns(id=mailing_id, tenant_id=TENANT, text="Акция!", status="QUEUED", claim_owner=owner)
+    repo3 = _ns(
+        get=AsyncMock(return_value=stale),
+        fail_remaining_pending=AsyncMock(),
+        finish=AsyncMock(return_value=({}, True)),
+    )
+    monkeypatch.setattr(mailing_worker, "MailingRepository", lambda session: repo3)
+    await mailing_worker._fail_exhausted(
+        cast("Any", lambda: exhausted),
+        mailing_id,
+        settings=settings,
+        report_sender=None,
+        metrics=None,
+        owner=owner,
+        tenant_log=rec3,
+    )
+    repo3.finish.assert_awaited_once_with(mailing_id, "FAILED", owner=owner)
+    assert exhausted.commits == 1
+    assert rec3.last["session"] is exhausted
+    assert rec3.last["payload"]["status"] == "FAILED"
+    assert rec3.last["idempotency_key"] == f"mailing_finished:{mailing_id}"
+    # Another worker's live claim is not touched.
+    repo3.get = AsyncMock(
+        return_value=_ns(
+            id=mailing_id, tenant_id=TENANT, text="x", status="QUEUED", claim_owner=uuid4()
+        )
+    )
+    repo3.finish.reset_mock()
+    await mailing_worker._fail_exhausted(
+        cast("Any", lambda: exhausted),
+        mailing_id,
+        settings=settings,
+        report_sender=None,
+        metrics=None,
+        owner=owner,
+        tenant_log=_rec(),
+    )
+    repo3.finish.assert_not_awaited()
 
 
 # --- production wiring: every touched service gets a REAL publisher -------------------------

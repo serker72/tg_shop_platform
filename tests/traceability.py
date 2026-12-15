@@ -632,6 +632,27 @@ _ITEMS: tuple[Requirement, ...] = (
         "ring миграции tenant_captcha).",
     ),
     Requirement(
+        "R-III.7",
+        "3 TG-потока логов тенанта + счётчик покупок",
+        "«Логи магазина» в Master Bot: три потока (clients|catalog|ops) с chat_id, опциональным "
+        "топиком и флагом включения (UNIQUE(tenant, stream)), «Тест-отправка» (при пустом "
+        "LOG_BOT_TOKEN — «сервис-бот логов не настроен»); покупка → сообщение с номером покупки "
+        "(COUNT по tenant+customer, включая текущую), загрузка стока/модерация → одно сообщение "
+        "на пакет, настройки/изменения → сообщения; выключенный поток ничего не получает; "
+        "rate-limit без потери, RetryAfter → задержка и доставка, недоступная группа одного "
+        "тенанта не блокирует другого; permanent-ошибка → авто-выключение канала + уведомление "
+        "админу, сетевой сбой — нет; текст >4096 разбит, caption ≤1024.",
+        "Веха III tenant-log-streams: tests/unit/test_tenant_log_events.py, "
+        "test_tenant_log_wiring.py, test_tenant_log_consumer.py, "
+        "test_tenant_log_outbox_serialization.py, test_dialogs_log_channels.py; "
+        "tests/integration/test_tenant_log_events.py, test_tenant_log_sources.py, "
+        "test_tenant_log_consumer.py, test_tenant_log_migration.py, "
+        "test_tenant_log_staff_delete.py, test_tenant_log_limiter_redis.py; точечные маркеры: "
+        "test_purchase_service.py (номера покупок), test_shared_outbox.py (relay tenant.logs), "
+        "test_master_bot.py (test_dialog_log_channels_real_db), unit test_scheduler_runtime.py. "
+        "Живые отправки в Telegram — ручная приёмка (acceptance-iii-checklist §18).",
+    ),
+    Requirement(
         "DEF-BACKUP",
         "Резервное копирование по расписанию",
         "Автоматическое резервное копирование базы данных и файлов, проверенная процедура "
