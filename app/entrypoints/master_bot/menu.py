@@ -39,6 +39,7 @@ from app.modules.iam.presentation.tg_master import (
     StaffSG,
     TenantsSG,
     effective_dialog,
+    log_channels_dialog,
     overrides_dialog,
     roles_dialog,
     staff_dialog,
@@ -233,6 +234,7 @@ def build_menu_router() -> Router:
     router.include_router(roles_dialog())
     router.include_router(overrides_dialog())
     router.include_router(effective_dialog())
+    router.include_router(log_channels_dialog())
     router.include_router(settings_dialog())
     router.include_router(logs_dialog())
     router.include_router(bots_dialog())

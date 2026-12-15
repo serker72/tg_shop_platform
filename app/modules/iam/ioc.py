@@ -19,6 +19,7 @@ from app.modules.iam.admin_service import (
 )
 from app.modules.iam.cache import PermissionCache
 from app.modules.iam.language_cache import invalidate_language_context
+from app.modules.iam.log_channel_service import TenantLogChannelService
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.service import PermissionService
 from app.modules.system.cache import SystemSettingsCache
@@ -81,6 +82,13 @@ class IamProvider(Provider):
         return AccessAdminService(
             session, permissions, tenant_log=TenantLogPublisher(outbox_broker)
         )
+
+    @provide(scope=Scope.REQUEST)
+    def provide_log_channel_service(
+        self, session: AsyncSession, permissions: PermissionService
+    ) -> TenantLogChannelService:
+        """The 3 tenant log streams (milestone III): the Master Bot «Лог-каналы» screens."""
+        return TenantLogChannelService(session, permissions)
 
     @provide(scope=Scope.REQUEST)
     def provide_admin_queries(self, session: AsyncSession) -> IamAdminQueries:

@@ -34,6 +34,7 @@ from app.modules.iam.admin_service import (
     TenantAdminService,
     UserAdminService,
 )
+from app.modules.iam.log_channel_service import TenantLogChannelService
 from app.modules.iam.permissions import (
     LOGS_VIEW,
     SEED_PERMISSION_SLUGS,
@@ -276,6 +277,8 @@ class Env:
         click_log: Any | None = None,
         default_timezone: str = "UTC",
         proxy_limit: int = 20,
+        log_channel_service: Any | None = None,
+        settings: Any | None = None,
     ) -> None:
         self.snapshot = snapshot
         self.store: dict[UUID, SimpleNamespace] = {t.id: t for t in tenants or []}
@@ -314,6 +317,22 @@ class Env:
         )
         self.queries = FakeQueries(self)
         self.global_access: set[int] = set()
+        #: Fake of the tenant log channels dialog (``tenants.manage``); a plain recorder by default.
+        self.log_channels = (
+            log_channel_service
+            if log_channel_service is not None
+            else Recorder(list_channels=lambda actor, tenant_id: [])
+        )
+        #: ``Settings`` dependency of the dialogs (``resolve(manager, Settings)``); the test
+        #: send of the log channels is patched at ``build_log_bot_session``.
+        settings_dep: Any = settings
+        if settings_dep is None and proxy_pool_service is not None:
+            settings_dep = MagicMock(
+                spec=Settings,
+                proxy=ProxySettings(proxy_max_bots_per_ip=proxy_limit),
+                default_timezone=default_timezone,
+            )
+        self.container_settings = settings_dep
         self.system_settings = SimpleNamespace(
             is_maintenance_mode=False,
             iam_cache_ttl_seconds=86400,
@@ -352,22 +371,13 @@ class Env:
             {
                 BotControlService: bot_control_service,
                 ProxyPoolService: proxy_pool_service,
-                **(
-                    {
-                        Settings: MagicMock(
-                            spec=Settings,
-                            proxy=ProxySettings(proxy_max_bots_per_ip=proxy_limit),
-                            default_timezone=default_timezone,
-                        )
-                    }
-                    if proxy_pool_service is not None
-                    else {}
-                ),
+                **({Settings: settings_dep} if settings_dep is not None else {}),
                 MailingService: mailing_service,
                 CatalogService: catalog_service,
                 CatalogItemsService: items_service,
                 StorageService: storage,
                 TenantAdminService: self.tenants,
+                TenantLogChannelService: self.log_channels,
                 UserAdminService: self.user_service,
                 AccessAdminService: self.access,
                 RoleAdminService: self.roles,

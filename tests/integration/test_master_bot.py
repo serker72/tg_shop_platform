@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -31,7 +31,7 @@ from app.modules.iam.admin_service import (
     TenantAdminService,
 )
 from app.modules.iam.ioc import IamProvider
-from app.modules.iam.models import Permission, Tenant, TenantSettings
+from app.modules.iam.models import Permission, Tenant, TenantLogChannel, TenantSettings
 from app.modules.iam.models import User as IamUser
 from app.modules.iam.permissions import (
     LOGS_VIEW,
@@ -41,14 +41,29 @@ from app.modules.iam.permissions import (
     USERS_VIEW,
 )
 from app.modules.iam.presentation.tg_master.effective import general_getter
+from app.modules.iam.presentation.tg_master.log_channels import (
+    list_getter as log_channels_list_getter,
+)
+from app.modules.iam.presentation.tg_master.log_channels import (
+    on_chat_id as log_channels_on_chat_id,
+)
+from app.modules.iam.presentation.tg_master.log_channels import (
+    on_thread_id as log_channels_on_thread_id,
+)
+from app.modules.iam.presentation.tg_master.log_channels import (
+    on_toggle as log_channels_on_toggle,
+)
+from app.modules.iam.presentation.tg_master.log_channels import (
+    stream_getter as log_channels_stream_getter,
+)
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
-from app.modules.iam.presentation.tg_master.states import TenantsSG
+from app.modules.iam.presentation.tg_master.states import LogChannelsSG, TenantsSG
 from app.modules.iam.presentation.tg_master.tenants import card_getter, on_slug
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.modules.logging.buffer import LogBuffer
 from app.modules.logging.files import DailyFileWriter
 from app.modules.logging.metrics import LogsDroppedCounter
-from app.modules.logging.models import UserActivity
+from app.modules.logging.models import AuditLog, UserActivity
 from app.modules.system.ioc import SystemProvider
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.infrastructure.database import build_session_factory
@@ -316,3 +331,78 @@ async def test_set_permissions_keeps_held_inactive_permission_real_db(
         assert error.value.code == "permission_not_found"
     finally:
         await _set_active(clean_db, [LOGS_VIEW, ORDERS_MANAGE], active=True)
+
+
+def _log_channels_manager(request: AsyncContainer, actor: int, tenant_id: Any) -> Any:
+    """``DialogManager`` part used by the «Лог-каналы» handlers (shop from ``start_data``)."""
+    return SimpleNamespace(
+        middleware_data={
+            CONTAINER_NAME: request,
+            SNAPSHOT_KEY: PermissionSnapshot(user_id=uuid4(), is_superuser=True),
+            "event_from_user": User(id=actor, is_bot=False, first_name="s"),
+        },
+        start_data={"tenant_id": str(tenant_id)},
+        dialog_data={"stream": "ops"},
+        switch_to=AsyncMock(),
+    )
+
+
+@pytest.mark.req("R-II.4")
+async def test_dialog_log_channels_real_db(
+    container: AsyncContainer, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    """«Лог-каналы» (tenant-log-streams W4): input handlers -> real ``TenantLogChannelService``
+    (DI REQUEST scope) -> ``tenant_log_channels`` row + audit; the list/stream getters read it."""
+    ids = await _create_users(clean_db)
+    async with container() as request:
+        tenant = await (await request.get(TenantAdminService)).create(
+            ids["superuser"], name="Logs Shop", slug=f"logs-{uuid4().hex[:8]}"
+        )
+        manager = _log_channels_manager(request, ids["superuser"], tenant.id)
+        card = await log_channels_list_getter(manager)
+        assert card["text"].startswith("<b>Лог-каналы магазина «Logs Shop»</b>")
+        assert [label for _, label in card["streams"]] == [
+            "⚪ Клиенты — не настроен",
+            "⚪ Каталог — не настроен",
+            "⚪ Операции — не настроен",
+        ]
+
+        await log_channels_on_chat_id(AsyncMock(), None, manager, -1001234567890)
+        manager.switch_to.assert_awaited_once_with(LogChannelsSG.stream)
+        manager.switch_to.reset_mock()
+        await log_channels_on_thread_id(AsyncMock(), None, manager, 5)
+        manager.switch_to.assert_awaited_once_with(LogChannelsSG.stream)
+        window = await log_channels_stream_getter(manager)
+        assert "Состояние: ✅ включён" in window["text"]
+        assert "Топик форума: #5" in window["text"] and window["btn_toggle"] == "Выключить"
+
+        await log_channels_on_toggle(AsyncMock(), cast(Any, None), manager)
+        window = await log_channels_stream_getter(manager)
+        assert "Состояние: ⛔ выключен" in window["text"] and window["btn_toggle"] == "Включить"
+        listing = await log_channels_list_getter(manager)
+        assert listing["streams"][2][1] == "⛔ Операции — -1001234567890, топик #5"
+    async with build_session_factory(clean_db)() as session:
+        row = (
+            await session.scalars(
+                select(TenantLogChannel).where(TenantLogChannel.tenant_id == tenant.id)
+            )
+        ).one()
+        assert (row.stream, row.chat_id, row.message_thread_id, row.is_enabled) == (
+            "ops",
+            -1001234567890,
+            5,
+            False,
+        )
+        actions = await session.scalars(
+            select(AuditLog.action)
+            .where(
+                AuditLog.tenant_id == tenant.id,
+                AuditLog.action.like("iam.tenant.log_channel%"),
+            )
+            .order_by(AuditLog.action)
+        )
+        assert sorted(actions.all()) == [
+            "iam.tenant.log_channel_enabled",
+            "iam.tenant.log_channel_set",
+            "iam.tenant.log_channel_set",
+        ]

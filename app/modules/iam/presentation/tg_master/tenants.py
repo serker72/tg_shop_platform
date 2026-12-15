@@ -39,7 +39,7 @@ from app.modules.iam.presentation.tg_master.common import (
     yes_no,
 )
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
-from app.modules.iam.presentation.tg_master.states import TenantsSG
+from app.modules.iam.presentation.tg_master.states import LogChannelsSG, TenantsSG
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
 from app.modules.system.service import SystemSettingsService
 from app.shared_kernel.domain.exceptions import DomainError
@@ -183,6 +183,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "can_accounting": False,
         "btn_rename": _("Переименовать"),
         "btn_settings": _("Настройки магазина"),
+        "btn_log_channels": _("📋 Лог-каналы"),
         "btn_timezone": _("Часовой пояс"),
     }
     found = await _current(dialog_manager)
@@ -360,6 +361,15 @@ async def on_bots(callback: CallbackQuery, button: Button, manager: DialogManage
         await callback.answer(_("Нет доступа."))
         return
     await manager.start(BotsSG.list, data={"tenant_id": str(found[0].id)})
+
+
+async def on_log_channels(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """Open the tenant log channels dialog (``tenants.manage`` is re-checked in every window)."""
+    found = await _current(manager)
+    if found is None or found[0].is_deleted or not _can_manage(manager):
+        await callback.answer(_("Нет доступа."))
+        return
+    await manager.start(LogChannelsSG.list, data={"tenant_id": str(found[0].id)})
 
 
 async def on_mailings(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -791,6 +801,12 @@ def tenants_dialog() -> Dialog:
                     Format("{btn_settings}"),
                     id="t_settings",
                     state=TenantsSG.settings,
+                    when="is_live",
+                ),
+                Button(
+                    Format("{btn_log_channels}"),
+                    id="t_log_channels",
+                    on_click=on_log_channels,
                     when="is_live",
                 ),
                 Button(

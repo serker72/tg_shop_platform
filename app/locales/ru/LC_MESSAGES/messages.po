@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-14 19:39+0300\n"
+"POT-Creation-Date: 2026-12-15 21:02+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -21,6 +21,10 @@ msgstr ""
 
 msgid " · доступно позже"
 msgstr " · доступно позже"
+
+#, python-brace-format
+msgid ", топик #{thread}"
+msgstr ", топик #{thread}"
 
 msgid ""
 "1. Откройте @BotFather.\n"
@@ -137,6 +141,9 @@ msgstr "Simple Earn позиции (redeem → Spot):"
 msgid "Simple Earn:"
 msgstr "Simple Earn:"
 
+msgid "Slug"
+msgstr "Slug"
+
 #, python-brace-format
 msgid "Slug: {slug}"
 msgstr "Slug: {slug}"
@@ -193,6 +200,17 @@ msgstr "api_id"
 
 msgid "api_id должен быть целым числом."
 msgstr "api_id должен быть целым числом."
+
+msgid ""
+"chat_id нельзя очистить — чтобы остановить поток, выключите его кнопкой "
+"«Выключить»."
+msgstr ""
+"chat_id нельзя очистить — чтобы остановить поток, выключите его кнопкой "
+"«Выключить»."
+
+#, python-brace-format
+msgid "chat_id: {chat_id}"
+msgstr "chat_id: {chat_id}"
 
 #, python-brace-format
 msgid "{provider}: {state}"
@@ -285,6 +303,9 @@ msgstr "Без медиа"
 msgid "Без смещения используется этот часовой пояс; можно указать смещение или Z."
 msgstr "Без смещения используется этот часовой пояс; можно указать смещение или Z."
 
+msgid "Безлимит"
+msgstr "Безлимит"
+
 #, python-brace-format
 msgid "Бесконечный: {flag}"
 msgstr "Бесконечный: {flag}"
@@ -363,6 +384,18 @@ msgid ""
 msgstr ""
 "Введите Telegram ID сотрудника (число). Username подхватится при его "
 "первом /start."
+
+msgid ""
+"Введите chat_id группы или канала числом, например -1001234567890. "
+"Сервис-бот логов должен быть участником чата. chat_id нельзя очистить — "
+"поток отключается кнопкой «Выключить»."
+msgstr ""
+"Введите chat_id группы или канала числом, например -1001234567890. "
+"Сервис-бот логов должен быть участником чата. chat_id нельзя очистить — "
+"поток отключается кнопкой «Выключить»."
+
+msgid "Введите id темы форума положительным числом или «-», чтобы убрать топик."
+msgstr "Введите id темы форума положительным числом или «-», чтобы убрать топик."
 
 msgid "Введите payment_id (UUID) или нажмите «Пропустить»:"
 msgstr "Введите payment_id (UUID) или нажмите «Пропустить»:"
@@ -512,6 +545,9 @@ msgstr "Возобновить"
 msgid "Восстановить"
 msgstr "Восстановить"
 
+msgid "Восстановлено"
+msgstr "Восстановлено"
+
 msgid "Все магазины"
 msgstr "Все магазины"
 
@@ -595,6 +631,12 @@ msgstr "Вывод на этот адрес уже выполняется. До�
 msgid "Вывод отправлен: {id}"
 msgstr "Вывод отправлен: {id}"
 
+msgid "Выдано"
+msgstr "Выдано"
+
+msgid "Выданы"
+msgstr "Выданы"
+
 msgid "Выключить"
 msgstr "Выключить"
 
@@ -673,6 +715,9 @@ msgstr "Действие"
 msgid "Действие: {effect}"
 msgstr "Действие: {effect}"
 
+msgid "Действует до"
+msgstr "Действует до"
+
 msgid "Действующие:"
 msgstr "Действующие:"
 
@@ -693,6 +738,13 @@ msgstr "Добавить сессию"
 
 msgid "Добавить сотрудника"
 msgstr "Добавить сотрудника"
+
+msgid ""
+"Добавьте сервис-бота логов в группу с правом отправки сообщений (для "
+"форума — управления темами)."
+msgstr ""
+"Добавьте сервис-бота логов в группу с правом отправки сообщений (для "
+"форума — управления темами)."
 
 msgid "Добро пожаловать!"
 msgstr "Добро пожаловать!"
@@ -754,6 +806,12 @@ msgstr "Задание устарело. Нажмите /start, чтобы по�
 msgid "Задание устарело. Решите новый пример."
 msgstr "Задание устарело. Решите новый пример."
 
+msgid "Задать chat_id"
+msgstr "Задать chat_id"
+
+msgid "Задать топик"
+msgstr "Задать топик"
+
 msgid "Заказы"
 msgstr "Заказы"
 
@@ -772,6 +830,9 @@ msgstr "Заполните coin, network и address."
 
 msgid "Запретить"
 msgstr "Запретить"
+
+msgid "Затронуто"
+msgstr "Затронуто"
 
 msgid "Идут технические работы. Попробуйте позже."
 msgstr "Идут технические работы. Попробуйте позже."
@@ -838,6 +899,12 @@ msgstr "Истёкшие:"
 msgid "Итого: {total} {currency}"
 msgstr "Итого: {total} {currency}"
 
+msgid "Канал новостей"
+msgstr "Канал новостей"
+
+msgid "Каптча включена"
+msgstr "Каптча включена"
+
 msgid "Каптча при первом входе (применяется в течение минуты)"
 msgstr "Каптча при первом входе (применяется в течение минуты)"
 
@@ -868,6 +935,9 @@ msgstr "Категория не найдена."
 #, python-brace-format
 msgid "Категория: {name}"
 msgstr "Категория: {name}"
+
+msgid "Клиенты"
+msgstr "Клиенты"
 
 msgid "Ключи Binance — в платформенных настройках (суперадмин)."
 msgstr "Ключи Binance — в платформенных настройках (суперадмин)."
@@ -969,6 +1039,13 @@ msgstr "Курс RUB"
 msgid "Курс RUB (за 1 USD): {rate}"
 msgstr "Курс RUB (за 1 USD): {rate}"
 
+msgid "Лог-канал не настроен — сначала задайте chat_id."
+msgstr "Лог-канал не настроен — сначала задайте chat_id."
+
+#, python-brace-format
+msgid "Лог-каналы магазина «{name}»"
+msgstr "Лог-каналы магазина «{name}»"
+
 msgid "Логи"
 msgstr "Логи"
 
@@ -1046,6 +1123,9 @@ msgstr "Массовое редактирование размещений"
 msgid "Массовое редактирование: отметьте товары"
 msgstr "Массовое редактирование: отметьте товары"
 
+msgid "Медиа"
+msgstr "Медиа"
+
 msgid "Медиа карточки"
 msgstr "Медиа карточки"
 
@@ -1087,6 +1167,9 @@ msgstr "Нажмите на магазин, чтобы привязать или
 
 msgid "Назад"
 msgstr "Назад"
+
+msgid "Название"
+msgstr "Название"
 
 msgid "Название должно содержать от 1 до 128 символов."
 msgstr "Название должно содержать от 1 до 128 символов."
@@ -1219,6 +1302,9 @@ msgstr "Неизвестен"
 msgid "Неизвестное назначение прокси."
 msgstr "Неизвестное назначение прокси."
 
+msgid "Неизвестный поток логов."
+msgstr "Неизвестный поток логов."
+
 msgid "Неизвестный тип кнопки."
 msgstr "Неизвестный тип кнопки."
 
@@ -1255,6 +1341,16 @@ msgstr "Некорректные цены: нужно три числа (RUB USD
 
 msgid "Некорректный Telegram ID."
 msgstr "Некорректный Telegram ID."
+
+msgid "Некорректный chat_id: введите целое число, например -1001234567890."
+msgstr "Некорректный chat_id: введите целое число, например -1001234567890."
+
+msgid ""
+"Некорректный id топика: введите положительное целое число или «-», чтобы "
+"убрать топик."
+msgstr ""
+"Некорректный id топика: введите положительное целое число или «-», чтобы "
+"убрать топик."
 
 msgid "Некорректный payment_id."
 msgstr "Некорректный payment_id."
@@ -1457,6 +1553,9 @@ msgstr "Отзывы"
 msgid "Отклонена Binance"
 msgstr "Отклонена Binance"
 
+msgid "Отклонено"
+msgstr "Отклонено"
+
 msgid "Отклонить"
 msgstr "Отклонить"
 
@@ -1465,6 +1564,9 @@ msgstr "Отмена"
 
 msgid "Отметьте подкатегории и нажмите «Копировать»"
 msgstr "Отметьте подкатегории и нажмите «Копировать»"
+
+msgid "Отозваны"
+msgstr "Отозваны"
 
 msgid "Отозвать сессию"
 msgstr "Отозвать сессию"
@@ -1668,6 +1770,15 @@ msgstr "Подкатегория: {name}"
 msgid "Подключение аккаунта Telegram (1 сессия)"
 msgstr "Подключение аккаунта Telegram (1 сессия)"
 
+msgid ""
+"Подсказка: chat_id группы или канала — отрицательное число вида -100…; "
+"топик — id темы форума, для обычных чатов не задаётся. Изменение chat_id "
+"или топика включает поток."
+msgstr ""
+"Подсказка: chat_id группы или канала — отрицательное число вида -100…; "
+"топик — id темы форума, для обычных чатов не задаётся. Изменение chat_id "
+"или топика включает поток."
+
 #, python-brace-format
 msgid "Подтвердите redeem ВСЕЙ позиции {asset} → Spot."
 msgstr "Подтвердите redeem ВСЕЙ позиции {asset} → Spot."
@@ -1764,6 +1875,9 @@ msgstr "Пользователи"
 msgid "Пополнение баланса"
 msgstr "Пополнение баланса"
 
+msgid "Пополнение включено"
+msgstr "Пополнение включено"
+
 msgid "Пополнение сейчас недоступно."
 msgstr "Пополнение сейчас недоступно."
 
@@ -1805,8 +1919,15 @@ msgid "После удаления магазин можно будет восс
 msgstr "После удаления магазин можно будет восстановить."
 
 #, python-brace-format
+msgid "Поток «{title}»"
+msgstr "Поток «{title}»"
+
+#, python-brace-format
 msgid "Прав: {count} из {total}"
 msgstr "Прав: {count} из {total}"
+
+msgid "Права"
+msgstr "Права"
 
 msgid "Права в магазине"
 msgstr "Права в магазине"
@@ -1821,6 +1942,9 @@ msgstr "Права роли «{name}»: отмечено {count} из {total}."
 #, python-brace-format
 msgid "Права системной роли «{name}» (только просмотр): {count} из {total}"
 msgstr "Права системной роли «{name}» (только просмотр): {count} из {total}"
+
+msgid "Право"
+msgstr "Право"
 
 msgid "Право не найдено."
 msgstr "Право не найдено."
@@ -1860,11 +1984,17 @@ msgstr ""
 "Предыдущая операция найдена на Binance: {status}. Новый вывод "
 "заблокирован."
 
+msgid "Привязано"
+msgstr "Привязано"
+
 msgid "Привязки к магазинам сняты: у роли доступ ко всем магазинам."
 msgstr "Привязки к магазинам сняты: у роли доступ ко всем магазинам."
 
 msgid "Применить"
 msgstr "Применить"
+
+msgid "Причина"
+msgstr "Причина"
 
 #, python-brace-format
 msgid "Причина: {reason}"
@@ -1895,6 +2025,18 @@ msgstr "Проверка уже отправлена. Решите пример 
 
 msgid "Проверка: решите пример на картинке."
 msgstr "Проверка: решите пример на картинке."
+
+msgid "Проверьте chat_id и добавьте сервис-бота логов в чат."
+msgstr "Проверьте chat_id и добавьте сервис-бота логов в чат."
+
+msgid "Проверьте chat_id, топик и права сервис-бота логов в чате."
+msgstr "Проверьте chat_id, топик и права сервис-бота логов в чате."
+
+msgid "Проверьте id темы форума."
+msgstr "Проверьте id темы форума."
+
+msgid "Проверьте права сервис-бота логов; при сбое сети повторите позже."
+msgstr "Проверьте права сервис-бота логов; при сбое сети повторите позже."
 
 msgid "Проданная единица неизменяема."
 msgstr "Проданная единица неизменяема."
@@ -1928,6 +2070,9 @@ msgstr "Пусто."
 msgid "Разброс должен быть меньше частоты."
 msgstr "Разброс должен быть меньше частоты."
 
+msgid "Раздел"
+msgstr "Раздел"
+
 msgid "Раздел в разработке"
 msgstr "Раздел в разработке"
 
@@ -1946,6 +2091,9 @@ msgstr "Разделы"
 
 msgid "Размещение не найдено."
 msgstr "Размещение не найдено."
+
+msgid "Размещение товара"
+msgstr "Размещение товара"
 
 #, python-brace-format
 msgid "Размещение: {name}"
@@ -2015,6 +2163,9 @@ msgstr "Рефералы"
 msgid "Реферальная программа"
 msgstr "Реферальная программа"
 
+msgid "Реферальная программа включена"
+msgstr "Реферальная программа включена"
+
 msgid "Розыгрыш"
 msgstr "Розыгрыш"
 
@@ -2038,6 +2189,9 @@ msgstr "Роли: {count}"
 #, python-brace-format
 msgid "Роли: {names}"
 msgstr "Роли: {names}"
+
+msgid "Роль"
+msgstr "Роль"
 
 msgid "Роль не назначена."
 msgstr "Роль не назначена."
@@ -2108,6 +2262,9 @@ msgstr "Смена назначения занятого прокси запре
 msgid "Сначала выберите раздел."
 msgstr "Сначала выберите раздел."
 
+msgid "Сначала задайте chat_id."
+msgstr "Сначала задайте chat_id."
+
 msgid "Сначала пройдите проверку."
 msgstr "Сначала пройдите проверку."
 
@@ -2126,6 +2283,22 @@ msgstr "Создать рассылку"
 
 msgid "Создать роль"
 msgstr "Создать роль"
+
+msgid ""
+"Сообщения отправляет сервис-бот логов — он должен быть участником чата с "
+"правом отправки (для форума — управления темами)."
+msgstr ""
+"Сообщения отправляет сервис-бот логов — он должен быть участником чата с "
+"правом отправки (для форума — управления темами)."
+
+msgid "Состояние: ⚪ не настроен"
+msgstr "Состояние: ⚪ не настроен"
+
+msgid "Состояние: ⛔ выключен"
+msgstr "Состояние: ⛔ выключен"
+
+msgid "Состояние: ✅ включён"
+msgstr "Состояние: ✅ включён"
 
 msgid "Сотрудник"
 msgstr "Сотрудник"
@@ -2226,6 +2399,9 @@ msgstr "Суперпользователь"
 msgid "Суперпользователя нельзя изменить."
 msgstr "Суперпользователя нельзя изменить."
 
+msgid "Сущность"
+msgstr "Сущность"
+
 #, python-brace-format
 msgid "Такого местного времени нет ({timezone}). Выберите корректное время."
 msgstr "Такого местного времени нет ({timezone}). Выберите корректное время."
@@ -2273,6 +2449,9 @@ msgstr "Текущий тип: {type}"
 msgid "Телефон: {phone}"
 msgstr "Телефон: {phone}"
 
+msgid "Тестовая отправка"
+msgstr "Тестовая отправка"
+
 #, python-brace-format
 msgid "Технические работы: {state}"
 msgstr "Технические работы: {state}"
@@ -2313,14 +2492,34 @@ msgstr "Товары"
 msgid "Токен принадлежит другому боту."
 msgstr "Токен принадлежит другому боту."
 
+#, python-brace-format
+msgid "Топик форума: #{thread}"
+msgstr "Топик форума: #{thread}"
+
 msgid "Транзакция найдена, ожидает подтверждений…"
 msgstr "Транзакция найдена, ожидает подтверждений…"
 
 msgid "Транзакция пока не найдена, попробуйте позже."
 msgstr "Транзакция пока не найдена, попробуйте позже."
 
+msgid ""
+"Три потока событий магазина доставляются сервис-ботом логов в ваши чаты. "
+"Нажмите на поток, чтобы настроить канал."
+msgstr ""
+"Три потока событий магазина доставляются сервис-ботом логов в ваши чаты. "
+"Нажмите на поток, чтобы настроить канал."
+
+msgid "Убрать топик"
+msgstr "Убрать топик"
+
 msgid "Уведомления"
 msgstr "Уведомления"
+
+msgid "Уведомления включены"
+msgstr "Уведомления включены"
+
+msgid "Удалено"
+msgstr "Удалено"
 
 msgid "Удалить"
 msgstr "Удалить"
@@ -2346,6 +2545,9 @@ msgstr "Удалить роль? Она будет снята со всех со
 
 msgid "Удалить сотрудника? Его роли и привязки к магазинам будут сняты."
 msgstr "Удалить сотрудника? Его роли и привязки к магазинам будут сняты."
+
+msgid "Удалён"
+msgstr "Удалён"
 
 msgid "Удалённые магазины"
 msgstr "Удалённые магазины"
@@ -2387,6 +2589,9 @@ msgstr "Фактические права"
 #, python-brace-format
 msgid "Фактические права сотрудника {id}"
 msgstr "Фактические права сотрудника {id}"
+
+msgid "Фиксированная цена"
+msgstr "Фиксированная цена"
 
 msgid "Фильтр недоступен или содержит неверное значение"
 msgstr "Фильтр недоступен или содержит неверное значение"
@@ -2520,15 +2725,24 @@ msgstr "Язык сохранён."
 msgid "Язык: {language}"
 msgstr "Язык: {language}"
 
+msgid "активация"
+msgstr "активация"
+
 msgid "активен"
 msgstr "активен"
 
 msgid "активна"
 msgstr "активна"
 
+msgid "архивирование"
+msgstr "архивирование"
+
 #, python-brace-format
 msgid "бан: {ban}"
 msgstr "бан: {ban}"
+
+msgid "безлимит"
+msgstr "безлимит"
 
 msgid "бессрочно"
 msgstr "бессрочно"
@@ -2539,6 +2753,9 @@ msgstr "боты"
 msgid "вкл"
 msgstr "вкл"
 
+msgid "вкл/выкл"
+msgstr "вкл/выкл"
+
 msgid "включена"
 msgstr "включена"
 
@@ -2547,6 +2764,9 @@ msgstr "включены"
 
 msgid "включён"
 msgstr "включён"
+
+msgid "восстановление"
+msgstr "восстановление"
 
 msgid "все магазины"
 msgstr "все магазины"
@@ -2573,6 +2793,9 @@ msgstr "глобальный"
 msgid "да"
 msgstr "да"
 
+msgid "деактивация"
+msgstr "деактивация"
+
 msgid "деактивирована"
 msgstr "деактивирована"
 
@@ -2583,17 +2806,53 @@ msgstr "действует"
 msgid "до {when}"
 msgstr "до {when}"
 
+msgid "добавление"
+msgstr "добавление"
+
 msgid "есть"
 msgstr "есть"
+
+msgid "завершена"
+msgstr "завершена"
 
 msgid "запрещено"
 msgstr "запрещено"
 
+msgid "изменение"
+msgstr "изменение"
+
+msgid "изменение описания"
+msgstr "изменение описания"
+
+msgid "изменение прав"
+msgstr "изменение прав"
+
+msgid "изменение цен"
+msgstr "изменение цен"
+
 msgid "истекло"
 msgstr "истекло"
 
+msgid "копирование размещения"
+msgstr "копирование размещения"
+
 msgid "магазин вне вашей области"
 msgstr "магазин вне вашей области"
+
+msgid "массовое вкл/выкл"
+msgstr "массовое вкл/выкл"
+
+msgid "массовое изменение цен"
+msgstr "массовое изменение цен"
+
+msgid "медиа"
+msgstr "медиа"
+
+msgid "назначение модератором"
+msgstr "назначение модератором"
+
+msgid "назначение роли"
+msgstr "назначение роли"
 
 msgid "настроен"
 msgstr "настроен"
@@ -2613,11 +2872,35 @@ msgstr "нет"
 msgid "нет доступа к магазину"
 msgstr "нет доступа к магазину"
 
+msgid "одобрение"
+msgstr "одобрение"
+
+msgid "отвязка подкатегории"
+msgstr "отвязка подкатегории"
+
+msgid "отзыв роли"
+msgstr "отзыв роли"
+
+msgid "отклонение"
+msgstr "отклонение"
+
+msgid "отключение"
+msgstr "отключение"
+
 msgid "отключён"
 msgstr "отключён"
 
 msgid "отключён — прав нет"
 msgstr "отключён — прав нет"
+
+msgid "переименование"
+msgstr "переименование"
+
+msgid "перемещение"
+msgstr "перемещение"
+
+msgid "переопределение права"
+msgstr "переопределение права"
 
 #, python-brace-format
 msgid "персонально: {effect}"
@@ -2626,9 +2909,15 @@ msgstr "персонально: {effect}"
 msgid "пользователь не найден или отключён"
 msgstr "пользователь не найден или отключён"
 
+msgid "привязка подкатегории"
+msgstr "привязка подкатегории"
+
 #, python-brace-format
 msgid "причина: {reason}"
 msgstr "причина: {reason}"
+
+msgid "провалена"
+msgstr "провалена"
 
 msgid "разрешено"
 msgstr "разрешено"
@@ -2640,14 +2929,40 @@ msgstr "роль: {names}"
 msgid "сессии"
 msgstr "сессии"
 
+msgid "смена slug"
+msgstr "смена slug"
+
+msgid "снятие модератора"
+msgstr "снятие модератора"
+
+msgid "создание"
+msgstr "создание"
+
 msgid "суперпользователь"
 msgstr "суперпользователь"
+
+msgid "удаление"
+msgstr "удаление"
+
+msgid "удаление переопределения"
+msgstr "удаление переопределения"
 
 msgid "удалён"
 msgstr "удалён"
 
 msgid "удалён — прав нет"
 msgstr "удалён — прав нет"
+
+msgid "фиксированная цена"
+msgstr "фиксированная цена"
+
+#, python-brace-format
+msgid "• {field}: {before} → {after}"
+msgstr "• {field}: {before} → {after}"
+
+#, python-brace-format
+msgid "• {field}: {value}"
+msgstr "• {field}: {value}"
 
 #, python-brace-format
 msgid "… (показаны первые {n} символов)"
@@ -2681,14 +2996,64 @@ msgstr "▶️ Запустить"
 msgid "♾ Бесконечный: вкл/выкл"
 msgstr "♾ Бесконечный: вкл/выкл"
 
+msgid "⚖️ Корректировка баланса"
+msgstr "⚖️ Корректировка баланса"
+
+msgid "⚙️ Изменение настроек магазина"
+msgstr "⚙️ Изменение настроек магазина"
+
+#, python-brace-format
+msgid ""
+"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
+"Причина: {reason}\n"
+"Настройте канал в карточке магазина → Лог-каналы."
+msgstr ""
+"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
+"Причина: {reason}\n"
+"Настройте канал в карточке магазина → Лог-каналы."
+
 msgid "⚠️ После блокировки прокси все назначенные боты будут отвязаны!"
 msgstr "⚠️ После блокировки прокси все назначенные боты будут отвязаны!"
+
+msgid ""
+"⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — обратитесь к "
+"администратору платформы."
+msgstr ""
+"⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — обратитесь к "
+"администратору платформы."
+
+#, python-brace-format
+msgid "⚪ {title} — не настроен"
+msgstr "⚪ {title} — не настроен"
+
+#, python-brace-format
+msgid "⛔ {title} — {where}"
+msgstr "⛔ {title} — {where}"
+
+#, python-brace-format
+msgid "✅ {title} — {where}"
+msgstr "✅ {title} — {where}"
+
+#, python-brace-format
+msgid "✅ Отправлено: {count}"
+msgstr "✅ Отправлено: {count}"
+
+msgid "✅ Тестовое сообщение отправлено"
+msgstr "✅ Тестовое сообщение отправлено"
 
 msgid "✏️ Изменить"
 msgstr "✏️ Изменить"
 
 msgid "✏️ Редактировать"
 msgstr "✏️ Редактировать"
+
+#, python-brace-format
+msgid "❌ Не удалось отправить: {description}"
+msgstr "❌ Не удалось отправить: {description}"
+
+#, python-brace-format
+msgid "❌ Ошибок: {count}"
+msgstr "❌ Ошибок: {count}"
 
 msgid "➕ Добавить"
 msgstr "➕ Добавить"
@@ -2711,11 +3076,104 @@ msgstr "➕ Новая рассылка"
 msgid "➕ Разместить"
 msgstr "➕ Разместить"
 
+#, python-brace-format
+msgid "🏦 Провайдер: {provider}"
+msgstr "🏦 Провайдер: {provider}"
+
+#, python-brace-format
+msgid "🏪 Магазин: {name}"
+msgstr "🏪 Магазин: {name}"
+
+#, python-brace-format
+msgid "🏷 Позиция стока: {action}"
+msgstr "🏷 Позиция стока: {action}"
+
+#, python-brace-format
+msgid "👤 Клиент: {customer}"
+msgstr "👤 Клиент: {customer}"
+
+#, python-brace-format
+msgid "👤 Кто: {actor}"
+msgstr "👤 Кто: {actor}"
+
+#, python-brace-format
+msgid "👤 Покупатель: {customer}"
+msgstr "👤 Покупатель: {customer}"
+
+#, python-brace-format
+msgid "👤 Сотрудник: {staff}"
+msgstr "👤 Сотрудник: {staff}"
+
+#, python-brace-format
+msgid "👤 Сотрудник: {title}"
+msgstr "👤 Сотрудник: {title}"
+
+#, python-brace-format
+msgid "👥 Персонал: {action}"
+msgstr "👥 Персонал: {action}"
+
+#, python-brace-format
+msgid "👥 Получатели: {count}"
+msgstr "👥 Получатели: {count}"
+
+msgid "💰 Пополнение баланса"
+msgstr "💰 Пополнение баланса"
+
+#, python-brace-format
+msgid "💰 Сумма: {amount} {currency}"
+msgstr "💰 Сумма: {amount} {currency}"
+
+#, python-brace-format
+msgid "💳 Баланс: {balance} {currency}"
+msgstr "💳 Баланс: {balance} {currency}"
+
+#, python-brace-format
+msgid "💳 Новый баланс: {balance} {currency}"
+msgstr "💳 Новый баланс: {balance} {currency}"
+
 msgid "📋 Копировать"
 msgstr "📋 Копировать"
 
+msgid "📋 Лог-каналы"
+msgstr "📋 Лог-каналы"
+
+#, python-brace-format
+msgid "📋 Поток: {title}"
+msgstr "📋 Поток: {title}"
+
 msgid "📌 Закрепить: вкл/выкл"
 msgstr "📌 Закрепить: вкл/выкл"
+
+#, python-brace-format
+msgid "📎 Медиа: {count}"
+msgstr "📎 Медиа: {count}"
+
+#, python-brace-format
+msgid "📝 Причина: {reason}"
+msgstr "📝 Причина: {reason}"
+
+msgid "📥 Загрузка стока"
+msgstr "📥 Загрузка стока"
+
+#, python-brace-format
+msgid "📦 {entity}: {title}"
+msgstr "📦 {entity}: {title}"
+
+#, python-brace-format
+msgid "📦 Роль: {title}"
+msgstr "📦 Роль: {title}"
+
+#, python-brace-format
+msgid "📦 Товар: {product}"
+msgstr "📦 Товар: {product}"
+
+#, python-brace-format
+msgid "📨 Рассылка {status}: {title}"
+msgstr "📨 Рассылка {status}: {title}"
+
+#, python-brace-format
+msgid "📨 Рассылка запущена: {title}"
+msgstr "📨 Рассылка запущена: {title}"
 
 msgid "📨 Рассылки"
 msgstr "📨 Рассылки"
@@ -2726,14 +3184,34 @@ msgstr "🔄 Перезапустить"
 msgid "🔄 Повторить предпросмотр"
 msgstr "🔄 Повторить предпросмотр"
 
+#, python-brace-format
+msgid "🔐 Роли: {action}"
+msgstr "🔐 Роли: {action}"
+
 msgid "🔑 Заменить токен"
 msgstr "🔑 Заменить токен"
 
 msgid "🔒 — системная роль (набор прав только для просмотра)"
 msgstr "🔒 — системная роль (набор прав только для просмотра)"
 
+#, python-brace-format
+msgid "🔗 TxID: {txid}"
+msgstr "🔗 TxID: {txid}"
+
 msgid "🔘 Кнопки рассылок"
 msgstr "🔘 Кнопки рассылок"
+
+#, python-brace-format
+msgid "🔢 Единиц: {count}"
+msgstr "🔢 Единиц: {count}"
+
+#, python-brace-format
+msgid "🔢 Количество: {quantity}"
+msgstr "🔢 Количество: {quantity}"
+
+#, python-brace-format
+msgid "🕐 {time}"
+msgstr "🕐 {time}"
 
 msgid "🗑 Удалить"
 msgstr "🗑 Удалить"
@@ -2741,439 +3219,24 @@ msgstr "🗑 Удалить"
 msgid "🚀 Запустить"
 msgstr "🚀 Запустить"
 
-msgid "🛍 Каталог"
-msgstr "🛍 Каталог"
-
-msgid "🤖 Боты"
-msgstr "🤖 Боты"
-
-
-msgid "Slug"
-msgstr "Slug"
-
-
-msgid "Безлимит"
-msgstr "Безлимит"
-
-
-msgid "Восстановлено"
-msgstr "Восстановлено"
-
-
-msgid "Выдано"
-msgstr "Выдано"
-
-
-msgid "Выданы"
-msgstr "Выданы"
-
-
-msgid "Действует до"
-msgstr "Действует до"
-
-
-msgid "Затронуто"
-msgstr "Затронуто"
-
-
-msgid "Канал новостей"
-msgstr "Канал новостей"
-
-
-msgid "Каптча включена"
-msgstr "Каптча включена"
-
-
-msgid "Клиенты"
-msgstr "Клиенты"
-
-
-msgid "Медиа"
-msgstr "Медиа"
-
-
-msgid "Название"
-msgstr "Название"
-
-
-msgid "Отклонено"
-msgstr "Отклонено"
-
-
-msgid "Отозваны"
-msgstr "Отозваны"
-
-
-msgid "Пополнение включено"
-msgstr "Пополнение включено"
-
-
-msgid "Права"
-msgstr "Права"
-
-
-msgid "Право"
-msgstr "Право"
-
-
-msgid "Привязано"
-msgstr "Привязано"
-
-
-msgid "Причина"
-msgstr "Причина"
-
-
-msgid "Раздел"
-msgstr "Раздел"
-
-
-msgid "Размещение товара"
-msgstr "Размещение товара"
-
-
-msgid "Реферальная программа включена"
-msgstr "Реферальная программа включена"
-
-
-msgid "Роль"
-msgstr "Роль"
-
-
-msgid "Сущность"
-msgstr "Сущность"
-
-
-msgid "Уведомления включены"
-msgstr "Уведомления включены"
-
-
-msgid "Удалено"
-msgstr "Удалено"
-
-
-msgid "Удалён"
-msgstr "Удалён"
-
-
-msgid "Фиксированная цена"
-msgstr "Фиксированная цена"
-
-
-msgid "активация"
-msgstr "активация"
-
-
-msgid "архивирование"
-msgstr "архивирование"
-
-
-msgid "безлимит"
-msgstr "безлимит"
-
-
-msgid "вкл/выкл"
-msgstr "вкл/выкл"
-
-
-msgid "восстановление"
-msgstr "восстановление"
-
-
-msgid "деактивация"
-msgstr "деактивация"
-
-
-msgid "добавление"
-msgstr "добавление"
-
-
-msgid "завершена"
-msgstr "завершена"
-
-
-msgid "изменение"
-msgstr "изменение"
-
-
-msgid "изменение описания"
-msgstr "изменение описания"
-
-
-msgid "изменение прав"
-msgstr "изменение прав"
-
-
-msgid "изменение цен"
-msgstr "изменение цен"
-
-
-msgid "копирование размещения"
-msgstr "копирование размещения"
-
-
-msgid "массовое вкл/выкл"
-msgstr "массовое вкл/выкл"
-
-
-msgid "массовое изменение цен"
-msgstr "массовое изменение цен"
-
-
-msgid "медиа"
-msgstr "медиа"
-
-
-msgid "назначение модератором"
-msgstr "назначение модератором"
-
-
-msgid "назначение роли"
-msgstr "назначение роли"
-
-
-msgid "одобрение"
-msgstr "одобрение"
-
-
-msgid "отвязка подкатегории"
-msgstr "отвязка подкатегории"
-
-
-msgid "отзыв роли"
-msgstr "отзыв роли"
-
-
-msgid "отклонение"
-msgstr "отклонение"
-
-
-msgid "отключение"
-msgstr "отключение"
-
-
-msgid "переименование"
-msgstr "переименование"
-
-
-msgid "перемещение"
-msgstr "перемещение"
-
-
-msgid "переопределение права"
-msgstr "переопределение права"
-
-
-msgid "привязка подкатегории"
-msgstr "привязка подкатегории"
-
-
-msgid "провалена"
-msgstr "провалена"
-
-
-msgid "смена slug"
-msgstr "смена slug"
-
-
-msgid "снятие модератора"
-msgstr "снятие модератора"
-
-
-msgid "создание"
-msgstr "создание"
-
-
-msgid "удаление"
-msgstr "удаление"
-
-
-msgid "удаление переопределения"
-msgstr "удаление переопределения"
-
-
-msgid "фиксированная цена"
-msgstr "фиксированная цена"
-
-
-#, python-brace-format
-msgid "• {field}: {before} → {after}"
-msgstr "• {field}: {before} → {after}"
-
-
-#, python-brace-format
-msgid "• {field}: {value}"
-msgstr "• {field}: {value}"
-
-
-msgid "⚖️ Корректировка баланса"
-msgstr "⚖️ Корректировка баланса"
-
-
-msgid "⚙️ Изменение настроек магазина"
-msgstr "⚙️ Изменение настроек магазина"
-
-
-#, python-brace-format
-msgid ""
-"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
-"Причина: {reason}\n"
-"Настройте канал в карточке магазина → Лог-каналы."
-msgstr ""
-"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
-"Причина: {reason}\n"
-"Настройте канал в карточке магазина → Лог-каналы."
-
-
-#, python-brace-format
-msgid "✅ Отправлено: {count}"
-msgstr "✅ Отправлено: {count}"
-
-
-#, python-brace-format
-msgid "❌ Ошибок: {count}"
-msgstr "❌ Ошибок: {count}"
-
-
-#, python-brace-format
-msgid "🏦 Провайдер: {provider}"
-msgstr "🏦 Провайдер: {provider}"
-
-
-#, python-brace-format
-msgid "🏷 Позиция стока: {action}"
-msgstr "🏷 Позиция стока: {action}"
-
-
-#, python-brace-format
-msgid "👤 Клиент: {customer}"
-msgstr "👤 Клиент: {customer}"
-
-
-#, python-brace-format
-msgid "👤 Кто: {actor}"
-msgstr "👤 Кто: {actor}"
-
-
-#, python-brace-format
-msgid "👤 Покупатель: {customer}"
-msgstr "👤 Покупатель: {customer}"
-
-
-#, python-brace-format
-msgid "👤 Сотрудник: {staff}"
-msgstr "👤 Сотрудник: {staff}"
-
-
-#, python-brace-format
-msgid "👤 Сотрудник: {title}"
-msgstr "👤 Сотрудник: {title}"
-
-
-#, python-brace-format
-msgid "👥 Персонал: {action}"
-msgstr "👥 Персонал: {action}"
-
-
-#, python-brace-format
-msgid "👥 Получатели: {count}"
-msgstr "👥 Получатели: {count}"
-
-
-msgid "💰 Пополнение баланса"
-msgstr "💰 Пополнение баланса"
-
-
-#, python-brace-format
-msgid "💰 Сумма: {amount} {currency}"
-msgstr "💰 Сумма: {amount} {currency}"
-
-
-#, python-brace-format
-msgid "💳 Баланс: {balance} {currency}"
-msgstr "💳 Баланс: {balance} {currency}"
-
-
-#, python-brace-format
-msgid "💳 Новый баланс: {balance} {currency}"
-msgstr "💳 Новый баланс: {balance} {currency}"
-
-
-#, python-brace-format
-msgid "📎 Медиа: {count}"
-msgstr "📎 Медиа: {count}"
-
-
-#, python-brace-format
-msgid "📝 Причина: {reason}"
-msgstr "📝 Причина: {reason}"
-
-
-msgid "📥 Загрузка стока"
-msgstr "📥 Загрузка стока"
-
-
-#, python-brace-format
-msgid "📦 {entity}: {title}"
-msgstr "📦 {entity}: {title}"
-
-
-#, python-brace-format
-msgid "📦 Роль: {title}"
-msgstr "📦 Роль: {title}"
-
-
-#, python-brace-format
-msgid "📦 Товар: {product}"
-msgstr "📦 Товар: {product}"
-
-
-#, python-brace-format
-msgid "📨 Рассылка {status}: {title}"
-msgstr "📨 Рассылка {status}: {title}"
-
-
-#, python-brace-format
-msgid "📨 Рассылка запущена: {title}"
-msgstr "📨 Рассылка запущена: {title}"
-
-
-#, python-brace-format
-msgid "🔐 Роли: {action}"
-msgstr "🔐 Роли: {action}"
-
-
-#, python-brace-format
-msgid "🔗 TxID: {txid}"
-msgstr "🔗 TxID: {txid}"
-
-
-#, python-brace-format
-msgid "🔢 Единиц: {count}"
-msgstr "🔢 Единиц: {count}"
-
-
-#, python-brace-format
-msgid "🔢 Количество: {quantity}"
-msgstr "🔢 Количество: {quantity}"
-
-
-#, python-brace-format
-msgid "🕐 {time}"
-msgstr "🕐 {time}"
-
-
 #, python-brace-format
 msgid "🚫 Заблокировано: {count}"
 msgstr "🚫 Заблокировано: {count}"
 
+msgid "🛍 Каталог"
+msgstr "🛍 Каталог"
 
 #, python-brace-format
 msgid "🛍 Каталог: {action}"
 msgstr "🛍 Каталог: {action}"
 
-
 #, python-brace-format
 msgid "🛒 Покупка #{number}"
 msgstr "🛒 Покупка #{number}"
+
+msgid "🤖 Боты"
+msgstr "🤖 Боты"
+
+msgid "🧪 Тестовое сообщение лог-канала"
+msgstr "🧪 Тестовое сообщение лог-канала"
 

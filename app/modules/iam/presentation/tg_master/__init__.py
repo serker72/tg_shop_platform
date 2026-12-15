@@ -7,11 +7,13 @@ services of task 01 (they check permissions, write the audit and commit); reads 
 """
 
 from app.modules.iam.presentation.tg_master.effective import effective_dialog
+from app.modules.iam.presentation.tg_master.log_channels import log_channels_dialog
 from app.modules.iam.presentation.tg_master.overrides import overrides_dialog
 from app.modules.iam.presentation.tg_master.roles import roles_dialog
 from app.modules.iam.presentation.tg_master.staff import staff_dialog
 from app.modules.iam.presentation.tg_master.states import (
     EffectiveSG,
+    LogChannelsSG,
     OverridesSG,
     RolesSG,
     StaffSG,
@@ -21,11 +23,13 @@ from app.modules.iam.presentation.tg_master.tenants import tenants_dialog
 
 __all__ = [
     "EffectiveSG",
+    "LogChannelsSG",
     "OverridesSG",
     "RolesSG",
     "StaffSG",
     "TenantsSG",
     "effective_dialog",
+    "log_channels_dialog",
     "overrides_dialog",
     "roles_dialog",
     "staff_dialog",

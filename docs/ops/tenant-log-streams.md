@@ -1,0 +1,154 @@
+# Лог-каналы магазина: 3 Telegram-потока событий (milestone III, tenant-log-streams)
+
+Каждый магазин может получать свои события в три отдельных чата (группы, каналы или темы
+форума) через **сервис-бот логов** платформы (`LOG_BOT_TOKEN`): покупки/пополнения, изменения
+каталога и стока, операции персонала. Панель: карточка магазина → «📋 Лог-каналы» (право
+`tenants.manage`, глобальное; серверная проверка в каждом окне). Бизнес-обработчики только
+публикуют событие в transactional outbox — никакой синхронной отправки в Telegram внутри
+транзакции покупки или загрузки стока.
+
+## Потоки и события
+
+| Поток | События (`type` конверта) |
+|---|---|
+| `clients` — «Клиенты» | `purchase` (номер покупки клиента включая текущую, товар, количество, сумма, баланс), `topup` (провайдер, сумма, баланс, txid) |
+| `catalog` — «Каталог» | `catalog_change` (вкл/выкл, создание, правка…), `stock_upload` (единиц, медиа), `stock_item_change` (одобрение/отклонение/правка/архив) |
+| `ops` — «Операции» | `settings_change`, `role_change`, `staff_change`, `balance_adjustment`, `mailing_started`, `mailing_finished` |
+
+Настройка — таблица `tenant_log_channels` (одна строка на `(tenant_id, stream)`: `chat_id`,
+опциональный `message_thread_id`, `is_enabled`). Контракт события и маршрутизация —
+`app/shared_kernel/infrastructure/tenant_log_events.py` (`LogStream` — единственный источник
+истины; `TenantLogPublisher.publish` возвращает `False` и не пишет outbox, если у тенанта нет
+включённого канала этого потока). Глобальные iam-события (персонал, роли) публикуются по одному
+событию на каждый магазин сотрудника из `tenant_moderators`; нет магазина — нет события.
+
+## Настройка
+
+1. Создать сервис-бота у @BotFather (`/newbot`) и скопировать токен.
+2. `LOG_BOT_TOKEN=<token>` в `.env` (`make env` доливает ключ идемпотентно, `make env-check`).
+   Переменная **опциональна**: пусто → потоки отключены, все сервисы стартуют штатно, консьюмер
+   ACK-ает сообщения с предупреждением раз в час, «Тестовая отправка» в Master Bot сообщает
+   «Сервис-бот логов не настроен». `.env.test` обнуляет ключ (`make env-test`), секция `APP_SECRETS`
+   (`ops/scripts/env_role.sh`). Прокси — как у Master Bot (`MASTER_BOT_USE_PROXY` /
+   `MASTER_BOT_PROXY_URL`), отдельных ключей нет. После смены токена перезапустить `bot_worker`
+   (консьюмер логинится при каждой доставке) и `master_bot` (тест-отправка).
+3. Добавить сервис-бота в группу или канал тенанта: в группу — обычным участником с правом
+   отправки, в канал — администратором с правом «Пост сообщений», для отправки в темы форума —
+   с правом управления темами.
+4. Узнать `chat_id` (например, через @getidsbot; группы/каналы — отрицательные числа вида
+   `-100…`) и, если нужен топик, `message_thread_id` (id темы форума — id её первого сообщения).
+5. Master Bot → «Магазины» → карточка магазина → «📋 Лог-каналы»: список трёх потоков со
+   состоянием (✅ включён / ⛔ выключен — chat_id и «топик #N», ⚪ не настроен). В окне потока:
+   «Задать chat_id» (обязателен; очистить нельзя — поток выключается кнопкой «Выключить»),
+   «Задать топик» / «Убрать топик» (`-` в поле ввода убирает топик), «Включить» / «Выключить»,
+   «Тестовая отправка». Изменение chat_id или топика включает поток (осознанно настроенный канал
+   считается включённым). Все изменения пишут аудит (`iam.tenant.log_channel_set`,
+   `iam.tenant.log_channel_enabled`).
+6. «Тестовая отправка» — синхронно из диалога тем же сервис-ботом: сообщение с потоком, магазином
+   и временем. Ошибка Telegram показывает описание и подсказку (Forbidden/chat not found → добавить
+   бота в чат с правами; thread not found → проверить id темы); канал при ошибке теста **не**
+   выключается.
+
+## Доставка
+
+1. Бизнес-обработчик в своей транзакции вызывает `TenantLogPublisher.publish(...)` → строка
+   `outbox_messages` (`queue="tenant.logs"`, `idempotency_key` события). Для повторяемых событий
+   (каталог, сток, настройки, роли, персонал) ключ обязан содержать уникальную компоненту — иначе
+   повтор с тем же ключом молча игнорируется (`timer_conflict="ignore"`).
+2. `SharedOutboxRelay` публикует конверт в durable-очередь `tenant.logs`
+   (`{"v":1,"tenant_id","stream","type","occurred_at","payload":{...}}`, заголовок `x-event-type`).
+3. Консьюмер `app/entrypoints/bot_worker/tenant_logs.py` (подписчик с `AckPolicy.REJECT_ON_ERROR`,
+   ACK строго после отправки → **at-least-once**: редкий дубль при краше между send и ACK возможен,
+   дедупа нет). Выключенный/удалённый канал → ACK без отправки. Пустой `LOG_BOT_TOKEN` → ACK +
+   `tenant_log_skipped_no_token` (warning раз в час на процесс).
+4. Текст — на языке тенанта (`tenant_settings.default_language_code`; каталог только `ru`), время
+   в часовом поясе тенанта последней строкой каждого сообщения. Схема текстов — в `tenant_logs.py`
+   (`render_event`), заголовки потоков — `stream_title` («Клиенты» / «Каталог» / «Операции»).
+
+## Лимитер
+
+Per-chat Lua sliding window (`rate_limit.py`): 15 сообщений в минуту на чат, ключ
+`log:rate:<chat_id>`, окно 60 с, атомарно между репликами. Токены = фактический размер отправки:
+1 за текст, `len(media)` за альбом (переполнение — ожидание без потери). Ожидание изолировано
+per-chat (`asyncio.Lock` FIFO): медленный чат не блокирует остальные тенанты.
+
+## Очереди, RetryAfter, повтор и DLQ
+
+- `tenant.logs` — durable, classic, `x-dead-letter-exchange=""`,
+  `x-dead-letter-routing-key=tenant.logs.dlq`; DLQ объявляется до старта брокера
+  (`declare_tenant_log_topology`). Топология — в `app/entrypoints/bot_worker/scheduler.py`.
+- `TelegramRetryAfter` — `asyncio.sleep(min(retry_after+1, 120 с))`, суммарно не более 15 минут на
+  доставку; исчерпано → транзиентная политика (ниже).
+- Транзиент (сеть, `TelegramServerError`, `RestartingTelegram`, Redis, БД, storage, ошибка логина
+  сервис-бота, RetryAfter исчерпан) — сообщение переиздаётся в `tenant.logs` с заголовком
+  `x-tenant-log-attempt` (+1), оригинал ACK-ается (`NackMessage(requeue=True)` не меняет заголовки);
+  3-я неудача → `RejectMessage(requeue=False)` → DLQ (`tenant_log_dead_letter
+  reason=transient_exhausted`). Повтор немедленный; худший случай ≈ 3 × 15 мин до DLQ. Канал **не**
+  выключается.
+- Невалидный конверт (`v≠1`, неизвестный `stream`/`type`, тип чужого потока) → сразу DLQ
+  (`reason=invalid_envelope`). Прочий `TelegramBadRequest` (ошибка конкретного сообщения) и
+  `TelegramUnauthorizedError` (невалидный токен лог-бота) → DLQ после попыток
+  (`reason=telegram_api_error`), канал не выключается. Неизвестное исключение → `REJECT_ON_ERROR`
+  → DLQ.
+
+## Классификация ошибок и авто-выключение
+
+| Исход | Действие | Канал |
+|---|---|---|
+| `TelegramForbiddenError` (бот исключён, нет прав) | `TenantLogChannelService.disable_by_system` + уведомление админам + ACK | выключен |
+| `TelegramBadRequest` «chat not found» / «message thread not found» | то же | выключен |
+| сеть / сервер / Redis / БД / storage / токен | повтор с attempt-header ≤3 → DLQ | включён |
+| RetryAfter | ожидание ≤15 мин → повтор | включён |
+
+Авто-выключение — **только** на permanent-ошибках. Уведомление — личное сообщение через
+Master Bot всем активным держателям `tenants.manage` (роль `admin` + суперпользователи,
+подтверждённые `PermissionService.check`): поток, магазин, причина, «настройте канал в карточке
+магазина → Лог-каналы». Сбой уведомления только логируется (`tenant_log_admin_notify_failed`).
+После исправления чата включите поток вручную («Включить») — авто-включения нет.
+
+## Медиа
+
+Только `stock_upload`: ключи `media_keys` (≤10) перекачиваются из MinIO (`StorageService.get` →
+`BufferedInputFile`); `file_id` из БД/витрины не используется (он валиден только для бота магазина).
+Весь текст ≤1024 UTF-16 единиц с медиа → одно сообщение с caption (1 файл — photo/video, 2–10 —
+`sendMediaGroup`); иначе полный текст частями (`split_text`, ≤4096) и затем медиа без caption.
+Лишние ключи сверх 10 игнорируются. `message_thread_id` подставляется во все отправки.
+
+## Наблюдаемость
+
+structlog-события (`bot_worker`): `tenant_log_sent` (info), `tenant_log_skipped_disabled` (debug),
+`tenant_log_skipped_no_token` (warning, раз/час), `tenant_log_retry_after_wait` (info),
+`tenant_log_requeue_transient` (warning), `tenant_log_dead_letter` (error),
+`tenant_log_channel_disabled` (error; reason, changed, holders), `tenant_log_admin_notify_failed`
+(warning). Master Bot («Тестовая отправка»): `tenant_log_test_sent` (info),
+`tenant_log_test_send_failed` (warning; только тип ошибки, без текста сообщения). Payload событий
+в логи не пишется. DLQ-очередь `tenant.logs.dlq` — через management UI или
+`rabbitmqctl list_queues name messages | grep tenant.logs`.
+
+## Конфигурация
+
+| Переменная | Default | Назначение |
+|---|---|---|
+| `LOG_BOT_TOKEN` | пусто | токен сервис-бота логов (секрет, `APP_SECRETS`); пусто = потоки отключены, сервисы стартуют штатно |
+
+Константы консьюмера (`tenant_logs.py`): `TENANT_LOG_CHAT_LIMIT_PER_MINUTE=15`,
+`RETRY_AFTER_SINGLE_WAIT=120 с`, `RETRY_AFTER_TOTAL_WAIT=900 с`, `TRANSIENT_MAX_ATTEMPTS=3`,
+`MEDIA_MAX=10`. Смежные документы: `docs/ops/bot-runtime.md` (параметры, прокси Master Bot).
+
+## Устранение проблем
+
+- **Сообщения не приходят**: поток включён? (карточка → «Лог-каналы»); `LOG_BOT_TOKEN` задан
+  (`make env-check`, `bot_worker` перезапущен); «Тестовая отправка» — она проверяет токен, chat_id,
+  топик и права бота за один шаг. В логах `bot_worker` — `tenant_log_skipped_no_token` или
+  `tenant_log_channel_disabled`.
+- **Канал выключился сам**: `tenant_log_channel_disabled` с причиной (Forbidden / chat not found /
+  thread not found) и личное сообщение держателям `tenants.manage`. Вернуть бота в чат/топик,
+  проверить топик, затем «Включить» в карточке.
+- **Очередь растёт / DLQ не пуста**: `tenant_log_dead_letter` с `reason`; при
+  `telegram_api_error` — конкретное сообщение (например, битое медиа стока) можно потерять после
+  исправления; при `transient_exhausted` — после восстановления сети вернуть сообщение из DLQ в
+  `tenant.logs` (shovel/republish) — повтор безопасен (at-least-once).
+- **Много RetryAfter**: чат получает более 15 сообщений за минуту — лимитер сам ждёт; если
+  ожидание превышает 15 минут суммарно, доставка уйдёт в повтор (до 3 раз).
+- **Кириллица/время в сообщениях**: текст — на языке тенанта (`default_language_code`), время — в
+  часовом поясе магазина (`format_dt`).

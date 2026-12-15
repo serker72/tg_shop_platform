@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from aiogram.fsm.state import State, StatesGroup
 
-__all__ = ["EffectiveSG", "OverridesSG", "RolesSG", "StaffSG", "TenantsSG"]
+__all__ = ["EffectiveSG", "LogChannelsSG", "OverridesSG", "RolesSG", "StaffSG", "TenantsSG"]
 
 
 class TenantsSG(StatesGroup):
@@ -44,6 +44,15 @@ class RolesSG(StatesGroup):
     rename = State()
     permissions = State()
     confirm = State()
+
+
+class LogChannelsSG(StatesGroup):
+    """Tenant log channels of one shop (tenant-log-streams W4): list, stream, inputs."""
+
+    list = State()
+    stream = State()
+    chat_input = State()
+    thread_input = State()
 
 
 class OverridesSG(StatesGroup):

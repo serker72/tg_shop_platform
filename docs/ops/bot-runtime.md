@@ -194,6 +194,7 @@ promtool-тесты: `ops/observability/prometheus/tests/rules_test.yml` (`make 
 |---|---|---|
 | `MASTER_BOT_USE_PROXY` | `false` | Master Bot через `MASTER_BOT_PROXY_URL` |
 | `MASTER_BOT_PROXY_URL` | пусто | секрет (`APP_SECRETS`), обязателен при включённом флаге |
+| `LOG_BOT_TOKEN` | пусто | сервис-бот лог-каналов магазинов (`docs/ops/tenant-log-streams.md`); пусто = потоки отключены, сервисы стартуют штатно; прокси — как у Master Bot |
 | `TENANTS_USE_PROXY` | `false` | боты магазинов через пул `proxies` |
 | `PROXY_MAX_BOTS_PER_IP` | `20` | глобальный IP-cap; effective-лимит прокси = `LEAST(env, proxies.max_bindings)` |
 | `PROXY_STRIKES_TO_QUARANTINE` | `2` | страйков до карантина |
