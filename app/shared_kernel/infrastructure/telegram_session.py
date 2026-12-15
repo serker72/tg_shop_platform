@@ -8,16 +8,58 @@ and ``repr`` show only ``scheme://host:port``.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
+from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 
 from app.core.proxy_url import mask_proxy_url, validate_proxy_url
 
-__all__ = ["BOT_SESSION_CONNECTION_LIMIT", "build_bot_session", "mask_proxy_url"]
+if TYPE_CHECKING:
+    from app.core.config import Settings
+
+__all__ = [
+    "BOT_SESSION_CONNECTION_LIMIT",
+    "build_bot_session",
+    "build_log_bot_session",
+    "mask_proxy_url",
+    "master_bot_proxy_url",
+]
 
 #: Connector limit of one bot (long polling + replies).
 BOT_SESSION_CONNECTION_LIMIT: Final = 20
+
+
+def master_bot_proxy_url(settings: Settings) -> str | None:
+    """Proxy URL of the Master Bot when its proxy is enabled, else ``None`` (direct).
+
+    The tenant log service bot uses the same proxy (user decision 1, tenant-log-streams).
+    """
+    proxy = settings.proxy
+    if proxy.master_bot_use_proxy and proxy.master_bot_proxy_url is not None:
+        return proxy.master_bot_proxy_url.get_secret_value()
+    return None
+
+
+async def build_log_bot_session(settings: Settings) -> Bot | None:
+    """``Bot`` of the tenant log service bot (``LOG_BOT_TOKEN``), logged in with ``get_me``.
+
+    ``None`` when the token is empty: the 3 tenant log streams are off and the caller skips
+    the send (the UI test-send reports "not configured", the consumer ACKs and warns).
+    Proxy: the Master Bot one. One dedicated session per call - the caller closes it
+    (``await bot.session.close()``, pattern of ``_send_report`` in ``bot_worker/mailings.py``).
+    A failed login closes the session and re-raises.
+    """
+    token = settings.telegram.log_bot_token
+    if token is None:
+        return None
+    bot = Bot(token.get_secret_value(), session=build_bot_session(master_bot_proxy_url(settings)))
+    try:
+        await bot.get_me()
+    except BaseException:
+        await bot.session.close()
+        raise
+    return bot
 
 
 def build_bot_session(

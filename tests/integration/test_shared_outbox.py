@@ -716,15 +716,19 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     from app.entrypoints.bot_worker.billing import BILLING_QUEUE_ARGUMENTS
     from app.entrypoints.bot_worker.mailings import MAILING_QUEUE_ARGUMENTS
     from app.entrypoints.bot_worker.scheduler import RELAY_QUEUES
+    from app.entrypoints.bot_worker.tenant_logs import TENANT_LOG_QUEUE_ARGUMENTS
     from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
     from app.modules.mailings.publisher import MAILING_COMMAND_TYPE, MAILING_QUEUE
     from app.modules.userbot.publisher import USERBOT_QUEUE
     from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE
+    from app.shared_kernel.infrastructure.tenant_log_events import TENANT_LOG_QUEUE
 
     assert OUTBOX_QUEUE in RELAY_QUEUES
     assert MAILING_QUEUE in RELAY_QUEUES
     assert BILLING_EVENTS_QUEUE in RELAY_QUEUES
     assert USERBOT_QUEUE in RELAY_QUEUES
+    assert TENANT_LOG_QUEUE in RELAY_QUEUES
+    assert len(RELAY_QUEUES) == 5
 
     guarded_rabbit_url(settings)
     broker = guarded_rabbit_broker(build_rabbit_broker(settings), settings)
@@ -736,6 +740,7 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     command_queue = f"test.relay.cmd.{uuid4().hex}"
     fanout = RabbitExchange(command_queue, type=ExchangeType.FANOUT, auto_delete=True)
     billing_received: asyncio.Future[dict[str, str]] = loop.create_future()
+    tenant_log_received: asyncio.Future[dict[str, Any]] = loop.create_future()
 
     @broker.subscriber(
         RabbitQueue(
@@ -745,6 +750,14 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     async def consume_billing(body: dict[str, str], message: RabbitMessage) -> None:
         if not billing_received.done():
             billing_received.set_result(body)
+
+    # tenant.logs (tenant-log-streams W1): same production DLQ arguments as the W3 subscriber.
+    @broker.subscriber(
+        RabbitQueue(TENANT_LOG_QUEUE, durable=True, arguments=cast(Any, TENANT_LOG_QUEUE_ARGUMENTS))
+    )
+    async def consume_tenant_log(body: dict[str, Any], message: RabbitMessage) -> None:
+        if not tenant_log_received.done():
+            tenant_log_received.set_result(body)
 
     # Declare with the production DLQ arguments (as register_mailing_consumer does):
     # a bare declaration poisons the shared test broker queue - the production
@@ -772,6 +785,7 @@ async def test_relay_production_queues_relay_mailings_and_commands(
     mailing_id = str(uuid4())
     command_key = uuid4().hex
     billing_key = str(uuid4())
+    tenant_log_key = f"purchase:{uuid4()}"
     traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
     async with broker:
         await broker.start()
@@ -805,19 +819,43 @@ async def test_relay_production_queues_relay_mailings_and_commands(
                     idempotency_key=billing_key,
                     queue=BILLING_EVENTS_QUEUE,
                 )
+                await append_outbox(
+                    outbox,
+                    session,
+                    payload={
+                        "v": 1,
+                        "tenant_id": str(uuid4()),
+                        "stream": "clients",
+                        "type": "purchase",
+                        "occurred_at": "2026-12-30T12:00:00+00:00",
+                        "payload": {"order_id": "o-1"},
+                    },
+                    headers={
+                        "content-type": "application/json",
+                        "x-event-type": "purchase",
+                        "traceparent": traceparent,
+                    },
+                    idempotency_key=tenant_log_key,
+                    queue=TENANT_LOG_QUEUE,
+                )
                 await session.commit()
-            # ==3 assumes no foreign rows for these queues (low risk, accepted in review).
-            assert await relay.run_once() == 3
+            # ==4 assumes no foreign rows for these queues (low risk, accepted in review).
+            assert await relay.run_once() == 4
             mailing_body, mailing_headers = await asyncio.wait_for(mailing_received, 5)
             assert mailing_body == {"mailing_id": mailing_id}
             assert mailing_headers["x-command-type"] == MAILING_COMMAND_TYPE
             assert str(mailing_headers["traceparent"]).split("-")[1] == traceparent.split("-")[1]
             assert await asyncio.wait_for(command_received, 5) == {"kind": "START_BOT"}
             assert await asyncio.wait_for(billing_received, 5) == {"payment_id": billing_key}
+            tenant_log_body = await asyncio.wait_for(tenant_log_received, 5)
+            assert tenant_log_body["stream"] == "clients"
+            assert tenant_log_body["payload"] == {"order_id": "o-1"}
             async with engine.connect() as conn:
                 remaining = await conn.scalar(
                     select(outbox_messages.c.id).where(
-                        outbox_messages.c.timer_id.in_([mailing_id, command_key, billing_key])
+                        outbox_messages.c.timer_id.in_(
+                            [mailing_id, command_key, billing_key, tenant_log_key]
+                        )
                     )
                 )
             assert remaining is None
@@ -825,6 +863,8 @@ async def test_relay_production_queues_relay_mailings_and_commands(
             async with engine.begin() as conn:
                 await conn.execute(
                     outbox_messages.delete().where(
-                        outbox_messages.c.timer_id.in_([mailing_id, command_key, billing_key])
+                        outbox_messages.c.timer_id.in_(
+                            [mailing_id, command_key, billing_key, tenant_log_key]
+                        )
                     )
                 )

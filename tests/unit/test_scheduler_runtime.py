@@ -216,6 +216,7 @@ async def test_scheduler_component_runs_without_runtime_adapter(
                 "mailing_consumer",
                 "billing_topology",
                 "billing_consumer",
+                "tenant_log_topology",
             ]
 
         async def start(self) -> None:
@@ -239,6 +240,11 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         calls.append("billing_consumer")
 
     monkeypatch.setattr(component_mod, "declare_billing_topology", declare_billing)
+
+    async def declare_tenant_logs(*args: Any) -> None:
+        calls.append("tenant_log_topology")
+
+    monkeypatch.setattr(component_mod, "declare_tenant_log_topology", declare_tenant_logs)
     monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
 
@@ -287,6 +293,7 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "mailing_consumer",
         "billing_topology",
         "billing_consumer",
+        "tenant_log_topology",
         "relay_start",
         "relay_stop",
     ]

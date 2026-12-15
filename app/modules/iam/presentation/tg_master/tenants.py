@@ -28,10 +28,10 @@ from app.modules.bot_manager.presentation.tg_master.states import BotsSG
 from app.modules.bot_manager.service import BotControlService
 from app.modules.catalog.presentation.tg_master.states import CatalogSG
 from app.modules.iam.admin_service import TENANT_SETTINGS_FIELDS, TenantAdminService
+from app.modules.iam.chat_ids import parse_chat_id
 from app.modules.iam.models import TENANT_SLUG_MAX_LENGTH, TENANT_SLUG_PATTERN
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master.common import (
-    BIGINT_MAX,
     load_tenant,
     mark,
     snapshot_of,
@@ -75,7 +75,6 @@ PAGE_SIZE = 10
 NAME_MAX_LENGTH: Final = 128
 _LANGUAGE_FIELD = "default_language_code"
 _CLEAR = "-"
-_CHAT_RE = re.compile(r"-?[0-9]{1,19}")
 
 
 def parse_name(text: str) -> str:
@@ -90,19 +89,6 @@ def parse_slug(text: str) -> str:
     if len(slug) > TENANT_SLUG_MAX_LENGTH or not re.fullmatch(TENANT_SLUG_PATTERN, slug):
         raise ValueError("invalid slug")
     return slug
-
-
-def parse_chat_id(text: str) -> int | None:
-    """Chat id (``-100…`` allowed), ``-`` clears; 0 and values outside bigint are rejected."""
-    value = text.strip()
-    if value == _CLEAR:
-        return None
-    if not _CHAT_RE.fullmatch(value):
-        raise ValueError("invalid chat id")
-    number = int(value)
-    if number == 0 or not -BIGINT_MAX < number < BIGINT_MAX:
-        raise ValueError("chat id out of range")
-    return number
 
 
 def _setting_label(key: str) -> str:

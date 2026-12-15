@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings, get_settings
@@ -345,6 +345,28 @@ def test_get_settings_reads_default_dotenv(tmp_path: Any, monkeypatch: pytest.Mo
     assert settings.encryption_key_list == [key]
     assert settings.minio.audit_archive_bucket == "file-bucket"
     assert settings.postgres.db == "file_db"
+
+
+def test_log_bot_token_absent_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LOG_BOT_TOKEN", raising=False)
+
+    assert make_settings(env_file=None).telegram.log_bot_token is None
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_log_bot_token_empty_is_none(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("LOG_BOT_TOKEN", value)
+
+    assert make_settings(env_file=None).telegram.log_bot_token is None
+
+
+def test_log_bot_token_value_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_BOT_TOKEN", "123456789:TEST-log-bot-token")
+
+    token = make_settings(env_file=None).telegram.log_bot_token
+
+    assert isinstance(token, SecretStr)
+    assert token.get_secret_value() == "123456789:TEST-log-bot-token"
 
 
 def test_explicit_none_env_file_skips_default_dotenv(

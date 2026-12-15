@@ -26,12 +26,14 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 from app.shared_kernel.domain.base_entity import BaseEntity, BusinessEntity
 from app.shared_kernel.infrastructure.database import Base
 from app.shared_kernel.infrastructure.iana_timezone import IanaTimezone
+from app.shared_kernel.infrastructure.tenant_log_events import LogStream
 from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
     "DEFAULT_LANGUAGE_CODE",
     "DEFAULT_SHOP_CURRENCY",
     "LANGUAGE_CODE_PATTERN",
+    "LOG_STREAMS",
     "SHOP_CURRENCIES",
     "PERMISSION_SLUG_PATTERN",
     "ROLE_SLUG_PATTERN",
@@ -43,6 +45,7 @@ __all__ = [
     "Role",
     "RolePermission",
     "Tenant",
+    "TenantLogChannel",
     "TenantModerator",
     "TenantSettings",
     "User",
@@ -56,6 +59,11 @@ DEFAULT_LANGUAGE_CODE = "ru"
 #: Mirrored (as literals) by the ``tenant_currency`` revision.
 SHOP_CURRENCIES: tuple[str, ...] = ("RUB", "USD", "EUR")
 DEFAULT_SHOP_CURRENCY = "RUB"
+#: Tenant log streams (milestone III, tenant-log-streams): values of
+#: ``tenant_log_channels.stream`` (CHECK ``ck_tenant_log_channels_stream``). Derived from the
+#: event contract's ``LogStream`` (single source of truth, iam -> shared_kernel); mirrored as
+#: literals by the ``tenant_log_channels`` revision.
+LOG_STREAMS: tuple[str, ...] = tuple(stream.value for stream in LogStream)
 #: ``(code, name, is_default)`` rows seeded by the ``iam_tenants_languages`` revision.
 SEED_LANGUAGES: tuple[tuple[str, str, bool], ...] = (
     ("ru", "Русский", True),
@@ -215,6 +223,44 @@ class TenantSettings(BaseEntity, Base):
     )
     extra: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+
+class TenantLogChannel(BaseEntity, Base):
+    """Where one log stream of a shop is delivered (milestone III, tenant-log-streams).
+
+    * At most one row per ``(tenant_id, stream)``; ``stream`` is one of :data:`LOG_STREAMS`
+      (``clients`` / ``catalog`` / ``ops``).
+    * ``chat_id`` is a Telegram chat id (``-100…`` supergroup/channel allowed);
+      ``message_thread_id`` is a forum topic (``NULL`` = the chat's general topic) and must
+      be positive when set (CHECK ``thread_positive``).
+    * ``is_enabled`` is switched on by the service when a channel is added or changed and
+      off by the owner, or by the ``bot_worker`` consumer after a permanent Telegram error
+      (``disable_by_system``). Disabled streams are skipped at publish time and at delivery.
+    * No soft delete: rows are updated in place. ``ON DELETE CASCADE`` fires only on a
+      physical purge of the tenant; a soft-deleted tenant keeps its rows.
+    """
+
+    __tablename__ = "tenant_log_channels"
+    __table_args__ = (
+        CheckConstraint(f"stream IN ({', '.join(f'{s!r}' for s in LOG_STREAMS)})", name="stream"),
+        CheckConstraint(
+            "message_thread_id IS NULL OR message_thread_id > 0", name="thread_positive"
+        ),
+        UniqueConstraint("tenant_id", "stream"),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    stream: Mapped[str] = mapped_column(Text, nullable=False)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_thread_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
     )
 
 

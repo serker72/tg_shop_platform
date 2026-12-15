@@ -513,17 +513,21 @@ class ProxySettings(BaseSettings):
 
 
 class TelegramSettings(BaseSettings):
-    """Master Bot token (``MASTER_BOT_TOKEN``, secret of ``APP_SECRETS``), no env prefix.
+    """Telegram bot tokens (secrets of ``APP_SECRETS``), no env prefix.
 
-    Empty -> ``None``: only the ``master_bot`` process requires it (fails on start).
+    ``MASTER_BOT_TOKEN``: empty -> ``None``; only the ``master_bot`` process requires it
+    (fails on start). ``LOG_BOT_TOKEN`` (milestone III, tenant log streams): optional
+    service bot; empty -> ``None`` = the 3 tenant log streams are off, every service
+    starts as usual.
     """
 
     model_config = _base_config("")
     model_config["hide_input_in_errors"] = True
 
     master_bot_token: SecretStr | None = None
+    log_bot_token: SecretStr | None = None
 
-    @field_validator("master_bot_token", mode="before")
+    @field_validator("master_bot_token", "log_bot_token", mode="before")
     @classmethod
     def _empty_token_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
