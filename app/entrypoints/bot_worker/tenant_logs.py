@@ -30,9 +30,14 @@ Error policy (user decision 3 - the channel is switched off STRICTLY on permanen
 * transient (network / Telegram server / storage / Redis / DB / exhausted RetryAfter /
   ``TelegramRetryAfter`` on the log bot login) -> backoff (2 / 4 / 8 s) and requeue with the
   ``x-tenant-log-attempt`` header, after :data:`TRANSIENT_MAX_ATTEMPTS` -> DLQ. A transient
-  failure of the auto-disable BEFORE its commit (DB / Redis on the way to the personal message)
-  is requeued as well, never dead-lettered (fix-plan 1 / A3) - the redelivery repeats the whole
-  disable; AFTER the commit it is a warning + ACK (fix-plan 3 / D2).
+  failure of the auto-disable BEFORE its commit (a DB ``SQLAlchemyError`` on the way to the
+  personal message - a ``RedisError`` of one holder check is swallowed per holder by
+  ``_manage_holders``) is requeued as well, never dead-lettered (fix-plan 1 / A3) - the
+  redelivery repeats the whole disable. A transient failure on the very commit of the disable
+  (in-doubt commit: the connection is lost, ``committed=False``) -> requeue as well; the
+  redelivery sees the channel already OFF -> ACK without the DM (the DM is NOT re-sent -
+  accepted, same class as the B8 window). AFTER the commit it is a warning + ACK (fix-plan 3 /
+  D2).
 
 Delivery is at-least-once WITHOUT de-duplication (user decision 5): the ACK follows the send,
 so a crash between the two re-delivers the event and the channel may show a rare duplicate.
@@ -1064,15 +1069,27 @@ def register_tenant_log_consumer(
 
         D2 (fix-plan 3, variant 1): the shop, the language and the holders are read BEFORE the
         commit of the disable. A transient failure on that way rolls back - ``handle`` requeues
-        and the redelivery repeats the WHOLE disable, so the holders get their message. A
+        and the redelivery repeats the WHOLE disable, so the holders get their message (the only
+        transient that really reaches ``handle`` from here is a DB ``SQLAlchemyError``: a
+        ``RedisError`` of ONE holder check is swallowed per holder by ``_manage_holders``). A
         transient failure AFTER the commit is accepted like the shutdown window below: warning
         ``tenant_log_channel_disable_post_commit_failed`` + ACK, never a requeue (the redelivery
         would ACK-skip the switched-off channel without the DM or dead-letter it).
+
+        Accepted window (B8, in-doubt commit): a transient error on the very ``commit()`` of the
+        disable (the connection is lost while the server may have committed) -> ``committed``
+        stays ``False`` -> requeue -> the redelivery sees the channel already switched off and
+        is ACKed without the DM; the DM is NOT re-sent.
 
         Shutdown window (B8, accepted and documented - fix-plan 1): a cancellation between the
         commit of the disable and the personal message leaves the channel OFF without the DM;
         the redelivery sees no enabled channel and is ACKed, the DM is NOT re-sent. The channel
         state is visible in the shop card -> "Log channels".
+
+        Shutdown longer than ``graceful_timeout`` (15 s): in-flight deliveries are NOT cancelled
+        by the broker stop; a delivery sleeping in a ``RetryAfter`` wait at the moment of the log
+        bot session ``aclose()`` fails with ``RuntimeError("Session is closed")`` (not a transient
+        here) -> DLQ; recovery is the manual replay from the DLQ described in the ops doc.
         """
         reason = error.reason.strip()[:200] or type(error).__name__
         committed = False
@@ -1156,9 +1173,10 @@ def register_tenant_log_consumer(
             try:
                 await disable(envelope, exc, context)
             except TRANSIENT_ERRORS as transient:
-                # A3 / D2: a DB / Redis hiccup BEFORE the commit of the disable is requeued,
-                # not dead-lettered (the channel is still on, the redelivery repeats the whole
-                # disable); after the commit ``disable`` ACKs with a warning itself.
+                # A3 / D2: a DB hiccup BEFORE the commit of the disable is requeued, not
+                # dead-lettered (the channel is still on, the redelivery repeats the whole
+                # disable); a RedisError of one holder check is swallowed inside
+                # ``_manage_holders``; after the commit ``disable`` ACKs with a warning itself.
                 await requeue(body, message, attempts, transient, context)
         except (TelegramBadRequest, TelegramUnauthorizedError) as exc:
             _log.error(
