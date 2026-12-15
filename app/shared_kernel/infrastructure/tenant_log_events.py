@@ -116,6 +116,9 @@ EVENT_STREAMS: Final[Mapping[TenantLogEventType, LogStream]] = {
 _CHANNEL_TABLE = table(
     "tenant_log_channels", column("tenant_id"), column("stream"), column("is_enabled")
 )
+# Same light-weight clause for ``tenants`` (B6): a soft-deleted shop keeps its channel rows,
+# but publishes nothing - no IAM import needed either.
+_TENANTS_TABLE = table("tenants", column("id"), column("is_deleted"))
 
 
 def as_log_stream(value: LogStream | str) -> LogStream:
@@ -188,13 +191,17 @@ def build_envelope(
 
 
 async def channel_enabled(session: AsyncSession, tenant_id: UUID, stream: LogStream) -> bool:
-    """``True`` when the tenant has an ENABLED channel for the stream (EXISTS in the caller's
-    transaction, autoflush applies)."""
+    """``True`` when the LIVE tenant has an ENABLED channel for the stream (EXISTS in the
+    caller's transaction, autoflush applies; soft-deleted tenants never publish - B6)."""
     stmt = select(
         exists().where(
             _CHANNEL_TABLE.c.tenant_id == tenant_id,
             _CHANNEL_TABLE.c.stream == stream.value,
             _CHANNEL_TABLE.c.is_enabled.is_(True),
+            exists().where(
+                _TENANTS_TABLE.c.id == _CHANNEL_TABLE.c.tenant_id,
+                _TENANTS_TABLE.c.is_deleted.is_(False),
+            ),
         )
     )
     return (await session.scalar(stmt)) is True

@@ -183,7 +183,7 @@ async def scheduler_component(
         # broker.start(); the consumer is not gated by bot_runtime either.
         await declare_tenant_log_topology(broker)
         # (W3) per-chat limiter, RetryAfter wait, permanent-error auto-disable of the channel.
-        register_tenant_log_consumer(
+        tenant_log_consumer = register_tenant_log_consumer(
             broker,
             session_factory=session_factory,
             storage=await ctx.container.get(StorageService),
@@ -249,6 +249,8 @@ async def scheduler_component(
                         await asyncio.gather(reconcile, return_exceptions=True)
                     if worker is not None:
                         await worker.shutdown()
+                    # A7/B9: close the log bot session of the tenant log consumer (idempotent).
+                    await tenant_log_consumer.aclose()
             finally:
                 if renew is not None:
                     renew.cancel()

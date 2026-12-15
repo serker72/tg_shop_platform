@@ -248,9 +248,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch.setattr(component_mod, "declare_tenant_log_topology", declare_tenant_logs)
     monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
 
-    def register_tenant_logs(*args: Any, **kwargs: Any) -> None:
+    closed: list[int] = []
+
+    async def aclose() -> None:
+        closed.append(1)
+
+    def register_tenant_logs(*args: Any, **kwargs: Any) -> Any:
         # W3: the tenant.logs consumer is registered right after its topology, before the relay.
         calls.append("tenant_log_consumer")
+        return SimpleNamespace(aclose=aclose)  # A7/B9: closed on shutdown
 
     monkeypatch.setattr(component_mod, "register_tenant_log_consumer", register_tenant_logs)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
@@ -306,6 +312,7 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "relay_stop",
     ]
     assert ctx.supervisor.failed == []
+    assert closed == [1]  # A7/B9: the log bot session is closed on shutdown (once)
     assert (
         metrics.registry.get_sample_value(
             "scheduler_runs_total", {"task": "proxy.rehabilitate", "result": "published"}

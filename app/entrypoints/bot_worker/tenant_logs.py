@@ -2,27 +2,36 @@
 
 Durable shared queue + DLQ (:func:`declare_tenant_log_topology` runs BEFORE ``broker.start()``
 and is NOT gated by bot_runtime). FastStream 0.7.8 handles every delivery in its own task, so a
-slow chat never blocks another one; inside ONE chat the sends are serialised FIFO by a
-per-chat ``asyncio.Lock`` and paced by a per-chat Lua sliding window (``log:rate:<chat_id>``,
+slow chat never blocks another one; inside ONE ``(tenant, stream)`` the deliveries are
+serialised FIFO by an ``asyncio.Lock`` taken as the FIRST await of ``deliver`` (the guarantee
+holds inside ONE ``bot_worker`` process - compose runs one replica; with more replicas the order
+between them is not guaranteed) and paced by a per-chat Lua sliding window (``log:rate:<chat_id>``,
+media is loaded inside that lock right before the send - B1).
 :data:`TENANT_LOG_CHAT_LIMIT_PER_MINUTE` messages per 60 s; an album costs ``len(media)``
 tokens - user decision 2). The text is rendered in the tenant's language (explicit gettext
 translation, pattern of ``mailings._send_report``) and in the tenant's time zone.
 
 Error policy (user decision 3 - the channel is switched off STRICTLY on permanent errors):
 
-* invalid envelope / unknown type, any other ``TelegramBadRequest`` and
-  ``TelegramUnauthorizedError`` -> ``RejectMessage(requeue=False)`` -> DLQ + the
-  ``tenant_log_dead_letter`` event
+* invalid envelope / unknown type, any other ``TelegramBadRequest`` ->
+  ``RejectMessage(requeue=False)`` -> DLQ + the ``tenant_log_dead_letter`` event
   (the message is kept in the DLQ, never lost);
+* ``TelegramUnauthorizedError`` on the log bot login (invalid ``LOG_BOT_TOKEN``, fix-plan 1 /
+  B7) -> the session is "misconfigured": every delivery is ACKed and skipped with ONE warning
+  per hour per process (``tenant_log_skipped_misconfigured_token``), never dead-lettered;
+  the login is retried after a ``bot_worker`` restart only. The same error AFTER the login
+  (token revoked mid-flight) follows the ``telegram_api_error`` dead letter;
 * ``TelegramForbiddenError`` (any) and ``TelegramBadRequest`` whose description matches
   ``chat not found`` / ``message thread not found`` -> ``disable_by_system`` of the channel
   a personal Master Bot message to the active ``tenants.manage`` holders (role ``admin`` +
   superusers), ACK;
 * ``TelegramRetryAfter`` -> ``sleep(retry_after + 1)`` (one sleep <= 120 s, <= 15 min in total),
   then the transient policy;
-* transient (network / Telegram server / storage / Redis / DB / exhausted RetryAfter / failed
-  log bot login) -> requeue with the ``x-tenant-log-attempt`` header, after
-  :data:`TRANSIENT_MAX_ATTEMPTS` -> DLQ.
+* transient (network / Telegram server / storage / Redis / DB / exhausted RetryAfter /
+  ``TelegramRetryAfter`` on the log bot login) -> backoff (2 / 4 / 8 s) and requeue with the
+  ``x-tenant-log-attempt`` header, after :data:`TRANSIENT_MAX_ATTEMPTS` -> DLQ. A transient
+  failure INSIDE the auto-disable (DB / Redis after the channel is switched off) is requeued
+  as well, never dead-lettered (fix-plan 1 / A3).
 
 Delivery is at-least-once WITHOUT de-duplication (user decision 5): the ACK follows the send,
 so a crash between the two re-delivers the event and the channel may show a rare duplicate.
@@ -34,7 +43,7 @@ import asyncio
 import gettext as gettext_module
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -71,7 +80,11 @@ from app.modules.iam.log_channel_service import TenantLogChannelService
 from app.modules.iam.models import Language, Role, Tenant, TenantSettings, User, UserRole
 from app.modules.iam.permissions import ROLE_ADMIN, TENANTS_MANAGE
 from app.modules.iam.service import PermissionService
-from app.shared_kernel.domain.storage import StorageService, StorageUnavailableError
+from app.shared_kernel.domain.storage import (
+    StorageObjectNotFoundError,
+    StorageService,
+    StorageUnavailableError,
+)
 from app.shared_kernel.infrastructure.telegram_session import (
     build_bot_session,
     build_log_bot_session,
@@ -97,8 +110,10 @@ __all__ = [
     "RETRY_AFTER_TOTAL_WAIT",
     "TENANT_LOG_CHAT_LIMIT_PER_MINUTE",
     "TENANT_LOG_QUEUE_ARGUMENTS",
+    "TRANSIENT_BACKOFF_MAX",
     "TRANSIENT_MAX_ATTEMPTS",
     "Envelope",
+    "TenantLogConsumer",
     "build_plan",
     "declare_tenant_log_topology",
     "load_media",
@@ -116,6 +131,8 @@ TENANT_LOG_QUEUE_ARGUMENTS: Final[dict[str, Any]] = {
 #: Attempt counter of the bounded transient requeue (pattern of ``billing.ATTEMPT_HEADER``).
 ATTEMPT_HEADER: Final = "x-tenant-log-attempt"
 TRANSIENT_MAX_ATTEMPTS: Final = 3
+#: Backoff before a transient re-publish: ``min(2 * 2 ** attempts, 10)`` s per task (2 / 4 / 8 s).
+TRANSIENT_BACKOFF_MAX: Final = 10
 #: Per-chat sliding window (user decision 2: an album costs ``len(media)`` tokens).
 TENANT_LOG_CHAT_LIMIT_PER_MINUTE: Final = 15
 RATE_WINDOW_SECONDS: Final = 60.0
@@ -163,6 +180,7 @@ TRANSIENT_ERRORS: Final = (
     RedisError,
     SQLAlchemyError,
     StorageUnavailableError,
+    TelegramRetryAfter,  # raised by the log bot login; the sends handle theirs inside the loop
     _RetryAfterExhausted,
 )
 
@@ -281,7 +299,16 @@ async def _manage_holders(session: AsyncSession, permissions: Any | None) -> lis
         if permissions is None:
             confirmed.append(telegram_user_id)
             continue
-        decision = await permissions.check(telegram_user_id, TENANTS_MANAGE)
+        try:
+            decision = await permissions.check(telegram_user_id, TENANTS_MANAGE)
+        except RedisError as exc:
+            # A3: a Redis hiccup on ONE holder must not fail the whole disable (the channel is
+            # switched off already); the holder is skipped. A DB failure of the disable itself
+            # is requeued by ``handle``.
+            _log.warning(
+                "tenant_log_holder_check_failed", holder=telegram_user_id, error=type(exc).__name__
+            )
+            continue
         if bool(getattr(decision, "allowed", True)):
             confirmed.append(telegram_user_id)
     return confirmed
@@ -681,7 +708,12 @@ async def load_media(storage: StorageService, keys: Any) -> list[Media]:
     """``BufferedInputFile`` per storage key (first :data:`MEDIA_MAX`); photo/video by extension."""
     media: list[Media] = []
     for key in list(keys)[:MEDIA_MAX] if isinstance(keys, (list, tuple)) else []:
-        data = await storage.get(key)
+        try:
+            data = await storage.get(key)
+        except StorageObjectNotFoundError:
+            # B5: a missing file is not worth a dead letter - the text goes without it.
+            _log.warning("tenant_log_media_missing", key=str(key))
+            continue
         extension = key.rsplit(".", 1)[-1].lower() if "." in key else ""
         media.append(
             Media(
@@ -701,12 +733,13 @@ def build_plan(text: str, media: list[Media]) -> Plan:
 
 
 class _ChatLocks:
-    """One ``asyncio.Lock`` per chat: FIFO inside a chat, other chats are never blocked."""
+    """One ``asyncio.Lock`` per key (``(tenant_id, stream)``): FIFO inside ONE stream of ONE
+    shop, other streams / shops are never blocked (pattern of the mailing chat locks)."""
 
     def __init__(self) -> None:
-        self._locks: dict[int, asyncio.Lock] = {}
+        self._locks: dict[Hashable, asyncio.Lock] = {}
 
-    def __call__(self, chat_id: int) -> asyncio.Lock:
+    def __call__(self, chat_id: Hashable) -> asyncio.Lock:
         lock = self._locks.get(chat_id)
         if lock is None:
             lock = self._locks[chat_id] = asyncio.Lock()
@@ -720,7 +753,9 @@ async def _default_log_bot_factory(settings: Any) -> Bot | None:
 class _LogBotSession:
     """Lazily created log bot session, one per process (``get_me`` login on creation).
 
-    ``None`` when ``LOG_BOT_TOKEN`` is empty: the consumer ACKs and warns once per hour.
+    ``None`` when ``LOG_BOT_TOKEN`` is empty OR Telegram rejects it (401 on ``get_me``, B7):
+    the consumer ACKs and warns once per hour per process. A rejected token is not retried
+    until ``bot_worker`` restarts (the same as the empty token); it is never dead-lettered.
     """
 
     def __init__(
@@ -732,23 +767,46 @@ class _LogBotSession:
         self._lock = asyncio.Lock()
         self._bot: Any = None
         self._no_token = False
+        self._misconfigured = False
         self._warned_at: float | None = None
 
     async def get(self) -> Any:
         async with self._lock:
-            if self._bot is None and not self._no_token:
-                self._bot = await self._factory(self._settings)  # login errors propagate
-                self._no_token = self._bot is None
+            if self._bot is None and not self._no_token and not self._misconfigured:
+                try:
+                    self._bot = await self._factory(self._settings)  # login errors propagate
+                    self._no_token = self._bot is None
+                except TelegramUnauthorizedError:
+                    self._misconfigured = True  # B7: "not configured", see the docstring
             if self._bot is not None:
                 return self._bot
             now = self._clock()
             if self._warned_at is None or now - self._warned_at >= NO_TOKEN_WARNING_INTERVAL:
                 self._warned_at = now
-                _log.warning(
-                    "tenant_log_skipped_no_token",
-                    hint="LOG_BOT_TOKEN is empty: tenant log streams are not delivered",
-                )
+                if self._misconfigured:
+                    _log.warning(
+                        "tenant_log_skipped_misconfigured_token",
+                        hint="LOG_BOT_TOKEN is rejected by Telegram (401): tenant log streams "
+                        "are not delivered; fix the token and restart bot_worker",
+                    )
+                else:
+                    _log.warning(
+                        "tenant_log_skipped_no_token",
+                        hint="LOG_BOT_TOKEN is empty: tenant log streams are not delivered",
+                    )
             return None
+
+    async def aclose(self) -> None:
+        """Close the log bot session (``bot_worker`` shutdown, A7/B9); idempotent, errors are
+        warnings only."""
+        async with self._lock:
+            bot, self._bot = self._bot, None
+            if bot is None:
+                return
+            try:
+                await bot.session.close()
+            except Exception as exc:  # noqa: BLE001 - the shutdown must not fail here
+                _log.warning("tenant_log_bot_close_failed", error=type(exc).__name__)
 
 
 async def _notify_admins(
@@ -796,6 +854,14 @@ async def _notify_admins(
         )
 
 
+@dataclass(slots=True)
+class TenantLogConsumer:
+    """The registered subscriber plus the shutdown hook of its log bot session (A7/B9)."""
+
+    handle: Callable[[dict[str, Any], RabbitMessage], Awaitable[None]]
+    aclose: Callable[[], Awaitable[None]]
+
+
 def register_tenant_log_consumer(
     broker: RabbitBroker,
     *,
@@ -804,7 +870,7 @@ def register_tenant_log_consumer(
     redis: Redis,
     settings: Any,
     bot_factory: LogBotFactory | None = None,
-) -> Callable[[dict[str, Any], RabbitMessage], Awaitable[None]]:
+) -> TenantLogConsumer:
     """Subscribe to ``tenant.logs`` (production DLQ arguments, ``REJECT_ON_ERROR``).
 
     Explicit ``handle(body, message)`` signature (FastStream 0.7.8 DI rule). ``bot_factory``
@@ -866,77 +932,90 @@ def register_tenant_log_consumer(
         ]
         return bot.send_media_group(chat_id, inputs, message_thread_id=thread_id)
 
-    async def deliver(envelope: Envelope) -> tuple[int, int | None]:
-        """Resolve the channel, render, send; returns ``(chat_id, thread_id)`` for the logs."""
-        async with session_factory() as session:
-            channel = await _enabled_channel(session, envelope.tenant_id, envelope.stream)
-            if channel is None:
-                _log.debug(
-                    "tenant_log_skipped_disabled",
-                    tenant_id=str(envelope.tenant_id),
-                    stream=envelope.stream.value,
-                    type=envelope.event_type.value,
-                )
-                return 0, None
+    async def deliver(envelope: Envelope, context: dict[str, Any]) -> tuple[int, int | None]:
+        """Resolve the channel, render, send; returns ``(chat_id, thread_id)`` for the logs.
+
+        Order (fix-plan 1): the ``(tenant_id, stream)`` lock is the FIRST await, so the
+        deliveries of one stream are serialised in arrival order - FIFO inside ONE process only
+        (with more than one ``bot_worker`` replica the order between replicas is NOT
+        guaranteed; compose runs one). The log bot login (``get_me``) precedes the DB session
+        (A4), media is loaded INSIDE the lock right before the send and dropped right after it
+        (B1: no re-read bytes are kept while waiting for the lock).
+        """
+        async with locks((envelope.tenant_id, envelope.stream)):
             bot = await log_bot.get()
             if bot is None:
                 return 0, None
-            language, timezone_id = await _render_context(session, envelope.tenant_id)
-            chat_id, thread_id = int(channel.chat_id), channel.message_thread_id
-        translation = gettext_module.translation(
-            I18N_DOMAIN, str(LOCALES_DIR), languages=[language, DEFAULT_LOCALE], fallback=True
-        )
-        text = render_event(
-            envelope.event_type,
-            envelope.payload,
-            gettext=translation.gettext,
-            occurred_at=envelope.occurred_at,
-            timezone_id=timezone_id,
-        )
-        media = (
-            await load_media(storage, envelope.payload.get("media_keys"))
-            if envelope.event_type is TenantLogEventType.STOCK_UPLOAD
-            else []
-        )
-        plan = build_plan(text, media)
-        try:
-            async with locks(chat_id):
-                if plan.caption is not None:
-                    await send_with_retry(
-                        chat_id,
-                        partial(send_captioned, bot, chat_id, thread_id, plan),
-                        tokens=len(plan.media),
+            async with session_factory() as session:
+                channel = await _enabled_channel(session, envelope.tenant_id, envelope.stream)
+                if channel is None:
+                    _log.debug(
+                        "tenant_log_skipped_disabled",
+                        tenant_id=str(envelope.tenant_id),
+                        stream=envelope.stream.value,
+                        type=envelope.event_type.value,
                     )
-                else:
-                    for part in plan.texts:
-                        await send_with_retry(
-                            chat_id,
-                            partial(bot.send_message, chat_id, part, message_thread_id=thread_id),
-                            tokens=1,
-                        )
-                    if plan.media:
+                    return 0, None
+                language, timezone_id = await _render_context(session, envelope.tenant_id)
+                chat_id, thread_id = int(channel.chat_id), channel.message_thread_id
+            translation = gettext_module.translation(
+                I18N_DOMAIN, str(LOCALES_DIR), languages=[language, DEFAULT_LOCALE], fallback=True
+            )
+            text = render_event(
+                envelope.event_type,
+                envelope.payload,
+                gettext=translation.gettext,
+                occurred_at=envelope.occurred_at,
+                timezone_id=timezone_id,
+            )
+            media: list[Media] = []
+            try:
+                if envelope.event_type is TenantLogEventType.STOCK_UPLOAD:
+                    media = await load_media(storage, envelope.payload.get("media_keys"))
+                plan = build_plan(text, media)
+                try:
+                    if plan.caption is not None:
                         await send_with_retry(
                             chat_id,
                             partial(send_captioned, bot, chat_id, thread_id, plan),
                             tokens=len(plan.media),
                         )
-        except TelegramForbiddenError as exc:
-            raise _PermanentChannelError(f"TelegramForbiddenError: {exc.message}") from exc
-        except TelegramBadRequest as exc:
-            if _PERMANENT_BAD_REQUEST.search(exc.message):
-                raise _PermanentChannelError(f"TelegramBadRequest: {exc.message}") from exc
-            raise
-        _log.info(
-            "tenant_log_sent",
-            tenant_id=str(envelope.tenant_id),
-            stream=envelope.stream.value,
-            type=envelope.event_type.value,
-            chat_id=chat_id,
-            thread_id=thread_id,
-            parts=len(plan.texts),
-            media=len(plan.media),
-        )
-        return chat_id, thread_id
+                    else:
+                        for part in plan.texts:
+                            await send_with_retry(
+                                chat_id,
+                                partial(
+                                    bot.send_message, chat_id, part, message_thread_id=thread_id
+                                ),
+                                tokens=1,
+                            )
+                        if plan.media:
+                            await send_with_retry(
+                                chat_id,
+                                partial(send_captioned, bot, chat_id, thread_id, plan),
+                                tokens=len(plan.media),
+                            )
+                except TelegramForbiddenError as exc:
+                    raise _PermanentChannelError(f"TelegramForbiddenError: {exc.message}") from exc
+                except TelegramBadRequest as exc:
+                    if _PERMANENT_BAD_REQUEST.search(exc.message):
+                        raise _PermanentChannelError(f"TelegramBadRequest: {exc.message}") from exc
+                    raise
+                _log.info(
+                    "tenant_log_sent",
+                    tenant_id=str(envelope.tenant_id),
+                    stream=envelope.stream.value,
+                    type=envelope.event_type.value,
+                    chat_id=chat_id,
+                    thread_id=thread_id,
+                    parts=len(plan.texts),
+                    media=len(plan.media),
+                    message_id=context.get("message_id"),  # B10
+                    traceparent=context.get("traceparent"),
+                )
+            finally:
+                media.clear()  # B1: the re-read bytes are released with the stream lock
+            return chat_id, thread_id
 
     async def requeue(
         body: dict[str, Any],
@@ -955,12 +1034,16 @@ def register_tenant_log_consumer(
             )
             raise RejectMessage(requeue=False) from exc
         headers = {**message.headers, ATTEMPT_HEADER: str(attempts + 1)}
+        # B2: an outage of a few seconds must not burn all the attempts within milliseconds.
+        backoff = min(2 * 2**attempts, TRANSIENT_BACKOFF_MAX)
         _log.warning(
             "tenant_log_requeue_transient",
             next_attempt=attempts + 1,
+            backoff=backoff,
             error=type(exc).__name__,
             **context,
         )
+        await asyncio.sleep(backoff)  # per task: other deliveries are not delayed
         try:
             await broker.publish(body, queue=TENANT_LOG_QUEUE, headers=headers, persist=True)
         except Exception as publish_error:  # noqa: BLE001 - keep the message: plain requeue
@@ -969,7 +1052,13 @@ def register_tenant_log_consumer(
     async def disable(
         envelope: Envelope, error: _PermanentChannelError, context: dict[str, Any]
     ) -> None:
-        """Permanent error: switch the channel off by the system and notify the holders."""
+        """Permanent error: switch the channel off by the system and notify the holders.
+
+        Shutdown window (B8, accepted and documented - fix-plan 1): a cancellation between the
+        commit of the disable and the personal message leaves the channel OFF without the DM;
+        the redelivery sees no enabled channel and is ACKed, the DM is NOT re-sent. The channel
+        state is visible in the shop card -> "Log channels".
+        """
         reason = error.reason.strip()[:200] or type(error).__name__
         async with session_factory() as session:
             changed = await TenantLogChannelService(session).disable_by_system(
@@ -1003,10 +1092,19 @@ def register_tenant_log_consumer(
             )
 
     async def handle(body: dict[str, Any], message: RabbitMessage) -> None:
+        message_id = getattr(message, "message_id", None)
+        traceparent = message.headers.get("traceparent")
         try:
             envelope = parse_envelope(body)
         except (KeyError, TypeError, ValueError) as exc:
-            _log.error("tenant_log_dead_letter", reason="invalid_envelope", error=str(exc)[:200])
+            # B10: the message id + trace parent only - never the payload.
+            _log.error(
+                "tenant_log_dead_letter",
+                reason="invalid_envelope",
+                error=str(exc)[:200],
+                message_id=message_id,
+                traceparent=traceparent,
+            )
             raise RejectMessage(requeue=False) from exc
         attempts = _attempts(message)
         context: dict[str, Any] = {
@@ -1014,14 +1112,20 @@ def register_tenant_log_consumer(
             "stream": envelope.stream.value,
             "type": envelope.event_type.value,
             "attempt": attempts,
-            "traceparent": message.headers.get("traceparent"),
+            "message_id": message_id,
+            "traceparent": traceparent,
         }
         try:
-            await deliver(envelope)
+            await deliver(envelope, context)
         except TRANSIENT_ERRORS as exc:
             await requeue(body, message, attempts, exc, context)
         except _PermanentChannelError as exc:
-            await disable(envelope, exc, context)
+            try:
+                await disable(envelope, exc, context)
+            except TRANSIENT_ERRORS as transient:
+                # A3: the channel is switched off already; a DB / Redis hiccup of the
+                # notification path is requeued, not dead-lettered.
+                await requeue(body, message, attempts, transient, context)
         except (TelegramBadRequest, TelegramUnauthorizedError) as exc:
             _log.error(
                 "tenant_log_dead_letter",
@@ -1037,4 +1141,4 @@ def register_tenant_log_consumer(
         ),
         ack_policy=AckPolicy.REJECT_ON_ERROR,
     )(handle)
-    return handle
+    return TenantLogConsumer(handle=handle, aclose=log_bot.aclose)

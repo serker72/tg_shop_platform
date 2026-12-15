@@ -261,6 +261,7 @@ class CatalogService:
         payload: dict[str, Any],
         *,
         log_action: str | None = None,
+        log: bool = True,
     ) -> None:
         await self.audit.record(
             self.session,
@@ -277,10 +278,17 @@ class CatalogService:
         )
         # Tenant log hook: every catalog audit is ONE ``catalog_change`` (stock units publish
         # their own stock_* events in service_items; batch calls are aggregated).
-        if self._tenant_log is None or entity_type == "product_item":
+        if self._tenant_log is None or entity_type == "product_item" or not log:
             return
         verb = log_action or _CATALOG_LOG_VERBS.get(frozenset(payload) - {"bulk"}, "")
         if not verb:
+            # A5 (fix-plan 1): an unmapped payload is a programming error - never silent.
+            _log.warning(
+                "catalog_log_verb_unresolved",
+                action=action,
+                entity_type=entity_type,
+                keys=sorted(payload),
+            )
             return
         if payload.get("bulk") or verb == _LOG_BULK_COPY:
             self._pending_log.append((entity_type, entity_id, dict(payload)))
@@ -321,12 +329,11 @@ class CatalogService:
     async def publish_batch_log(
         self, actor: int, tenant_id: UUID, action: str, *, changed: int
     ) -> None:
-        """ONE ``catalog_change`` per batch call (``bulk_*`` / ``copy_placement``): the title
-        lists the first affected entities, ``details.count`` = number of entities changed."""
+        """ONE ``catalog_change`` per batch call (``bulk_*`` / ``copy_placement``): the title is
+        the first affected entity, ``details.count`` = number of entities changed."""
         pending, self._pending_log = self._pending_log, []
         if self._tenant_log is None or not pending or not changed:
             return
-        titles = [await self.log_entity_title(tenant_id, kind, eid) for kind, eid, _ in pending[:3]]
         await self._publish_log(
             actor,
             tenant_id,
@@ -335,8 +342,6 @@ class CatalogService:
             pending[0][1],
             {"count": changed, "entity_ids": [str(eid) for _, eid, _ in pending], **pending[0][2]},
         )
-        if len(titles) > 1:
-            pass  # titles of several entity types: the payload carries the first entity only
 
     async def log_entity_title(self, tenant_id: UUID, entity_type: str, entity_id: UUID) -> str:
         """Localized title of a catalog entity on the shop default language (``name_i18n``)."""
@@ -1061,6 +1066,10 @@ class CatalogService:
                 "product_placement",
                 placement.id,
                 payload,
+                # A5 (fix-plan 1): the keys are always ``{"prices", "description"?}`` - the verb
+                # cannot be resolved from them; nothing changed -> no tenant log event.
+                log_action="price_change" if prices_changed else "update_description",
+                log=prices_changed or description is not None,
             )
             return placement
 
@@ -1152,6 +1161,9 @@ class CatalogService:
                     {"is_active": flag, "bulk": True},
                 )
             await self.session.flush()
+            # A1 (fix-plan 1): ONE ``bulk_set_active`` event per call (``details.count``).
+            if changed:
+                await self.publish_batch_log(actor, tenant_id, "bulk_set_active", changed=changed)
         if not changed:
             self._noop = True
         return changed
@@ -1207,6 +1219,9 @@ class CatalogService:
                     {"is_active": flag, "bulk": True},
                 )
             await self.session.flush()
+            # A1 (fix-plan 1): ONE ``bulk_set_active`` event per call (``details.count``).
+            if changed:
+                await self.publish_batch_log(actor, tenant_id, "bulk_set_active", changed=changed)
         if not changed:
             self._noop = True
         return changed

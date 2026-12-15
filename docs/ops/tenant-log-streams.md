@@ -31,7 +31,8 @@
    «Сервис-бот логов не настроен». `.env.test` обнуляет ключ (`make env-test`), секция `APP_SECRETS`
    (`ops/scripts/env_role.sh`). Прокси — как у Master Bot (`MASTER_BOT_USE_PROXY` /
    `MASTER_BOT_PROXY_URL`), отдельных ключей нет. После смены токена перезапустить `bot_worker`
-   (консьюмер логинится при каждой доставке) и `master_bot` (тест-отправка).
+   (сессия лог-бота живёт в процессе консьюмера; при отклонённом токене повтор логина — только
+   после рестарта) и `master_bot` (тест-отправка).
 3. Добавить сервис-бота в группу или канал тенанта: в группу — обычным участником с правом
    отправки, в канал — администратором с правом «Пост сообщений», для отправки в темы форума —
    с правом управления темами.
@@ -60,7 +61,14 @@
 3. Консьюмер `app/entrypoints/bot_worker/tenant_logs.py` (подписчик с `AckPolicy.REJECT_ON_ERROR`,
    ACK строго после отправки → **at-least-once**: редкий дубль при краше между send и ACK возможен,
    дедупа нет). Выключенный/удалённый канал → ACK без отправки. Пустой `LOG_BOT_TOKEN` → ACK +
-   `tenant_log_skipped_no_token` (warning раз в час на процесс).
+   `tenant_log_skipped_no_token` (warning раз в час на процесс). **Порядок**: доставки одного
+   потока магазина обрабатываются строго по очереди (`(tenant_id, stream)`-лок — первый `await`
+   доставки). Гарантия действует **внутри одного процесса** `bot_worker` (compose — 1 реплика);
+   при >1 реплике порядок между репликами не гарантируется (competiting consumers). Медиа грузятся
+   из MinIO только после захвата лока, непосредственно перед отправкой.
+5. **Soft-deleted магазин** логи не получает: гейт публикации и доставка пропускают каналы, у
+   которых `tenants.is_deleted = true`; маршрутизация глобальных iam-событий — только по живым
+   магазинам сотрудника.
 4. Текст — на языке тенанта (`tenant_settings.default_language_code`; каталог только `ru`), время
    в часовом поясе тенанта последней строкой каждого сообщения. Схема текстов — в `tenant_logs.py`
    (`render_event`), заголовки потоков — `stream_title` («Клиенты» / «Каталог» / «Операции»).
@@ -83,13 +91,27 @@ per-chat (`asyncio.Lock` FIFO): медленный чат не блокируе�
   сервис-бота, RetryAfter исчерпан) — сообщение переиздаётся в `tenant.logs` с заголовком
   `x-tenant-log-attempt` (+1), оригинал ACK-ается (`NackMessage(requeue=True)` не меняет заголовки);
   3-я неудача → `RejectMessage(requeue=False)` → DLQ (`tenant_log_dead_letter
-  reason=transient_exhausted`). Повтор немедленный; худший случай ≈ 3 × 15 мин до DLQ. Канал **не**
-  выключается.
+  reason=transient_exhausted`). Перед каждым повтором — backoff `min(2·2^attempt, 10)` с
+  (2 / 4 / 8 с; per-task, другие доставки не ждут); худший случай ≈ 3 × 15 мин + 14 с до DLQ.
+  Канал **не** выключается. Транзиентная ошибка внутри авто-выключения (БД/Redis уже после
+  commit выключения) → тоже повтор, не DLQ; при повторе канал уже выключен → ACK без отправки.
 - Невалидный конверт (`v≠1`, неизвестный `stream`/`type`, тип чужого потока) → сразу DLQ
-  (`reason=invalid_envelope`). Прочий `TelegramBadRequest` (ошибка конкретного сообщения) и
-  `TelegramUnauthorizedError` (невалидный токен лог-бота) → DLQ после попыток
-  (`reason=telegram_api_error`), канал не выключается. Неизвестное исключение → `REJECT_ON_ERROR`
-  → DLQ.
+  (`reason=invalid_envelope`). Прочий `TelegramBadRequest` (ошибка конкретного сообщения) → DLQ
+  после попыток (`reason=telegram_api_error`), канал не выключается.
+- **Невалидный токен** (`LOG_BOT_TOKEN` отклонён Telegram — 401 на `get_me`) → состояние «сервис-бот
+  логов не настроен»: каждая доставка ACK-ается без отправки, warning
+  `tenant_log_skipped_misconfigured_token` раз в час на процесс, в DLQ **не** идёт, канал не
+  выключается. Повтор логина — после исправления токена и перезапуска `bot_worker`.
+  `TelegramUnauthorizedError` уже после логина (токен отозван в ходе доставки) → DLQ
+  (`reason=telegram_api_error`).
+- Медиа стока отсутствует в MinIO (`StorageObjectNotFoundError`) → warning `tenant_log_media_missing`,
+  текст отправляется без этого файла (остальные файлы альбома — как есть).
+- **Окно shutdown**: если процесс останавливается между commit авто-выключения канала и личным
+  сообщением админам — уведомление не досылается (повтор видит уже выключенный канал → ACK);
+  состояние канала видно в карточке магазина → «Лог-каналы».
+- Неизвестное исключение → `REJECT_ON_ERROR` → DLQ. Не-JSON тело (без content-type) падает на
+  валидации сигнатуры обработчика (`body: dict`) до его вызова → тот же reject → DLQ
+  (бесконечного redelivery нет).
 
 ## Классификация ошибок и авто-выключение
 
@@ -97,7 +119,8 @@ per-chat (`asyncio.Lock` FIFO): медленный чат не блокируе�
 |---|---|---|
 | `TelegramForbiddenError` (бот исключён, нет прав) | `TenantLogChannelService.disable_by_system` + уведомление админам + ACK | выключен |
 | `TelegramBadRequest` «chat not found» / «message thread not found» | то же | выключен |
-| сеть / сервер / Redis / БД / storage / токен | повтор с attempt-header ≤3 → DLQ | включён |
+| сеть / сервер / Redis / БД / storage | повтор (backoff 2/4/8 с) с attempt-header ≤3 → DLQ | включён |
+| 401 на `get_me` (невалидный токен) | ACK-skip + warning раз/час | включён |
 | RetryAfter | ожидание ≤15 мин → повтор | включён |
 
 Авто-выключение — **только** на permanent-ошибках. Уведомление — личное сообщение через
@@ -114,11 +137,32 @@ Master Bot всем активным держателям `tenants.manage` (ро
 `sendMediaGroup`); иначе полный текст частями (`split_text`, ≤4096) и затем медиа без caption.
 Лишние ключи сверх 10 игнорируются. `message_thread_id` подставляется во все отправки.
 
+## Ручной повтор из DLQ
+
+Сообщения в `tenant.logs.dlq` никто не читает автоматически. После устранения причины (сеть / БД /
+Redis восстановлены, битое медиа исправлено, «плохое» сообщение оценено и исправлено) верните их
+в `tenant.logs` любым способом — повтор безопасен (at-least-once, возможен редкий дубль):
+
+1. **Management UI** (RabbitMQ): Queues → `tenant.logs.dlq` → «Move messages» → назначение
+   `tenant.logs` (выполняется shovel-плагином; в образе включён). Для одного сообщения —
+   «Get message» → «Publish message» в `tenant.logs` с тем же payload и заголовками.
+2. **CLI**: `rabbitmqadmin --host 127.0.0.1 --port <mgmt-порт> --username <user> --password <pass>
+   move queue source=tenant.logs.dlq destination=tenant.logs` (все сообщения, заголовки сохраняются).
+3. **Shovel**: динамический shovel `tenant.logs.dlq → tenant.logs` (`rabbitmq_shovel`, `src-uri` /
+   `dest-uri`), удалить после опустошения.
+
+Заголовок `x-tenant-log-attempt` сохраняется при перемещении: сообщение, попавшее в DLQ по
+`transient_exhausted` (attempt = 2), при повторе уйдёт в DLQ уже со следующей транзиентной ошибки.
+Если нужна полная серия попыток — перед повтором опубликуйте сообщение без этого заголовка
+(способ 1, «Publish message»). Отдельный инструмент повтора — не реализуется (follow-up).
+
 ## Наблюдаемость
 
-structlog-события (`bot_worker`): `tenant_log_sent` (info), `tenant_log_skipped_disabled` (debug),
-`tenant_log_skipped_no_token` (warning, раз/час), `tenant_log_retry_after_wait` (info),
-`tenant_log_requeue_transient` (warning), `tenant_log_dead_letter` (error),
+structlog-события (`bot_worker`): `tenant_log_sent` (info; message_id, traceparent),
+`tenant_log_skipped_disabled` (debug), `tenant_log_skipped_no_token` (warning, раз/час),
+`tenant_log_skipped_misconfigured_token` (warning, раз/час), `tenant_log_media_missing` (warning),
+`tenant_log_retry_after_wait` (info), `tenant_log_requeue_transient` (warning; backoff),
+`tenant_log_dead_letter` (error; message_id, traceparent),
 `tenant_log_channel_disabled` (error; reason, changed, holders), `tenant_log_admin_notify_failed`
 (warning). Master Bot («Тестовая отправка»): `tenant_log_test_sent` (info),
 `tenant_log_test_send_failed` (warning; только тип ошибки, без текста сообщения). Payload событий
@@ -133,7 +177,7 @@ structlog-события (`bot_worker`): `tenant_log_sent` (info), `tenant_log_s
 
 Константы консьюмера (`tenant_logs.py`): `TENANT_LOG_CHAT_LIMIT_PER_MINUTE=15`,
 `RETRY_AFTER_SINGLE_WAIT=120 с`, `RETRY_AFTER_TOTAL_WAIT=900 с`, `TRANSIENT_MAX_ATTEMPTS=3`,
-`MEDIA_MAX=10`. Смежные документы: `docs/ops/bot-runtime.md` (параметры, прокси Master Bot).
+`MEDIA_MAX=10`, backoff повтора `min(2·2^attempt, 10) с`. Смежные документы: `docs/ops/bot-runtime.md` (параметры, прокси Master Bot).
 
 ## Устранение проблем
 

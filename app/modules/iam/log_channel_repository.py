@@ -11,7 +11,7 @@ import uuid
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.iam.models import TenantLogChannel
+from app.modules.iam.models import Tenant, TenantLogChannel
 
 __all__ = ["TenantLogChannelRepository"]
 
@@ -47,11 +47,17 @@ class TenantLogChannelRepository:
         return list((await self._session.scalars(stmt)).all())
 
     async def get_enabled(self, tenant_id: uuid.UUID, stream: str) -> TenantLogChannel | None:
-        """The channel only when it is switched on (the delivery side skips disabled ones)."""
-        stmt = select(TenantLogChannel).where(
-            TenantLogChannel.tenant_id == tenant_id,
-            TenantLogChannel.stream == stream,
-            TenantLogChannel.is_enabled.is_(True),
+        """The channel only when it is switched on AND the tenant is not soft-deleted
+        (the delivery side skips disabled channels and deleted shops - B6)."""
+        stmt = (
+            select(TenantLogChannel)
+            .join(Tenant, Tenant.id == TenantLogChannel.tenant_id)
+            .where(
+                TenantLogChannel.tenant_id == tenant_id,
+                TenantLogChannel.stream == stream,
+                TenantLogChannel.is_enabled.is_(True),
+                Tenant.is_deleted.is_(False),
+            )
         )
         return (await self._session.scalars(stmt)).one_or_none()
 

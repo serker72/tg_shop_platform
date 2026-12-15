@@ -247,9 +247,15 @@ async def test_topup_source_payload_provider_and_optional_txid() -> None:
         "currency": "USD",
         "balance_after": "12.00",
     }
-    await service._publish_topup_log(_ns(**{**vars(payment), "txid": "0xabc"}), 1)
+    # fix-plan 1 (txid): the on-chain id is ``external_id`` of a BINANCE deposit only.
+    await service._publish_topup_log(
+        _ns(**{**vars(payment), "provider": "binance", "external_id": "0xabc"}), 1
+    )
     assert rec.last["payload"]["txid"] == "0xabc"
     assert rec.last["payload"]["balance_after"] == "1"
+    await service._publish_topup_log(_ns(**{**vars(payment), "external_id": "0xabc"}), 2)
+    assert "txid" not in rec.last["payload"]  # a non-Binance provider has no txid
+    assert rec.last["payload"]["balance_after"] == "2"
     # Gate False is a normal path (no enabled channel): nothing raised, nothing logged.
     gate = _rec(result=False)
     service = TopupService(_fake(), outbox=_ns(), audit=_AUDIT, tenant_log=gate)
@@ -633,6 +639,156 @@ async def test_mailing_finished_payload_same_tx_and_lost_claim_skip() -> None:
 
 
 # --- production wiring: every touched service gets a REAL publisher -------------------------
+
+
+async def test_publish_log_uses_pre_resolved_tenants_for_user_delete() -> None:
+    """A2 (fix-plan 1): ``iam.user.delete`` passes the shops resolved BEFORE the assignments
+    are removed - one ``staff_change/remove`` per shop, no lookup at publish time."""
+    from unittest.mock import AsyncMock
+
+    rec = _rec()
+    first, second = uuid4(), uuid4()
+    service = _iam_service(rec, _fake(execute=("staff", 777)))
+    service._log_tenants = AsyncMock(side_effect=AssertionError("must not be looked up again"))
+    event_type, verb = _LOG_EVENTS["iam.user.delete"]
+    await service._publish_log(
+        event_type,
+        verb,
+        actor_telegram_id=ACTOR,
+        entity_type="user",
+        entity_id=uuid4(),
+        tenant_id=None,
+        before={},
+        after={"is_deleted": True},
+        log_tenants=[first, second],
+    )
+    assert [c["tenant_id"] for c in rec.calls] == [first, second]
+    assert all(
+        c["event_type"] is TenantLogEventType.STAFF_CHANGE and c["payload"]["action"] == "remove"
+        for c in rec.calls
+    )
+
+
+async def test_bulk_set_active_publishes_one_event_per_call() -> None:
+    """A1 (fix-plan 1): ``bulk_set_products_active`` -> ONE ``bulk_set_active`` event with
+    ``details.count`` / ``is_active``; nothing changed -> no event."""
+    from unittest.mock import AsyncMock
+
+    product_id, other_id = uuid4(), uuid4()
+    titles = {product_id: _ns(name_i18n={"ru": "Ключ"}), other_id: None}
+    session = _fake(scalars=["ru"], execute=(None, ACTOR), get=lambda _m, i: titles.get(i))
+    session.flush = AsyncMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+    products = [_ns(id=product_id, is_active=True), _ns(id=other_id, is_active=False)]
+
+    rec = _rec()
+    service = _catalog(rec, session)
+    service._bulk_products = AsyncMock(return_value=products)
+    changed = await service.bulk_set_products_active(
+        ACTOR, TENANT, [p.id for p in products], flag=True
+    )
+    assert changed == 1 and len(rec.calls) == 1 and service._pending_log == []
+    call = rec.last
+    assert call["payload"]["action"] == "bulk_set_active"
+    assert call["payload"]["entity_type"] == "product"
+    assert call["payload"]["entity_id"] == str(other_id)
+    assert call["payload"]["details"]["count"] == 1
+    assert call["payload"]["details"]["is_active"] is True
+    assert "bulk" not in call["payload"]["details"]
+
+    rec2 = _rec()
+    service2 = _catalog(rec2, session)
+    service2._bulk_products = AsyncMock(return_value=products)
+    assert (
+        await service2.bulk_set_products_active(ACTOR, TENANT, [p.id for p in products], flag=True)
+        == 0
+    )
+    assert rec2.calls == []
+
+
+async def test_placement_audit_verb_is_explicit_and_unresolved_payload_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A5 (fix-plan 1): a description-only placement change is ``update_description``; a change
+    without differences publishes nothing (``log=False``); an unmapped payload warns."""
+    from unittest.mock import Mock
+
+    import app.modules.catalog.service as catalog_service_mod
+
+    placement_id = uuid4()
+    titles = {placement_id: _ns(name_i18n={"ru": "Ключ"})}
+    service = _catalog(
+        _rec(), _fake(scalars=["ru"], execute=(None, ACTOR), get=lambda _m, i: titles.get(i))
+    )
+    await service._audit(
+        ACTOR,
+        TENANT,
+        "product_change",
+        "product",
+        placement_id,
+        {"prices": {"rub": "1.00"}, "description": True},
+        log_action="update_description",
+    )
+    assert service._tenant_log.last["payload"]["action"] == "update_description"
+    assert service._tenant_log.last["payload"]["details"] == {
+        "prices": {"rub": "1.00"},
+        "description": True,
+    }
+    before = len(service._tenant_log.calls)
+    await service._audit(
+        ACTOR,
+        TENANT,
+        "product_change",
+        "product",
+        placement_id,
+        {"prices": {"rub": "1.00"}},
+        log_action="update_description",
+        log=False,
+    )
+    assert len(service._tenant_log.calls) == before
+    fake_log = Mock()
+    monkeypatch.setattr(catalog_service_mod, "_log", fake_log)
+    await service._audit(ACTOR, TENANT, "product_change", "product", uuid4(), {"mystery": 1})
+    fake_log.warning.assert_called_once()
+    assert fake_log.warning.call_args.args[0] == "catalog_log_verb_unresolved"
+    assert len(service._tenant_log.calls) == before
+
+
+def test_every_catalog_audit_call_site_resolves_a_log_verb() -> None:
+    """A5: every ``self._audit(...)`` call of :class:`CatalogService` passes ``log_action`` (or a
+    non-literal payload requires it); a literal payload must map to a verb - nothing silent."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(CatalogService))
+    unresolved: list[str] = []
+    calls = 0
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_audit"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "self"
+        ):
+            continue
+        calls += 1
+        keywords = {keyword.arg for keyword in node.keywords}
+        if "log_action" in keywords:
+            continue
+        payload = node.args[5] if len(node.args) > 5 else None
+        keys = None
+        if isinstance(payload, ast.Dict):
+            keys = frozenset(
+                key.value
+                for key in payload.keys
+                if isinstance(key, ast.Constant) and isinstance(key.value, str)
+            ) - {"bulk"}
+        if keys is None or keys not in _CATALOG_LOG_VERBS:
+            unresolved.append(f"line {node.lineno}: keywords={sorted(str(k) for k in keywords)}")
+    assert calls > 10
+    assert not unresolved, unresolved
 
 
 def _assert_real(service: Any, outbox: Any) -> None:

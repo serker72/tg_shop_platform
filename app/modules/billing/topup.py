@@ -293,7 +293,9 @@ class TopupService:
             "currency": payment.currency,
             "balance_after": str(balance),
         }
-        txid = getattr(payment, "txid", None)
+        # Binance deposits are identified by the on-chain transaction id (``external_id``);
+        # other providers have no txid -> the field is omitted (fix-plan 1, ``txid``).
+        txid = payment.external_id if payment.provider == "binance" else None
         if txid:
             payload["txid"] = str(txid)
         await self._tenant_log.publish(

@@ -18,16 +18,20 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramUnauthorizedError,
 )
 from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo
 from faststream import AckPolicy
 from faststream.exceptions import RejectMessage
 from faststream.rabbit import RabbitBroker, TestRabbitBroker
 from pydantic import SecretStr
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from structlog.testing import capture_logs
 
 from app.entrypoints.bot_worker import tenant_logs as consumer
 from app.entrypoints.bot_worker.rate_limit import MailingRateLimiter, SlidingWindowRateLimiter
+from app.shared_kernel.domain.storage import StorageObjectNotFoundError
 from app.shared_kernel.infrastructure.tenant_log_events import (
     TENANT_LOG_QUEUE,
     LogStream,
@@ -155,7 +159,7 @@ def _register(
     monkeypatch.setattr(consumer, "_enabled_channel", enabled)
     monkeypatch.setattr(consumer, "_render_context", context)
     broker = _FakeBroker()
-    handle = consumer.register_tenant_log_consumer(
+    registered = consumer.register_tenant_log_consumer(
         broker,  # type: ignore[arg-type]
         session_factory=lambda: _SessionCtx(session),  # type: ignore[arg-type]
         storage=storage if storage is not None else AsyncMock(),
@@ -164,7 +168,12 @@ def _register(
         bot_factory=factory,
     )
     return SimpleNamespace(
-        handle=handle, broker=broker, bot=fake_bot, channels=channels, session=session
+        handle=registered.handle,
+        aclose=registered.aclose,
+        broker=broker,
+        bot=fake_bot,
+        channels=channels,
+        session=session,
     )
 
 
@@ -589,7 +598,7 @@ async def test_retry_after_exhausted_requeues_with_attempt_header(
     body = _envelope()
     with capture_logs() as logs:
         await h.handle(body, _message())
-    assert sleeps == [120.0]
+    assert sleeps == [120.0, 2.0]  # the RetryAfter wait, then the transient backoff (B2)
     assert h.broker.published == [
         {
             "body": body,
@@ -607,6 +616,7 @@ async def test_network_error_requeues_with_incremented_attempt(
     h = _register(monkeypatch)
     h.channels[TENANT] = _channel()
     h.bot.send_message.side_effect = TelegramNetworkError(Mock(), "connection reset")
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())  # B2 backoff
     with capture_logs() as logs:
         await h.handle(_envelope(), _message(attempt=1))
     assert h.broker.published[0]["headers"][consumer.ATTEMPT_HEADER] == "2"
@@ -641,6 +651,7 @@ async def test_failed_requeue_publish_falls_back_to_plain_nack(
         raise ConnectionError("rabbit down")
 
     h.broker.publish = broken_publish
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())  # B2 backoff
     from faststream.exceptions import NackMessage
 
     with pytest.raises(NackMessage) as nacked:
@@ -887,3 +898,316 @@ async def test_di_flat_payload_reaches_handler(monkeypatch: pytest.MonkeyPatch) 
             await asyncio.sleep(0.02)
     h.bot.send_message.assert_awaited_once()
     assert h.bot.send_message.await_args.args[0] == -1001
+
+
+# --- fix-plan 1: FIFO lock, login order, 401, disable transient, backoff, media ------------
+
+
+def _register_custom(monkeypatch: pytest.MonkeyPatch, factory: Any) -> tuple[Any, _FakeBroker]:
+    """The production ``register_tenant_log_consumer`` with a custom ``bot_factory``."""
+
+    async def enabled(session: Any, tenant_id: UUID, stream: LogStream) -> Any:
+        return _channel()
+
+    async def context(session: Any, tenant_id: UUID) -> tuple[str, str]:
+        return "ru", "UTC"
+
+    monkeypatch.setattr(consumer, "_enabled_channel", enabled)
+    monkeypatch.setattr(consumer, "_render_context", context)
+    broker = _FakeBroker()
+    registered = consumer.register_tenant_log_consumer(
+        broker,  # type: ignore[arg-type]
+        session_factory=lambda: _SessionCtx(AsyncMock()),  # type: ignore[arg-type]
+        storage=AsyncMock(),
+        redis=_redis(),
+        settings=_settings(),
+        bot_factory=factory,
+    )
+    return registered, broker
+
+
+async def test_stream_lock_is_first_await_and_keeps_fifo_without_interleaving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B4: three concurrent deliveries of ONE stream are sent in arrival order, never
+    interleaved (the ``(tenant_id, stream)`` lock is the first await of ``deliver``)."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    sends: list[str] = []
+    active = 0
+    max_active = 0
+
+    async def send_message(chat_id: int, text: str, **kwargs: Any) -> None:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        sends.append(text)
+        await asyncio.sleep(0.02)
+        active -= 1
+
+    h.bot.send_message.side_effect = send_message
+    bodies = [_envelope(payload={**PURCHASE, "purchase_number": number}) for number in (1, 2, 3)]
+    await asyncio.gather(*(h.handle(body, _message()) for body in bodies))
+    assert [text.split("\n", 1)[0] for text in sends] == [
+        "🛒 Покупка #1",
+        "🛒 Покупка #2",
+        "🛒 Покупка #3",
+    ]
+    assert max_active == 1
+
+
+async def test_media_is_loaded_inside_the_stream_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B1: the stock media bytes are read from the storage only AFTER the stream lock is taken
+    (a delivery waiting for the lock loads nothing)."""
+    storage = AsyncMock()
+    loads: list[str] = []
+    snapshots: list[list[str]] = []
+
+    async def get(key: str) -> bytes:
+        loads.append(key)
+        return b"img:" + key.encode()
+
+    storage.get.side_effect = get
+    h = _register(monkeypatch, storage=storage)
+    h.channels[TENANT] = _channel()
+
+    async def send_media_group(chat_id: int, inputs: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(0.05)  # the second delivery waits for the lock meanwhile
+        snapshots.append(list(loads))
+
+    h.bot.send_media_group.side_effect = send_media_group
+
+    def body(prefix: str) -> dict[str, Any]:
+        payload = {
+            "product_title": "Ключ",
+            "items_count": 1,
+            "media_keys": [f"{prefix}/1.jpg", f"{prefix}/2.jpg"],
+        }
+        return _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload)
+
+    await asyncio.gather(h.handle(body("first"), _message()), h.handle(body("second"), _message()))
+    assert snapshots == [
+        ["first/1.jpg", "first/2.jpg"],
+        ["first/1.jpg", "first/2.jpg", "second/1.jpg", "second/2.jpg"],
+    ]
+
+
+async def test_log_bot_login_precedes_the_db_session_and_retry_after_requeues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A4/A8: ``log_bot.get()`` runs BEFORE the session is opened; ``TelegramRetryAfter`` raised
+    by the login follows the transient policy (backoff + requeue, attempt +1)."""
+    order: list[str] = []
+
+    class _Session(_SessionCtx):
+        async def __aenter__(self) -> Any:
+            order.append("session")
+            return await super().__aenter__()
+
+    bot = AsyncMock()
+
+    async def factory(settings: Any) -> Any:
+        order.append("bot")
+        return bot
+
+    async def enabled(session: Any, tenant_id: UUID, stream: LogStream) -> Any:
+        return _channel()
+
+    async def context(session: Any, tenant_id: UUID) -> tuple[str, str]:
+        return "ru", "UTC"
+
+    monkeypatch.setattr(consumer, "_enabled_channel", enabled)
+    monkeypatch.setattr(consumer, "_render_context", context)
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    broker = _FakeBroker()
+    common: dict[str, Any] = dict(
+        session_factory=lambda: _Session(AsyncMock()),
+        storage=AsyncMock(),
+        redis=_redis(),
+        settings=_settings(),
+    )
+    registered = consumer.register_tenant_log_consumer(
+        broker,  # type: ignore[arg-type]
+        bot_factory=factory,
+        **common,
+    )
+    await registered.handle(_envelope(), _message())
+    assert order == ["bot", "session"]
+    assert bot.send_message.await_count == 1 and broker.published == []
+
+    login = AsyncMock(side_effect=TelegramRetryAfter(Mock(), "flood", 3))
+    registered = consumer.register_tenant_log_consumer(
+        broker,  # type: ignore[arg-type]
+        bot_factory=login,
+        **common,
+    )
+    await registered.handle(_envelope(), _message())
+    assert order == ["bot", "session"]  # the login failed: no session was opened
+    assert broker.published[0]["headers"][consumer.ATTEMPT_HEADER] == "1"
+    assert sleep.await_args_list[0].args[0] == 2.0  # the B2 backoff before the re-publish
+
+
+async def test_unauthorized_log_bot_token_is_acked_with_hourly_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B7: a 401 on ``get_me`` = "the log bot is not configured": ACK-skip + one warning per
+    hour, the login is not repeated per delivery, nothing is dead-lettered."""
+    login = AsyncMock(side_effect=TelegramUnauthorizedError(Mock(), "Unauthorized"))
+    registered, broker = _register_custom(monkeypatch, login)
+    with capture_logs() as logs:
+        await registered.handle(_envelope(), _message())
+        await registered.handle(_envelope(), _message())
+    warnings = [e for e in logs if e["event"] == "tenant_log_skipped_misconfigured_token"]
+    assert len(warnings) == 1
+    assert login.await_count == 1
+    assert broker.published == []
+    assert not any(e["event"] == "tenant_log_dead_letter" for e in logs)
+
+
+async def test_transient_failure_inside_disable_is_requeued_not_dead_lettered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A3: the channel is switched off already; a DB failure of the notification path is
+    requeued with the attempt header instead of a dead letter."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    h.bot.send_message.side_effect = TelegramForbiddenError(Mock(), "Forbidden: bot kicked")
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    class _Service:
+        def __init__(self, session: Any) -> None:
+            pass
+
+        async def disable_by_system(self, tenant_id: UUID, stream: str, reason: str) -> None:
+            raise SQLAlchemyError("db down")
+
+    monkeypatch.setattr(consumer, "TenantLogChannelService", _Service)
+    body = _envelope()
+    with capture_logs() as logs:
+        await h.handle(body, _message())
+    assert h.broker.published[0]["body"] is body
+    assert h.broker.published[0]["headers"][consumer.ATTEMPT_HEADER] == "1"
+    assert any(e["event"] == "tenant_log_requeue_transient" for e in logs)
+    assert not any(
+        e["event"] in ("tenant_log_channel_disabled", "tenant_log_dead_letter") for e in logs
+    )
+
+
+async def test_holder_permission_check_redis_error_skips_the_holder() -> None:
+    """A3: a Redis error on ONE holder check is a warning + the holder is skipped."""
+    session = AsyncMock()
+    session.scalar.return_value = 7  # the ``admin`` role id
+    session.scalars.side_effect = [[111, 222], []]  # role holders, superusers
+    permissions = AsyncMock()
+    permissions.check.side_effect = [RedisError("redis down"), SimpleNamespace(allowed=True)]
+    with capture_logs() as logs:
+        assert await consumer._manage_holders(session, permissions) == [222]
+    assert [e["event"] for e in logs if e["event"] == "tenant_log_holder_check_failed"] == [
+        "tenant_log_holder_check_failed"
+    ]
+
+
+@pytest.mark.parametrize(("attempt", "expected"), [(None, 2.0), (1, 4.0)])
+async def test_transient_requeue_backs_off_before_republish(
+    monkeypatch: pytest.MonkeyPatch, attempt: int | None, expected: float
+) -> None:
+    """B2: ``sleep(min(2 * 2 ** attempts, 10))`` per task before the transient re-publish."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    h.bot.send_message.side_effect = TelegramNetworkError(Mock(), "connection reset")
+    with capture_logs() as logs:
+        await h.handle(_envelope(), _message(attempt))
+    assert sleeps == [expected]
+    assert [e["backoff"] for e in logs if e["event"] == "tenant_log_requeue_transient"] == [
+        expected
+    ]
+    assert h.broker.published[0]["headers"][consumer.ATTEMPT_HEADER] == str((attempt or 0) + 1)
+
+
+async def test_missing_stock_media_is_sent_as_text_without_media(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B5: ``StorageObjectNotFoundError`` -> warning + the text without the media."""
+    storage = AsyncMock()
+    storage.get.side_effect = StorageObjectNotFoundError("object missing")
+    h = _register(monkeypatch, storage=storage)
+    h.channels[TENANT] = _channel()
+    payload = {"product_title": "Ключ", "items_count": 1, "media_keys": ["k/1.jpg"]}
+    with capture_logs() as logs:
+        await h.handle(
+            _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), _message()
+        )
+    assert [e["event"] for e in logs if e["event"] == "tenant_log_media_missing"] == [
+        "tenant_log_media_missing"
+    ]
+    h.bot.send_message.assert_awaited_once()
+    assert "📥 Загрузка стока" in h.bot.send_message.await_args.args[1]
+    h.bot.send_media_group.assert_not_awaited()
+    h.bot.send_photo.assert_not_awaited()
+
+
+async def test_log_bot_session_aclose_is_idempotent_and_reopens() -> None:
+    """A7/B9: ``aclose`` closes the session once, is safe to repeat, ``get`` reopens."""
+    bot = SimpleNamespace(session=SimpleNamespace(close=AsyncMock()))
+    factory = AsyncMock(return_value=bot)
+    session = consumer._LogBotSession(factory, _settings())
+    assert await session.get() is bot
+    await session.aclose()
+    await session.aclose()
+    assert bot.session.close.await_count == 1
+    assert await session.get() is bot
+    assert factory.await_count == 2
+
+
+async def test_sent_and_dead_letter_logs_carry_message_id_and_traceparent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B10: ``message_id`` + ``traceparent`` on ``tenant_log_sent`` and the dead letters."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    message = SimpleNamespace(headers={"traceparent": "00-abc-def-01"}, message_id="amqp-1")
+    with capture_logs() as logs:
+        await h.handle(_envelope(), message)
+        with pytest.raises(RejectMessage):
+            await h.handle({"v": 2}, message)
+    sent = next(e for e in logs if e["event"] == "tenant_log_sent")
+    dead = next(e for e in logs if e["event"] == "tenant_log_dead_letter")
+    assert (sent["message_id"], sent["traceparent"]) == ("amqp-1", "00-abc-def-01")
+    assert (dead["message_id"], dead["traceparent"], dead["reason"]) == (
+        "amqp-1",
+        "00-abc-def-01",
+        "invalid_envelope",
+    )
+    assert "payload" not in sent and "payload" not in dead
+
+
+async def test_retry_after_decreasing_sequence_fits_within_total_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B3 (optional): a real RetryAfter sequence decreases 899 -> 59: 7 x 120 s + 60 s = 900 s,
+    the send succeeds on the 8th call, nothing is requeued."""
+    h = _register(monkeypatch)
+    h.channels[TENANT] = _channel()
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    h.bot.send_message.side_effect = [
+        *(TelegramRetryAfter(Mock(), "flood", value) for value in range(899, 0, -120)),
+        Mock(),
+    ]
+    with capture_logs() as logs:
+        await h.handle(_envelope(), _message())
+    assert sleeps == [120.0] * 7 + [60.0]
+    assert sum(sleeps) == 900.0
+    assert h.broker.published == []
+    assert any(e["event"] == "tenant_log_sent" for e in logs)

@@ -504,6 +504,7 @@ class _AdminService:
         tenant_id: UUID | None = None,
         before: Mapping[str, Any] | None = None,
         after: Mapping[str, Any] | None = None,
+        log_tenants: list[UUID] | None = None,
     ) -> None:
         payload = {"before": _jsonable(before), "after": _jsonable(after)}
         await self._audit_logger.record(
@@ -531,6 +532,7 @@ class _AdminService:
             tenant_id=tenant_id,
             before=payload["before"],
             after=payload["after"],
+            log_tenants=log_tenants,
         )
 
     async def _log_tenants(
@@ -546,14 +548,16 @@ class _AdminService:
         if entity_type == "user":
             rows = await self._session.scalars(
                 select(TenantModerator.tenant_id)
-                .where(TenantModerator.user_id == entity_id)
+                .join(Tenant, Tenant.id == TenantModerator.tenant_id)
+                .where(TenantModerator.user_id == entity_id, Tenant.is_deleted.is_(False))
                 .distinct()
             )
         elif entity_type == "role":
             rows = await self._session.scalars(
                 select(TenantModerator.tenant_id)
                 .join(UserRole, UserRole.user_id == TenantModerator.user_id)
-                .where(UserRole.role_id == entity_id)
+                .join(Tenant, Tenant.id == TenantModerator.tenant_id)
+                .where(UserRole.role_id == entity_id, Tenant.is_deleted.is_(False))
                 .distinct()
             )
         else:
@@ -584,13 +588,20 @@ class _AdminService:
         tenant_id: UUID | None,
         before: Mapping[str, Any] | None,
         after: Mapping[str, Any] | None,
+        log_tenants: list[UUID] | None = None,
     ) -> None:
         """Append ``settings_change`` / ``role_change`` / ``staff_change`` to ``tenant.logs``
         inside the caller's transaction; one event per affected shop (unique key each).
         """
         if self._tenant_log is None:
             return
-        tenants = await self._log_tenants(entity_type, entity_id, tenant_id)
+        # A2 (fix-plan 1): ``iam.user.delete`` removes the ``tenant_moderators`` rows BEFORE the
+        # audit - such callers resolve the shops first and pass them in.
+        tenants = (
+            log_tenants
+            if log_tenants is not None
+            else await self._log_tenants(entity_type, entity_id, tenant_id)
+        )
         if not tenants:
             return
         actor_display = await self._log_person(telegram_id=actor_telegram_id, user_id=None)
@@ -1113,6 +1124,8 @@ class UserAdminService(_AdminService):
             ensure_not_self(actor, user)
             ensure_superuser_protected(actor, user)
             before = _user_state(user)
+            # A2: the shops are resolved BEFORE the assignments are physically removed.
+            log_tenants = await self._log_tenants("user", user.id, None)
             removed = await self._repo.delete_user_assignments(user.id)
             await BaseRepository(self._session, User).soft_delete(user)
             await self._audit(
@@ -1122,6 +1135,7 @@ class UserAdminService(_AdminService):
                 entity_id=user.id,
                 before=before,
                 after={**_user_state(user), "removed": removed},
+                log_tenants=log_tenants,
             )
         await self._invalidate([telegram_user_id])
 

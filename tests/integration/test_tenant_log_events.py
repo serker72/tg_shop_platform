@@ -13,13 +13,14 @@ from faststream.rabbit import RabbitMessage, RabbitQueue
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.core.config import Settings
 from app.core.observability.broker import build_rabbit_broker
 from app.entrypoints.bot_worker.tenant_logs import TENANT_LOG_QUEUE_ARGUMENTS
 from app.modules.iam.cache import PermissionCache
+from app.modules.iam.log_channel_repository import TenantLogChannelRepository
 from app.modules.iam.log_channel_service import (
     INVALID_CHAT_ID,
     INVALID_LOG_STREAM,
@@ -307,3 +308,52 @@ async def test_log_channel_service_lifecycle(
         assert missing.value.code == LOG_CHANNEL_NOT_FOUND
         with pytest.raises(PermissionDeniedError):
             await service.set_channel(stranger_id, tenant_id, "ops", CHAT_ID)
+
+
+async def test_soft_deleted_tenant_keeps_channel_but_publishes_and_delivers_nothing(
+    engine: AsyncEngine, clean_db: AsyncEngine
+) -> None:
+    """B6 (fix-plan 1): a soft-deleted shop keeps its enabled channel row, but the publisher
+    gate returns ``False`` and the delivery lookup (``get_enabled``) returns ``None``."""
+    publisher = TenantLogPublisher(build_outbox_broker(engine))
+    key = tenant_log_idempotency_key(TenantLogEventType.PURCHASE, uuid.uuid4())
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        tenant = await _new_tenant(session)
+        session.add(
+            TenantLogChannel(tenant_id=tenant.id, stream=LogStream.CLIENTS.value, chat_id=CHAT_ID)
+        )
+        await session.commit()
+        assert (
+            await publisher.publish(
+                session,
+                tenant_id=tenant.id,
+                stream=LogStream.CLIENTS,
+                event_type=TenantLogEventType.PURCHASE,
+                payload={},
+                idempotency_key=key,
+            )
+            is True
+        )
+        assert (
+            await TenantLogChannelRepository(session).get_enabled(tenant.id, "clients") is not None
+        )
+        await session.execute(update(Tenant).where(Tenant.id == tenant.id).values(is_deleted=True))
+        await session.commit()
+        assert (
+            await publisher.publish(
+                session,
+                tenant_id=tenant.id,
+                stream=LogStream.CLIENTS,
+                event_type=TenantLogEventType.PURCHASE,
+                payload={},
+                idempotency_key=f"{key}:deleted",
+            )
+            is False
+        )
+        assert await TenantLogChannelRepository(session).get_enabled(tenant.id, "clients") is None
+    try:
+        assert await _outbox_rows(engine, key) == 1  # the event of the LIVE shop only
+        assert await _outbox_rows(engine, f"{key}:deleted") == 0
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(outbox_messages.delete().where(outbox_messages.c.timer_id == key))
