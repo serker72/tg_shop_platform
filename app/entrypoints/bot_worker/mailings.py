@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.i18n import DEFAULT_LOCALE, I18N_DOMAIN, LOCALES_DIR
+from app.entrypoints.bot_worker.rate_limit import MailingRateLimiter as MailingRateLimiter
 from app.modules.bot_manager.models import Bot as ShopBot
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.modules.iam.models import TenantSettings, User
@@ -109,52 +110,8 @@ class _Customer(Protocol):
     def telegram_user_id(self) -> int: ...
 
 
-class MailingRateLimiter:
-    """Distributed sliding-window per-bot rate (R2-a, atomic Lua, pattern redis_scripts).
-
-    One sorted set per ``telegram_bot_id`` shared by every replica: ZREMRANGEBYSCORE drops
-    entries older than the window, ZCARD counts the rest; under the limit the send is
-    recorded (ZADD), otherwise the script returns the wait until the oldest entry leaves
-    the window. Atomic - no read/modify race between replicas. Redis errors propagate and
-    follow the transient policy. The window allows a short burst up to the limit; the
-    sustained rate stays at ``MAILING_RATE_PER_SECOND`` (headroom below Telegram ~30/s).
-    """
-
-    _LUA: Final = (
-        "local key = KEYS[1] "
-        "local now = tonumber(ARGV[1]) "
-        "local window = tonumber(ARGV[2]) "
-        "local limit = tonumber(ARGV[3]) "
-        "redis.call('ZREMRANGEBYSCORE', key, 0, now - window) "
-        "local count = redis.call('ZCARD', key) "
-        "if count >= limit then "
-        "  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES') "
-        "  return math.ceil((tonumber(oldest[2]) + window - now) * 1000) "
-        "end "
-        "redis.call('ZADD', key, now, ARGV[4]) "
-        "redis.call('PEXPIRE', key, math.ceil(window * 1000) + 1000) "
-        "return 0"
-    )
-
-    def __init__(self, redis: Redis, rate_per_second: int, *, window_seconds: float = 1.0) -> None:
-        self._script = redis.register_script(self._LUA)
-        self._rate = rate_per_second
-        self._window = window_seconds
-
-    async def acquire(self, telegram_bot_id: int) -> None:
-        while True:
-            now = time.time()
-            # Lua number returns are truncated to integers by Redis: the script returns
-            # the wait in whole milliseconds, converted back to seconds here.
-            delay_ms = await self._script(
-                keys=[f"ml:rate:{telegram_bot_id}"],
-                args=[now, self._window, self._rate, f"{now}:{uuid4().hex}"],
-            )
-            delay = float(delay_ms) / 1000.0
-            if delay <= 0:
-                return
-            await asyncio.sleep(min(delay, self._window) + 0.005)
-
+#: Per-bot sliding-window limiter of the delivery (R2-a) lives in ``rate_limit.py`` since
+#: tenant-log-streams W3 (``tokens`` for albums); the mailings behaviour is unchanged.
 
 #: task-10 p.2: catalog buttons reuse the storefront ``sf:`` callback contract.
 _CATALOG_CALLBACKS: Final[dict[str, str]] = {

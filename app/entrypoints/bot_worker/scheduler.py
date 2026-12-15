@@ -34,7 +34,10 @@ from app.entrypoints.bot_worker.mailings import (
     declare_mailing_topology,
     register_mailing_consumer,
 )
-from app.entrypoints.bot_worker.tenant_logs import declare_tenant_log_topology
+from app.entrypoints.bot_worker.tenant_logs import (
+    declare_tenant_log_topology,
+    register_tenant_log_consumer,
+)
 from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
 from app.modules.billing.tasks import register_billing_tasks
 from app.modules.bot_manager.commands import BOT_COMMAND_EXCHANGE, BOT_COMMAND_FANOUT
@@ -176,9 +179,17 @@ async def scheduler_component(
         # broker.start() and NOT gated by bot_runtime (same rule as mailings).
         await declare_billing_topology(broker)
         register_billing_consumer(broker, session_factory=session_factory, settings=settings)
-        # Tenant log streams (milestone III, W1): durable queue + DLQ declared before
-        # broker.start(); the consumer arrives with W3 (not gated by bot_runtime either).
+        # Tenant log streams (milestone III, W1/W3): durable queue + DLQ declared before
+        # broker.start(); the consumer is not gated by bot_runtime either.
         await declare_tenant_log_topology(broker)
+        # (W3) per-chat limiter, RetryAfter wait, permanent-error auto-disable of the channel.
+        register_tenant_log_consumer(
+            broker,
+            session_factory=session_factory,
+            storage=await ctx.container.get(StorageService),
+            redis=redis,
+            settings=settings,
+        )
         relay = SharedOutboxRelay(
             outbox_broker=outbox_broker,
             rabbit_broker=broker,

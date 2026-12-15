@@ -217,6 +217,7 @@ async def test_scheduler_component_runs_without_runtime_adapter(
                 "billing_topology",
                 "billing_consumer",
                 "tenant_log_topology",
+                "tenant_log_consumer",
             ]
 
         async def start(self) -> None:
@@ -246,6 +247,12 @@ async def test_scheduler_component_runs_without_runtime_adapter(
 
     monkeypatch.setattr(component_mod, "declare_tenant_log_topology", declare_tenant_logs)
     monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
+
+    def register_tenant_logs(*args: Any, **kwargs: Any) -> None:
+        # W3: the tenant.logs consumer is registered right after its topology, before the relay.
+        calls.append("tenant_log_consumer")
+
+    monkeypatch.setattr(component_mod, "register_tenant_log_consumer", register_tenant_logs)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
 
     class Container:
@@ -294,6 +301,7 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "billing_topology",
         "billing_consumer",
         "tenant_log_topology",
+        "tenant_log_consumer",
         "relay_start",
         "relay_stop",
     ]

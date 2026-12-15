@@ -2747,3 +2747,433 @@ msgstr "🛍 Каталог"
 msgid "🤖 Боты"
 msgstr "🤖 Боты"
 
+
+msgid "Slug"
+msgstr "Slug"
+
+
+msgid "Безлимит"
+msgstr "Безлимит"
+
+
+msgid "Восстановлено"
+msgstr "Восстановлено"
+
+
+msgid "Выдано"
+msgstr "Выдано"
+
+
+msgid "Выданы"
+msgstr "Выданы"
+
+
+msgid "Действует до"
+msgstr "Действует до"
+
+
+msgid "Затронуто"
+msgstr "Затронуто"
+
+
+msgid "Канал новостей"
+msgstr "Канал новостей"
+
+
+msgid "Каптча включена"
+msgstr "Каптча включена"
+
+
+msgid "Клиенты"
+msgstr "Клиенты"
+
+
+msgid "Медиа"
+msgstr "Медиа"
+
+
+msgid "Название"
+msgstr "Название"
+
+
+msgid "Отклонено"
+msgstr "Отклонено"
+
+
+msgid "Отозваны"
+msgstr "Отозваны"
+
+
+msgid "Пополнение включено"
+msgstr "Пополнение включено"
+
+
+msgid "Права"
+msgstr "Права"
+
+
+msgid "Право"
+msgstr "Право"
+
+
+msgid "Привязано"
+msgstr "Привязано"
+
+
+msgid "Причина"
+msgstr "Причина"
+
+
+msgid "Раздел"
+msgstr "Раздел"
+
+
+msgid "Размещение товара"
+msgstr "Размещение товара"
+
+
+msgid "Реферальная программа включена"
+msgstr "Реферальная программа включена"
+
+
+msgid "Роль"
+msgstr "Роль"
+
+
+msgid "Сущность"
+msgstr "Сущность"
+
+
+msgid "Уведомления включены"
+msgstr "Уведомления включены"
+
+
+msgid "Удалено"
+msgstr "Удалено"
+
+
+msgid "Удалён"
+msgstr "Удалён"
+
+
+msgid "Фиксированная цена"
+msgstr "Фиксированная цена"
+
+
+msgid "активация"
+msgstr "активация"
+
+
+msgid "архивирование"
+msgstr "архивирование"
+
+
+msgid "безлимит"
+msgstr "безлимит"
+
+
+msgid "вкл/выкл"
+msgstr "вкл/выкл"
+
+
+msgid "восстановление"
+msgstr "восстановление"
+
+
+msgid "деактивация"
+msgstr "деактивация"
+
+
+msgid "добавление"
+msgstr "добавление"
+
+
+msgid "завершена"
+msgstr "завершена"
+
+
+msgid "изменение"
+msgstr "изменение"
+
+
+msgid "изменение описания"
+msgstr "изменение описания"
+
+
+msgid "изменение прав"
+msgstr "изменение прав"
+
+
+msgid "изменение цен"
+msgstr "изменение цен"
+
+
+msgid "копирование размещения"
+msgstr "копирование размещения"
+
+
+msgid "массовое вкл/выкл"
+msgstr "массовое вкл/выкл"
+
+
+msgid "массовое изменение цен"
+msgstr "массовое изменение цен"
+
+
+msgid "медиа"
+msgstr "медиа"
+
+
+msgid "назначение модератором"
+msgstr "назначение модератором"
+
+
+msgid "назначение роли"
+msgstr "назначение роли"
+
+
+msgid "одобрение"
+msgstr "одобрение"
+
+
+msgid "отвязка подкатегории"
+msgstr "отвязка подкатегории"
+
+
+msgid "отзыв роли"
+msgstr "отзыв роли"
+
+
+msgid "отклонение"
+msgstr "отклонение"
+
+
+msgid "отключение"
+msgstr "отключение"
+
+
+msgid "переименование"
+msgstr "переименование"
+
+
+msgid "перемещение"
+msgstr "перемещение"
+
+
+msgid "переопределение права"
+msgstr "переопределение права"
+
+
+msgid "привязка подкатегории"
+msgstr "привязка подкатегории"
+
+
+msgid "провалена"
+msgstr "провалена"
+
+
+msgid "смена slug"
+msgstr "смена slug"
+
+
+msgid "снятие модератора"
+msgstr "снятие модератора"
+
+
+msgid "создание"
+msgstr "создание"
+
+
+msgid "удаление"
+msgstr "удаление"
+
+
+msgid "удаление переопределения"
+msgstr "удаление переопределения"
+
+
+msgid "фиксированная цена"
+msgstr "фиксированная цена"
+
+
+#, python-brace-format
+msgid "• {field}: {before} → {after}"
+msgstr "• {field}: {before} → {after}"
+
+
+#, python-brace-format
+msgid "• {field}: {value}"
+msgstr "• {field}: {value}"
+
+
+msgid "⚖️ Корректировка баланса"
+msgstr "⚖️ Корректировка баланса"
+
+
+msgid "⚙️ Изменение настроек магазина"
+msgstr "⚙️ Изменение настроек магазина"
+
+
+#, python-brace-format
+msgid ""
+"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
+"Причина: {reason}\n"
+"Настройте канал в карточке магазина → Лог-каналы."
+msgstr ""
+"⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
+"Причина: {reason}\n"
+"Настройте канал в карточке магазина → Лог-каналы."
+
+
+#, python-brace-format
+msgid "✅ Отправлено: {count}"
+msgstr "✅ Отправлено: {count}"
+
+
+#, python-brace-format
+msgid "❌ Ошибок: {count}"
+msgstr "❌ Ошибок: {count}"
+
+
+#, python-brace-format
+msgid "🏦 Провайдер: {provider}"
+msgstr "🏦 Провайдер: {provider}"
+
+
+#, python-brace-format
+msgid "🏷 Позиция стока: {action}"
+msgstr "🏷 Позиция стока: {action}"
+
+
+#, python-brace-format
+msgid "👤 Клиент: {customer}"
+msgstr "👤 Клиент: {customer}"
+
+
+#, python-brace-format
+msgid "👤 Кто: {actor}"
+msgstr "👤 Кто: {actor}"
+
+
+#, python-brace-format
+msgid "👤 Покупатель: {customer}"
+msgstr "👤 Покупатель: {customer}"
+
+
+#, python-brace-format
+msgid "👤 Сотрудник: {staff}"
+msgstr "👤 Сотрудник: {staff}"
+
+
+#, python-brace-format
+msgid "👤 Сотрудник: {title}"
+msgstr "👤 Сотрудник: {title}"
+
+
+#, python-brace-format
+msgid "👥 Персонал: {action}"
+msgstr "👥 Персонал: {action}"
+
+
+#, python-brace-format
+msgid "👥 Получатели: {count}"
+msgstr "👥 Получатели: {count}"
+
+
+msgid "💰 Пополнение баланса"
+msgstr "💰 Пополнение баланса"
+
+
+#, python-brace-format
+msgid "💰 Сумма: {amount} {currency}"
+msgstr "💰 Сумма: {amount} {currency}"
+
+
+#, python-brace-format
+msgid "💳 Баланс: {balance} {currency}"
+msgstr "💳 Баланс: {balance} {currency}"
+
+
+#, python-brace-format
+msgid "💳 Новый баланс: {balance} {currency}"
+msgstr "💳 Новый баланс: {balance} {currency}"
+
+
+#, python-brace-format
+msgid "📎 Медиа: {count}"
+msgstr "📎 Медиа: {count}"
+
+
+#, python-brace-format
+msgid "📝 Причина: {reason}"
+msgstr "📝 Причина: {reason}"
+
+
+msgid "📥 Загрузка стока"
+msgstr "📥 Загрузка стока"
+
+
+#, python-brace-format
+msgid "📦 {entity}: {title}"
+msgstr "📦 {entity}: {title}"
+
+
+#, python-brace-format
+msgid "📦 Роль: {title}"
+msgstr "📦 Роль: {title}"
+
+
+#, python-brace-format
+msgid "📦 Товар: {product}"
+msgstr "📦 Товар: {product}"
+
+
+#, python-brace-format
+msgid "📨 Рассылка {status}: {title}"
+msgstr "📨 Рассылка {status}: {title}"
+
+
+#, python-brace-format
+msgid "📨 Рассылка запущена: {title}"
+msgstr "📨 Рассылка запущена: {title}"
+
+
+#, python-brace-format
+msgid "🔐 Роли: {action}"
+msgstr "🔐 Роли: {action}"
+
+
+#, python-brace-format
+msgid "🔗 TxID: {txid}"
+msgstr "🔗 TxID: {txid}"
+
+
+#, python-brace-format
+msgid "🔢 Единиц: {count}"
+msgstr "🔢 Единиц: {count}"
+
+
+#, python-brace-format
+msgid "🔢 Количество: {quantity}"
+msgstr "🔢 Количество: {quantity}"
+
+
+#, python-brace-format
+msgid "🕐 {time}"
+msgstr "🕐 {time}"
+
+
+#, python-brace-format
+msgid "🚫 Заблокировано: {count}"
+msgstr "🚫 Заблокировано: {count}"
+
+
+#, python-brace-format
+msgid "🛍 Каталог: {action}"
+msgstr "🛍 Каталог: {action}"
+
+
+#, python-brace-format
+msgid "🛒 Покупка #{number}"
+msgstr "🛒 Покупка #{number}"
+
