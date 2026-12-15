@@ -9,11 +9,14 @@ authorized again by :class:`~app.modules.iam.log_channel_service.TenantLogChanne
 The test send goes straight from the handler through the log service bot
 (:func:`~app.shared_kernel.infrastructure.telegram_session.build_log_bot_session`,
 ``LOG_BOT_TOKEN``) - the same bot the ``bot_worker`` consumer uses. A failed test never switches
-the channel off: only the consumer does so on permanent Telegram errors.
+the channel off (only the consumer does so on permanent Telegram errors) and is logged as
+``tenant_log_test_send_failed``; both Telegram calls (login, send) are bounded by
+:data:`_TEST_TIMEOUT`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from html import escape
@@ -26,6 +29,8 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramUnauthorizedError,
 )
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
@@ -44,6 +49,7 @@ from app.modules.iam.presentation.tg_master.states import LogChannelsSG
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.infrastructure.telegram_session import build_log_bot_session
 from app.shared_kernel.presentation.tg_master.common import (
+    NOTICE_KEY,
     actor_id,
     compose,
     compose_heading,
@@ -68,8 +74,11 @@ _log = structlog.get_logger(__name__)
 #: aiogram error descriptions of a lost topic / chat (same wording as the consumer's regex).
 _THREAD_NOT_FOUND: Final = re.compile(r"message thread not found", re.IGNORECASE)
 _CHAT_NOT_FOUND: Final = re.compile(r"chat not found", re.IGNORECASE)
-#: Longest Telegram error description shown in the notice.
+#: Longest Telegram error description shown in the notice / written to the log.
 _DESCRIPTION_LIMIT: Final = 200
+#: One Telegram call of the test send (login, send) may take this long. aiogram's own default is
+#: 60 s per call, which kept the callback spinner up to ~2 min when Telegram does not answer.
+_TEST_TIMEOUT: Final = 15.0
 
 
 class ChatIdClearNotAllowed(ValueError):
@@ -159,6 +168,10 @@ def _state_line(channel: TenantLogChannel | None) -> str:
 
 
 def _refused(manager: DialogManager, text: str, **extra: Any) -> dict[str, Any]:
+    """Refusal window: ``text`` and only the nav buttons. A pending notice with the same text (set
+    by :func:`_channel` right before the re-render) is shown once."""
+    if manager.dialog_data.get(NOTICE_KEY) == text:
+        manager.dialog_data.pop(NOTICE_KEY, None)
     return {"text": compose(manager, text), **extra, **nav_texts()}
 
 
@@ -200,7 +213,18 @@ async def stream_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     tenant, refusal = await _scope(dialog_manager)
     if tenant is None:
         return _refused(dialog_manager, refusal, allowed=False)
-    channel = await _channel(dialog_manager, tenant, stream)
+    try:
+        channel = await (await _service(dialog_manager)).get_channel(
+            actor_id(dialog_manager), tenant.id, stream
+        )
+    except DomainError as error:  # e.g. ``tenants.manage`` revoked in the open dialog
+        return _refused(
+            dialog_manager,
+            error_text(error.code),
+            allowed=False,
+            has_channel=False,
+            has_thread=False,
+        )
     lines = [_state_line(channel)]
     if channel is not None:
         lines.append(_("chat_id: {chat_id}").format(chat_id=channel.chat_id))
@@ -240,11 +264,13 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     prompts = {
         LogChannelsSG.chat_input: _(
             "Введите chat_id группы или канала числом, например -1001234567890. Сервис-бот логов "
-            "должен быть участником чата. chat_id нельзя очистить — поток отключается кнопкой "
+            "должен быть участником чата. При смене chat_id топик сбрасывается — задайте его "
+            "заново при необходимости. chat_id нельзя очистить — поток отключается кнопкой "
             "«Выключить»."
         ),
         LogChannelsSG.thread_input: _(
-            "Введите id темы форума положительным числом или «-», чтобы убрать топик."
+            "Введите id темы форума положительным числом или «-», чтобы убрать топик. "
+            "Изменение топика включает поток."
         ),
     }
     state = dialog_manager.current_context().state
@@ -336,15 +362,15 @@ async def on_thread_clear(callback: CallbackQuery, button: Button, manager: Dial
 
 
 async def on_chat_id(message: Message, widget: Any, manager: DialogManager, value: int) -> None:
-    """New chat id: the topic of the configured channel (if any) is kept."""
+    """New chat id: the topic of the old chat is dropped (a topic id belongs to its chat - in a new
+    chat it would be a permanent «message thread not found» for the consumer), the user sets a new
+    topic if needed; ``set_channel`` switches the stream on."""
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
         set_notice(manager, refusal or denied_text())
         return
-    channel = await _channel(manager, tenant, stream)
-    thread_id = channel.message_thread_id if channel is not None else None
-    if await _save(manager, tenant, stream, chat_id=value, thread_id=thread_id):
+    if await _save(manager, tenant, stream, chat_id=value, thread_id=None):
         await manager.switch_to(LogChannelsSG.stream)
 
 
@@ -406,9 +432,46 @@ def _test_text(tenant: Tenant, stream: str) -> str:
     )
 
 
-def _describe(error: BaseException) -> str:
-    description = str(getattr(error, "message", "") or error)
+def _cut(description: str) -> str:
     return description if len(description) <= _DESCRIPTION_LIMIT else description[:199] + "…"
+
+
+def _describe(error: BaseException) -> str:
+    """Description shown to the tenant admin: Telegram's own text (cut), a fixed text for a network
+    error (the aiohttp message names the platform's proxy host:port), the type name of any other
+    exception (its text may carry internal details) - the details go to the log only."""
+    if isinstance(error, TelegramNetworkError):
+        return _("Telegram недоступен: сетевая ошибка, повторите позже")
+    if not isinstance(error, TelegramAPIError):
+        return type(error).__name__
+    return _cut(str(getattr(error, "message", "") or error))
+
+
+def _detail(error: BaseException) -> str:
+    """Raw description of a failure for the log (``error.message`` of aiogram / ``str``), cut."""
+    return _cut(str(getattr(error, "message", "") or error) or type(error).__name__)
+
+
+def _fail_log(tenant: Tenant, stream: str, channel: TenantLogChannel, error: BaseException) -> None:
+    """Every refused test send is one warning: the type and the raw description of the error, no
+    message text (``docs/ops/tenant-log-streams.md`` and the demo script expect the event in all
+    the failure branches)."""
+    _log.warning(
+        "tenant_log_test_send_failed",
+        tenant_id=str(tenant.id),
+        stream=stream,
+        chat_id=channel.chat_id,
+        message_thread_id=channel.message_thread_id,
+        error_type=type(error).__name__,
+        description=_detail(error),
+    )
+
+
+def _login_hint(error: BaseException) -> str | None:
+    """Hint of a failed login: an invalid token is the platform administrator's matter."""
+    if isinstance(error, TelegramUnauthorizedError):
+        return _("Токен сервис-бота логов невалиден — обратитесь к администратору платформы.")
+    return None
 
 
 def _failed(error: BaseException, hint: str | None = None) -> str:
@@ -417,7 +480,9 @@ def _failed(error: BaseException, hint: str | None = None) -> str:
 
 
 async def on_test(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Synchronous test send through the log service bot; the channel is never switched off."""
+    """Synchronous test send through the log service bot (works for a switched-off channel too);
+    a failed test never switches the channel off. Every Telegram call is bounded by
+    :data:`_TEST_TIMEOUT`, every failure is logged by :func:`_fail_log`."""
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
@@ -425,20 +490,19 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
-        set_notice(manager, _("Сначала задайте chat_id."))
+        if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
+            set_notice(manager, _("Сначала задайте chat_id."))
         return
     settings = await resolve(manager, Settings)
     try:
-        bot = await build_log_bot_session(settings)
+        bot = await asyncio.wait_for(build_log_bot_session(settings), timeout=_TEST_TIMEOUT)
+    except TimeoutError as error:
+        _fail_log(tenant, stream, channel, error)
+        set_notice(manager, _failed(error, _("Telegram не отвечает, повторите позже")))
+        return
     except Exception as error:  # noqa: BLE001 - a failed login must not crash the dialog
-        _log.warning(
-            "tenant_log_test_send_failed",
-            tenant_id=str(tenant.id),
-            stream=stream,
-            chat_id=channel.chat_id,
-            error_type=type(error).__name__,
-        )
-        set_notice(manager, _failed(error))
+        _fail_log(tenant, stream, channel, error)
+        set_notice(manager, _failed(error, _login_hint(error)))
         return
     if bot is None:
         set_notice(
@@ -450,10 +514,19 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
         )
         return
     try:
-        await bot.send_message(
-            channel.chat_id, _test_text(tenant, stream), message_thread_id=channel.message_thread_id
+        await asyncio.wait_for(
+            bot.send_message(
+                channel.chat_id,
+                _test_text(tenant, stream),
+                message_thread_id=channel.message_thread_id,
+            ),
+            timeout=_TEST_TIMEOUT,
         )
+    except TimeoutError as error:
+        _fail_log(tenant, stream, channel, error)
+        set_notice(manager, _failed(error, _("Telegram не отвечает, повторите позже")))
     except TelegramForbiddenError as error:
+        _fail_log(tenant, stream, channel, error)
         set_notice(
             manager,
             _failed(
@@ -465,6 +538,7 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
             ),
         )
     except TelegramBadRequest as error:
+        _fail_log(tenant, stream, channel, error)
         hint = (
             _("Проверьте id темы форума.")
             if _THREAD_NOT_FOUND.search(_describe(error))
@@ -476,18 +550,13 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
         )
         set_notice(manager, _failed(error, hint))
     except TelegramAPIError as error:  # network, RetryAfter, server, unauthorized token
+        _fail_log(tenant, stream, channel, error)
         set_notice(
             manager,
             _failed(error, _("Проверьте права сервис-бота логов; при сбое сети повторите позже.")),
         )
     except Exception as error:  # noqa: BLE001 - the dialog reports any unexpected failure
-        _log.warning(
-            "tenant_log_test_send_failed",
-            tenant_id=str(tenant.id),
-            stream=stream,
-            chat_id=channel.chat_id,
-            error_type=type(error).__name__,
-        )
+        _fail_log(tenant, stream, channel, error)
         set_notice(manager, _failed(error))
     else:
         _log.info(

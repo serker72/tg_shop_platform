@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-15 21:02+0300\n"
+"POT-Creation-Date: 2026-12-15 22:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -157,7 +157,13 @@ msgstr ""
 msgid "Telegram ID"
 msgstr ""
 
+msgid "Telegram не отвечает, повторите позже"
+msgstr ""
+
 msgid "Telegram недоступен. Попробуйте ещё раз."
+msgstr ""
+
+msgid "Telegram недоступен: сетевая ошибка, повторите позже"
 msgstr ""
 
 msgid "Telegram ограничил запросы кода. Подождите и повторите."
@@ -363,11 +369,14 @@ msgstr ""
 
 msgid ""
 "Введите chat_id группы или канала числом, например -1001234567890. "
-"Сервис-бот логов должен быть участником чата. chat_id нельзя очистить — "
-"поток отключается кнопкой «Выключить»."
+"Сервис-бот логов должен быть участником чата. При смене chat_id топик "
+"сбрасывается — задайте его заново при необходимости. chat_id нельзя "
+"очистить — поток отключается кнопкой «Выключить»."
 msgstr ""
 
-msgid "Введите id темы форума положительным числом или «-», чтобы убрать топик."
+msgid ""
+"Введите id темы форума положительным числом или «-», чтобы убрать топик. "
+"Изменение топика включает поток."
 msgstr ""
 
 msgid "Введите payment_id (UUID) или нажмите «Пропустить»:"
@@ -2388,6 +2397,9 @@ msgid "Товары"
 msgstr ""
 
 msgid "Токен принадлежит другому боту."
+msgstr ""
+
+msgid "Токен сервис-бота логов невалиден — обратитесь к администратору платформы."
 msgstr ""
 
 #, python-brace-format

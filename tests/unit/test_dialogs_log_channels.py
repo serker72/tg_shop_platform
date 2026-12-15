@@ -7,6 +7,7 @@ forged callbacks rewrite ``callback_data`` of a rendered button (``when`` is ren
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -17,7 +18,11 @@ from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
     TelegramNetworkError,
+    TelegramNotFound,
+    TelegramUnauthorizedError,
 )
+from aiogram.methods import AnswerCallbackQuery
+from aiogram_dialog.test_tools.bot_client import FakeBot
 
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master import log_channels as lc
@@ -120,6 +125,42 @@ async def _install_bot(monkeypatch: pytest.MonkeyPatch, bot: Any) -> None:
     monkeypatch.setattr(lc, "build_log_bot_session", build)
 
 
+class _LogRecorder:
+    """``lc._log`` replacement: structlog ``capture_logs`` is unreliable in a full unit run."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def _record(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
+
+    info = _record
+    warning = _record
+
+
+@pytest.fixture
+def log_recorder(monkeypatch: pytest.MonkeyPatch) -> _LogRecorder:
+    recorder = _LogRecorder()
+    monkeypatch.setattr(lc, "_log", recorder)
+    return recorder
+
+
+def _failed_events(recorder: _LogRecorder) -> list[dict[str, Any]]:
+    return [fields for event, fields in recorder.events if event == "tenant_log_test_send_failed"]
+
+
+class _ToastBot(FakeBot):
+    """``FakeBot`` keeping the ``AnswerCallbackQuery`` texts (toasts); the stock one drops them."""
+
+    def __init__(self) -> None:
+        self.toasts: list[str] = []
+
+    async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
+        if isinstance(method, AnswerCallbackQuery):
+            self.toasts.append(str(method.text or ""))
+        return await super().__call__(method, request_timeout)
+
+
 # --- card button --------------------------------------------------------------------------
 
 
@@ -132,6 +173,17 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
     assert "📋 Лог-каналы" not in env.buttons()
     await env.forge("t_card_back", "t_card_back", "t_log_channels")
     assert fake.calls == []
+
+    shop_b = _tenant("Shop B", "shop-b")
+    toast_bot = _ToastBot()
+    env, fake, _ = _env(_manager([shop_b], manage=False), [shop_b])
+    env.client.bot = toast_bot
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop B (shop-b)")
+    await env.forge("t_card_back", "t_card_back", "t_log_channels")
+    assert toast_bot.toasts == ["Нет доступа."]  # (g): the toast, not a window change
+    assert env.text().startswith("<b>Магазин: Shop B</b>") and fake.calls == []
 
     env, fake, _ = _env(_manager([shop]), [shop])
     await _open_list(env, shop)
@@ -182,17 +234,19 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
         "В меню",
     ]
 
-    # New chat id: the topic is kept, the stream stays on.
+    # New chat id: the topic of the old chat is dropped (W4-B3), the stream stays on.
     await env.press("Задать chat_id")
-    assert "Введите chat_id" in env.text()
+    assert "Введите chat_id" in env.text() and "топик сбрасывается" in env.text()
     await env.send("-1009876543210")
     assert _writes(fake, "set_channel") == [
-        ["set_channel", ACTOR, shop.id, "clients", -1009876543210, 7]
+        ["set_channel", ACTOR, shop.id, "clients", -1009876543210, None]
     ]
-    assert "chat_id: -1009876543210" in env.text() and "Топик форума: #7" in env.text()
+    assert "chat_id: -1009876543210" in env.text() and "Топик форума" not in env.text()
+    assert "Состояние: ✅ включён" in env.text()
 
     # Topic: invalid value -> notice, no call; "-12" -> notice; "12" -> saved.
     await env.press("Задать топик")
+    assert "Изменение топика включает поток" in env.text()
     await env.send("abc")
     assert "Некорректный id топика" in env.text()
     await env.send("-12")
@@ -340,40 +394,59 @@ async def test_test_send_success_uses_log_bot_and_closes_session(
     assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
 
 
+_METHOD: Any = cast(Any, SimpleNamespace())
+
+
 @pytest.mark.parametrize(
-    ("error", "fragment"),
+    ("error", "fragment", "hidden", "description"),
     [
         (
-            TelegramForbiddenError(
-                cast(Any, SimpleNamespace()),
-                "Forbidden: bot is not a member of the channel chat",
-            ),
+            TelegramForbiddenError(_METHOD, "Forbidden: bot is not a member of the channel chat"),
             "Добавьте сервис-бота логов в группу",
+            None,
+            "Forbidden: bot is not a member of the channel chat",
         ),
         (
-            TelegramBadRequest(
-                cast(Any, SimpleNamespace()), "Bad Request: message thread not found"
-            ),
+            TelegramBadRequest(_METHOD, "Bad Request: message thread not found"),
             "Проверьте id темы форума.",
+            None,
+            "Bad Request: message thread not found",
         ),
         (
-            TelegramBadRequest(cast(Any, SimpleNamespace()), "Bad Request: chat not found"),
+            TelegramBadRequest(_METHOD, "Bad Request: chat not found"),
             "Проверьте chat_id и добавьте сервис-бота логов в чат.",
+            None,
+            "Bad Request: chat not found",
         ),
         (
-            TelegramBadRequest(
-                cast(Any, SimpleNamespace()), "Bad Request: have no rights to send a message"
-            ),
+            TelegramBadRequest(_METHOD, "Bad Request: have no rights to send a message"),
             "Проверьте chat_id, топик и права сервис-бота логов в чате.",
+            None,
+            "Bad Request: have no rights to send a message",
         ),
         (
-            TelegramNetworkError(cast(Any, SimpleNamespace()), "Connection reset"),
-            "повторите позже",
+            # W4-A2: the aiohttp text (host:port of the platform proxy) stays in the log only
+            TelegramNetworkError(_METHOD, "Cannot connect to host proxy.internal:3128"),
+            "Telegram недоступен: сетевая ошибка, повторите позже",
+            "proxy.internal",
+            "Cannot connect to host proxy.internal:3128",
         ),
+        (
+            TelegramNotFound(_METHOD, "Not Found: chat not found"),  # the generic APIError branch
+            "повторите позже",
+            None,
+            "Not Found: chat not found",
+        ),
+        (RuntimeError("boom"), "RuntimeError", "boom", "boom"),  # the unexpected branch
     ],
 )
-async def test_test_send_telegram_errors_show_hint_and_keep_channel(
-    monkeypatch: pytest.MonkeyPatch, error: BaseException, fragment: str
+async def test_test_send_failures_show_hint_keep_channel_and_are_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    log_recorder: _LogRecorder,
+    error: BaseException,
+    fragment: str,
+    hidden: str | None,
+    description: str,
 ) -> None:
     shop = _tenant("Shop A", "shop-a")
     env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
@@ -383,23 +456,248 @@ async def test_test_send_telegram_errors_show_hint_and_keep_channel(
     await env.press(CLIENTS)
     await env.press("Тестовая отправка")
     assert "❌ Не удалось отправить: " in env.text() and fragment in env.text()
+    if hidden is not None:
+        assert hidden not in env.text()
     assert rows[0].is_enabled is True
     assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
     bot.session.close.assert_awaited_once()
+    # (f) / W4-A1≡B1: every branch of the refusal writes the warning, nothing else is logged
+    assert _failed_events(log_recorder) == [
+        {
+            "tenant_id": str(shop.id),
+            "stream": "clients",
+            "chat_id": -1001234567890,
+            "message_thread_id": 7,
+            "error_type": type(error).__name__,
+            "description": description,
+        }
+    ]
+    assert [event for event, _ in log_recorder.events] == ["tenant_log_test_send_failed"]
 
 
-async def test_test_send_login_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("error", "shown", "hidden", "hint"),
+    [
+        (RuntimeError("Unauthorized"), "RuntimeError", "Unauthorized", None),
+        (
+            TelegramUnauthorizedError(_METHOD, "Unauthorized"),
+            "Unauthorized",
+            None,
+            "Токен сервис-бота логов невалиден — обратитесь к администратору платформы.",
+        ),
+    ],
+)
+async def test_test_send_login_failure_is_reported_and_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    log_recorder: _LogRecorder,
+    error: BaseException,
+    shown: str,
+    hidden: str | None,
+    hint: str | None,
+) -> None:
     shop = _tenant("Shop A", "shop-a")
-    env, _, _ = _env(_manager([shop]), [shop], channels=[_channel("clients")])
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients")])
 
     async def build(settings: Any) -> Any:
-        raise RuntimeError("Unauthorized")
+        raise error
 
     monkeypatch.setattr(lc, "build_log_bot_session", build)
     await _open_list(env, shop)
     await env.press(PLAIN)
     await env.press("Тестовая отправка")
-    assert "❌ Не удалось отправить: Unauthorized" in env.text()
+    assert f"❌ Не удалось отправить: {shown}" in env.text()
+    if hidden is not None:  # W4-A2: the raw text of a non-Telegram error goes to the log only
+        assert hidden not in env.text()
+    if hint is not None:  # W4-B11: an invalid token is the platform administrator's matter
+        assert hint in env.text()
+    assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
+    assert _failed_events(log_recorder) == [
+        {
+            "tenant_id": str(shop.id),
+            "stream": "clients",
+            "chat_id": -1001234567890,
+            "message_thread_id": None,
+            "error_type": type(error).__name__,
+            "description": "Unauthorized",
+        }
+    ]
+
+
+def test_describe_hides_internal_details_and_keeps_them_for_the_log() -> None:
+    """W4-A2: a non-Telegram error is shown by its type, a network error by a fixed text; the raw
+    description goes to the log."""
+    network = TelegramNetworkError(_METHOD, "Cannot connect to host proxy.internal:3128")
+    assert lc._describe(RuntimeError("host:port")) == "RuntimeError"
+    assert lc._describe(TimeoutError()) == "TimeoutError"
+    assert lc._describe(network) == "Telegram недоступен: сетевая ошибка, повторите позже"
+    assert lc._detail(network) == "Cannot connect to host proxy.internal:3128"
+    assert lc._detail(RuntimeError("host:port")) == "host:port"
+    assert lc._detail(TimeoutError()) == "TimeoutError"
+    assert lc._describe(TelegramForbiddenError(_METHOD, "Forbidden: x")) == "Forbidden: x"
+    long = TelegramBadRequest(_METHOD, "Bad Request: " + "x" * 300)
+    assert len(lc._describe(long)) == 200 and lc._describe(long).endswith("…")
+
+
+async def test_test_send_timeout_reports_unanswered_telegram_and_closes_session(
+    monkeypatch: pytest.MonkeyPatch, log_recorder: _LogRecorder
+) -> None:
+    """W4-B4: the send is bounded by ``_TEST_TIMEOUT``; the session is closed, the channel kept."""
+    monkeypatch.setattr(lc, "_TEST_TIMEOUT", 0.01)
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    bot = _bot()
+
+    async def slow(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(1)
+
+    bot.send_message = slow
+    await _install_bot(monkeypatch, bot)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Тестовая отправка")
+    assert "❌ Не удалось отправить: TimeoutError" in env.text()
+    assert "Telegram не отвечает, повторите позже" in env.text()
+    bot.session.close.assert_awaited_once()
+    assert rows[0].is_enabled is True
+    assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
+    assert _failed_events(log_recorder) == [
+        {
+            "tenant_id": str(shop.id),
+            "stream": "clients",
+            "chat_id": -1001234567890,
+            "message_thread_id": 7,
+            "error_type": "TimeoutError",
+            "description": "TimeoutError",
+        }
+    ]
+
+
+async def test_test_send_login_timeout_is_reported(
+    monkeypatch: pytest.MonkeyPatch, log_recorder: _LogRecorder
+) -> None:
+    """W4-B4: the login (``get_me``) is bounded by ``_TEST_TIMEOUT`` as well."""
+    monkeypatch.setattr(lc, "_TEST_TIMEOUT", 0.01)
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients")])
+
+    async def slow_build(settings: Any) -> Any:
+        await asyncio.sleep(1)  # ``get_me()`` does not answer
+        return _bot()
+
+    monkeypatch.setattr(lc, "build_log_bot_session", slow_build)
+    await _open_list(env, shop)
+    await env.press(PLAIN)
+    await env.press("Тестовая отправка")
+    assert "❌ Не удалось отправить: TimeoutError" in env.text()
+    assert "Telegram не отвечает, повторите позже" in env.text()
+    assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
+    assert [fields["error_type"] for fields in _failed_events(log_recorder)] == ["TimeoutError"]
+
+
+async def test_test_send_on_switched_off_channel_sends_and_keeps_it_off(
+    monkeypatch: pytest.MonkeyPatch, log_recorder: _LogRecorder
+) -> None:
+    """W4-B6 (a): «Тест» works for a switched-off channel and leaves it ⛔; (f): the sent event."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("catalog", enabled=False)])
+    bot = _bot()
+    await _install_bot(monkeypatch, bot)
+    await _open_list(env, shop)
+    await env.press(CATALOG)
+    assert "Состояние: ⛔ выключен" in env.text() and "Тестовая отправка" in env.buttons()
+    await env.press("Тестовая отправка")
+    assert "✅ Тестовое сообщение отправлено" in env.text()
+    args, kwargs = bot.send_message.await_args
+    assert args[0] == -1001234567890 and kwargs == {"message_thread_id": None}
+    assert rows[0].is_enabled is False
+    assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
+    bot.session.close.assert_awaited_once()
+    assert log_recorder.events == [
+        (
+            "tenant_log_test_sent",
+            {
+                "tenant_id": str(shop.id),
+                "stream": "catalog",
+                "chat_id": -1001234567890,
+                "thread_id": None,
+            },
+        )
+    ]
+
+
+async def test_topic_change_of_a_switched_off_stream_switches_it_on() -> None:
+    """W4-B6 (b) / W4-A3≡B2: documented W1 semantics - «Убрать топик» and a new topic go through
+    ``set_channel`` and switch the stream on; the prompt tells about it."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(
+        _manager([shop]), [shop], channels=[_channel("clients", thread=7, enabled=False)]
+    )
+    await _open_list(env, shop)
+    await env.press("⛔ Клиенты — -1001234567890, топик #7")
+    assert "Состояние: ⛔ выключен" in env.text() and "Убрать топик" in env.buttons()
+    await env.press("Убрать топик")
+    assert _writes(fake, "set_channel") == [
+        ["set_channel", ACTOR, shop.id, "clients", -1001234567890, None]
+    ]
+    assert "Состояние: ✅ включён" in env.text() and rows[0].is_enabled is True
+
+    await env.press("Выключить")
+    assert rows[0].is_enabled is False
+    await env.press("Задать топик")
+    assert "Изменение топика включает поток" in env.text()
+    await env.send("9")
+    assert _writes(fake, "set_channel")[-1] == [
+        "set_channel",
+        ACTOR,
+        shop.id,
+        "clients",
+        -1001234567890,
+        9,
+    ]
+    assert "Состояние: ✅ включён" in env.text() and rows[0].is_enabled is True
+    assert _writes(fake, "set_enabled") == [["set_enabled", ACTOR, shop.id, "clients", False]]
+
+
+async def test_topic_handlers_of_a_vanished_channel_report_not_configured() -> None:
+    """W4-B6 (c): the channel disappeared between the window and the input / the button."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Задать топик")
+    rows.clear()
+    await env.send("12")
+    assert "Лог-канал не настроен — сначала задайте chat_id." in env.text()
+    assert "Введите id темы форума" in env.text()  # stays in the input window
+    assert not _writes(fake, "set_channel")
+
+    rows.append(_channel("clients", thread=7))
+    await env.press("Назад")
+    assert "Убрать топик" in env.buttons()
+    rows.clear()
+    await env.press("Убрать топик")
+    assert "Лог-канал не настроен — сначала задайте chat_id." in env.text()
+    assert "Состояние: ⚪ не настроен" in env.text()
+    assert not _writes(fake, "set_channel")
+
+
+async def test_service_refusal_on_read_renders_the_refusal_window() -> None:
+    """W4-B5 / (e): a refused ``get_channel`` is not shown as «not configured»; «Тест» keeps the
+    refusal instead of «Сначала задайте chat_id.», nothing is mutated."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    assert "Тестовая отправка" in env.buttons()
+    # the permission is refused (e.g. cache desync) while the dialog is open
+    fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
+    await env.forge("lc_back", "lc_back", "lc_thread")
+    assert env.text() == error_text("permission_denied")
+    assert env.buttons() == ["Назад", "В меню"]
+    await env.forge("lc_back", "lc_back", "lc_test")
+    assert env.text() == error_text("permission_denied")
+    assert "Сначала задайте chat_id" not in env.text()
+    assert set(_touching(fake)) == {"get_channel"}  # reads only, nothing was changed
 
 
 # --- server-side scope checks ---------------------------------------------------------------
@@ -476,3 +774,12 @@ async def test_menu_button_in_list_stream_and_input_windows() -> None:
     await env.press("Задать chat_id")
     await env.press("В меню")
     assert "Магазины" in env.buttons() and "Введите chat_id" not in env.text()
+
+    await env.press("Магазины")
+    await env.press("Shop A (shop-a)")
+    await env.press("📋 Лог-каналы")
+    await env.press(PLAIN)
+    await env.press("Задать топик")  # (d): «В меню» from the topic input
+    assert "Введите id темы форума" in env.text()
+    await env.press("В меню")
+    assert "Магазины" in env.buttons() and "Введите id темы форума" not in env.text()
