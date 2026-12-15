@@ -194,6 +194,7 @@ def test_subscriber_declares_production_queue_arguments(monkeypatch: pytest.Monk
     for key, value in consumer.TENANT_LOG_QUEUE_ARGUMENTS.items():
         assert queue.arguments[key] == value
     assert options["ack_policy"] == AckPolicy.REJECT_ON_ERROR
+    assert options["channel"].prefetch_count == consumer.TENANT_LOG_PREFETCH  # B1 (OOM)
     assert handler is h.handle
 
 

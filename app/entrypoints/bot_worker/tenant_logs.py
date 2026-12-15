@@ -64,7 +64,7 @@ from aiogram.exceptions import (
 from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo
 from faststream import AckPolicy
 from faststream.exceptions import NackMessage, RejectMessage
-from faststream.rabbit import RabbitBroker, RabbitMessage, RabbitQueue
+from faststream.rabbit import Channel, RabbitBroker, RabbitMessage, RabbitQueue
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -109,6 +109,7 @@ __all__ = [
     "RETRY_AFTER_SINGLE_WAIT",
     "RETRY_AFTER_TOTAL_WAIT",
     "TENANT_LOG_CHAT_LIMIT_PER_MINUTE",
+    "TENANT_LOG_PREFETCH",
     "TENANT_LOG_QUEUE_ARGUMENTS",
     "TRANSIENT_BACKOFF_MAX",
     "TRANSIENT_MAX_ATTEMPTS",
@@ -133,6 +134,10 @@ ATTEMPT_HEADER: Final = "x-tenant-log-attempt"
 TRANSIENT_MAX_ATTEMPTS: Final = 3
 #: Backoff before a transient re-publish: ``min(2 * 2 ** attempts, 10)`` s per task (2 / 4 / 8 s).
 TRANSIENT_BACKOFF_MAX: Final = 10
+#: B1 (OOM): max unacknowledged ``tenant.logs`` deliveries per consumer channel. A waiting
+#: delivery holds no media (it is loaded inside the stream lock); the bound caps the parallel
+#: deliveries (and their DB sessions) one ``bot_worker`` keeps in memory.
+TENANT_LOG_PREFETCH: Final = 20
 #: Per-chat sliding window (user decision 2: an album costs ``len(media)`` tokens).
 TENANT_LOG_CHAT_LIMIT_PER_MINUTE: Final = 15
 RATE_WINDOW_SECONDS: Final = 60.0
@@ -1139,6 +1144,7 @@ def register_tenant_log_consumer(
         RabbitQueue(
             TENANT_LOG_QUEUE, durable=True, arguments=cast(Any, TENANT_LOG_QUEUE_ARGUMENTS)
         ),
+        channel=Channel(prefetch_count=TENANT_LOG_PREFETCH),  # B1 (OOM): bounded unacked
         ack_policy=AckPolicy.REJECT_ON_ERROR,
     )(handle)
     return TenantLogConsumer(handle=handle, aclose=log_bot.aclose)

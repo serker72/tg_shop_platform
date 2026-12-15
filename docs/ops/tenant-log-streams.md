@@ -177,7 +177,8 @@ structlog-события (`bot_worker`): `tenant_log_sent` (info; message_id, tr
 
 Константы консьюмера (`tenant_logs.py`): `TENANT_LOG_CHAT_LIMIT_PER_MINUTE=15`,
 `RETRY_AFTER_SINGLE_WAIT=120 с`, `RETRY_AFTER_TOTAL_WAIT=900 с`, `TRANSIENT_MAX_ATTEMPTS=3`,
-`MEDIA_MAX=10`, backoff повтора `min(2·2^attempt, 10) с`. Смежные документы: `docs/ops/bot-runtime.md` (параметры, прокси Master Bot).
+`MEDIA_MAX=10`, backoff повтора `min(2·2^attempt, 10) с`, prefetch подписчика `20` unacked
+(`Channel(prefetch_count)`: ограничение параллельных доставок, медиа грузятся только внутри лока). Смежные документы: `docs/ops/bot-runtime.md` (параметры, прокси Master Bot).
 
 ## Устранение проблем
 
