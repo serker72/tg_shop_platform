@@ -18,10 +18,13 @@ from uuid import UUID, uuid4
 import pytest
 from aiogram import Dispatcher
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.methods import AnswerCallbackQuery, TelegramMethod
 from aiogram.types import InlineKeyboardButton, Message
 from aiogram_dialog import setup_dialogs
 from aiogram_dialog.test_tools import BotClient, MockMessageManager
+from aiogram_dialog.test_tools.bot_client import FakeBot
 from aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator
 
 from app.core.config import ProxySettings, Settings
@@ -52,6 +55,39 @@ from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME
 
 R4 = pytest.mark.req("R-II.4")
 SCENARIO = pytest.mark.req("R-II.4", "S-II.3")
+
+
+class PopupRecorderBot(FakeBot):
+    """``FakeBot`` keeping the ``AnswerCallbackQuery`` calls (the stock one drops them): ``toasts``
+    are the texts, ``popups`` the ``(text, show_alert)`` of every call (BF2 P2 popups).
+
+    ``bot = PopupRecorderBot()`` -> ``Env(..., bot=bot)``; read ``bot.popups`` after a click."""
+
+    def __init__(self) -> None:
+        self.toasts: list[str] = []
+        self.popups: list[tuple[str, bool]] = []
+
+    async def __call__(
+        self, method: TelegramMethod[Any], request_timeout: int | None = None
+    ) -> Any:
+        if isinstance(method, AnswerCallbackQuery):
+            text = str(method.text or "")
+            self.toasts.append(text)
+            self.popups.append((text, bool(method.show_alert)))
+        return await super().__call__(method, request_timeout)
+
+
+class MutePopupRecorderBot(PopupRecorderBot):
+    """Telegram refuses the popup (``query is too old``): the handler must not fail."""
+
+    async def __call__(
+        self, method: TelegramMethod[Any], request_timeout: int | None = None
+    ) -> Any:
+        if isinstance(method, AnswerCallbackQuery):
+            self.popups.append((str(method.text or ""), bool(method.show_alert)))
+            raise TelegramAPIError(method, "Bad Request: query is too old")
+        return await super().__call__(method, request_timeout)
+
 
 ACTOR = 501
 SUPER = PermissionSnapshot(user_id=uuid4(), is_superuser=True)

@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.models import Product, ProductPlacement
 from app.modules.catalog.repository import ProductPlacementRepository
-from app.modules.catalog.service import CatalogService
+from app.modules.catalog.service import (
+    INVALID_SORT_ORDER,
+    PLACEMENT_SORT_ORDER_MAX,
+    CatalogService,
+    PlacementCopyResult,
+)
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.models import AuditLog
@@ -174,7 +179,7 @@ async def test_copy_placement_and_restore_contract(session: AsyncSession) -> Non
         ACTOR, tenant_id, placement.id, price_rub=Decimal("5"), description="Override"
     )
     copied = await service.copy_placement(ACTOR, tenant_id, placement.id, [target_sc.id])
-    assert copied == 1
+    assert copied == PlacementCopyResult(copied=1, skipped=0)
     products = (await service.list_products(ACTOR, tenant_id)).rows
     assert len(products) == 1  # the product is never duplicated
     placements = (await service.list_placements(ACTOR, tenant_id, product.id)).rows
@@ -183,7 +188,9 @@ async def test_copy_placement_and_restore_contract(session: AsyncSession) -> Non
     assert target.price_override_rub == Decimal("5.00")
     assert target.description_override_i18n == {"ru": "Override"}
     # copy again: live pair skipped (noop)
-    assert await service.copy_placement(ACTOR, tenant_id, placement.id, [target_sc.id]) == 0
+    assert await service.copy_placement(
+        ACTOR, tenant_id, placement.id, [target_sc.id]
+    ) == PlacementCopyResult(copied=0, skipped=1)
     # restore contract: soft-delete then re-place restores the tombstone, active again
     repo = ProductPlacementRepository(session)
     await repo.soft_delete(target)
@@ -462,3 +469,55 @@ async def test_inactive_shop_catalog_is_editable(session: AsyncSession) -> None:
         price_eur=Decimal("1"),
     )
     assert product.id is not None
+
+
+async def test_update_placement_sort_order_is_saved_and_audited(session: AsyncSession) -> None:
+    """BF1 (D5): ``sort_order`` is validated, stored and audited in the placement payload."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    product = await service.create_product(
+        ACTOR,
+        tenant_id,
+        name="Product",
+        price_rub=Decimal("10"),
+        price_usd=Decimal("1"),
+        price_eur=Decimal("1"),
+    )
+    subcategory = await service.create_subcategory(ACTOR, tenant_id, name="Sub")
+    placement = await service.create_placement(ACTOR, tenant_id, product.id, subcategory.id)
+    assert placement.sort_order == 0
+
+    await service.update_placement(
+        ACTOR, tenant_id, placement.id, sort_order=PLACEMENT_SORT_ORDER_MAX
+    )
+    stored = await service.get_placement(ACTOR, tenant_id, placement.id)
+    assert stored.sort_order == PLACEMENT_SORT_ORDER_MAX
+    row = (
+        await session.scalars(
+            select(AuditLog)
+            .where(AuditLog.entity_id == placement.id, AuditLog.action == "product_change")
+            .order_by(AuditLog.created_at.desc())
+        )
+    ).first()
+    assert row is not None and row.payload is not None
+    assert row.payload["sort_order"] == PLACEMENT_SORT_ORDER_MAX
+
+    with pytest.raises(ValidationError) as caught:
+        await service.update_placement(ACTOR, tenant_id, placement.id, sort_order=-1)
+    assert caught.value.code == INVALID_SORT_ORDER
+    assert (await service.get_placement(ACTOR, tenant_id, placement.id)).sort_order == (
+        PLACEMENT_SORT_ORDER_MAX
+    )
+
+    # the copy carries the sort order; a repeated copy reports the skipped live pair
+    other = await service.create_subcategory(ACTOR, tenant_id, name="Other")
+    assert await service.copy_placement(ACTOR, tenant_id, placement.id, [other.id]) == (
+        PlacementCopyResult(copied=1, skipped=0)
+    )
+    placements = (await service.list_placements(ACTOR, tenant_id, product.id)).rows
+    assert next(p for p in placements if p.subcategory_id == other.id).sort_order == (
+        PLACEMENT_SORT_ORDER_MAX
+    )
+    assert await service.copy_placement(ACTOR, tenant_id, placement.id, [other.id, other.id]) == (
+        PlacementCopyResult(copied=0, skipped=1)
+    )

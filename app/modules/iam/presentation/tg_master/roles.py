@@ -53,6 +53,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     resolve,
     set_notice,
     short,
@@ -137,7 +138,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
     if _allowed(manager):
         return True
     if isinstance(event, CallbackQuery):
-        await event.answer(denied_text())
+        await event.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -349,7 +350,7 @@ async def _role_or_back(event: CallbackQuery | Message, manager: DialogManager) 
         return None
     role = await _current_role(manager)
     if role is None:
-        set_notice(manager, error_text("role_not_found"))
+        await notice_and_alert(manager, error_text("role_not_found"))
         await manager.switch_to(RolesSG.list)
     return role
 
@@ -388,7 +389,7 @@ async def on_save(callback: CallbackQuery, button: Button, manager: DialogManage
         return
     if role.is_system:
         # Forged callback: the button is not rendered for system roles.
-        set_notice(manager, error_text("system_role_protected"))
+        await notice_and_alert(manager, error_text("system_role_protected"))
         return
     editable = await _editable(manager)
     held = await (await resolve(manager, IamAdminQueries)).role_permission_slugs(role.id)

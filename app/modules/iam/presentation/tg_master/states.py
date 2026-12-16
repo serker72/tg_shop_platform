@@ -19,6 +19,7 @@ class TenantsSG(StatesGroup):
     rename = State()
     settings = State()
     language = State()
+    currency = State()
     chat_input = State()
     confirm = State()
 

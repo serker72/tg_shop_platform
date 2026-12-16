@@ -143,7 +143,7 @@ async def _open_section(callback: CallbackQuery, button: Button, manager: Dialog
 
     section = str(button.widget_id)
     if not visible_sections(manager.middleware_data[SNAPSHOT_KEY]).get(section, False):
-        await callback.answer(Texts.no_access())
+        await callback.answer(Texts.no_access(), show_alert=True)  # a refusal is a modal alert
         return
     await manager.start(_SECTION_DIALOGS[section])
 

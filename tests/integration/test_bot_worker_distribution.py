@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
@@ -47,6 +48,7 @@ from app.modules.bot_manager.proxy_health import (
     ok_key,
     strike_key,
 )
+from app.modules.bot_manager.proxy_service import ProxyPoolService, ProxyVersion
 from app.modules.bot_manager.runtime import BotSupervisor
 from app.modules.bot_manager.security import token_hash
 from app.modules.bot_manager.worker import BotWorker
@@ -1124,3 +1126,66 @@ async def test_replica_queues_are_exclusive_autodelete_and_get_fanout_copies(
             with suppress(ChannelNotFoundEntity):
                 async with connection.channel() as cleanup:
                     await cleanup.exchange_delete(name)
+
+
+async def _ban_proxy(fleet: Fleet, proxy_id: UUID) -> None:
+    """Manual ban from the «Прокси» panel: unbinds the bots, keeps them active."""
+    async with fleet.db.begin() as session:
+        proxy = await session.get(Proxy, proxy_id)
+        assert proxy is not None
+        # ``permissions`` - a permissive checker (ACTOR is the superuser of the fleet seed).
+        checker = SimpleNamespace(require=AsyncMock())
+        pool = ProxyPoolService(session, fleet.settings.proxy, AsyncMock(), permissions=checker)
+        await pool.ban(proxy_id, ACTOR, expected=ProxyVersion(proxy.status, proxy.updated_at))
+
+
+async def test_manual_proxy_ban_restarts_a_running_bot_on_another_proxy(
+    fleet: Fleet, telegram: Telegram
+) -> None:
+    """BF2 P7: the ban only unbinds the bot; the next reconcile retires the old runner and starts
+    the bot on another proxy without any operator action."""
+    worker = fleet.worker(use_proxy=True)
+    first_id, first_url = await fleet.proxy()
+    second_id, second_url = await fleet.proxy()
+    await worker.reconcile(strict=True)
+    # The pool picks any free proxy: the one the runner started on is the "old" one.
+    _token, started_url = await asyncio.wait_for(telegram.started.get(), 5)
+    old_id, old_url, new_id, new_url = (
+        (first_id, first_url, second_id, second_url)
+        if started_url == first_url
+        else (second_id, second_url, first_id, first_url)
+    )
+    await eventually(fleet.running)
+    assert await fleet.snapshot() == ("running", None, old_id)
+    await _ban_proxy(fleet, old_id)
+    assert await fleet.snapshot() == ("running", None, None)  # unbound, still active
+    assert len(telegram.open) == 1  # the old runner polls on until the reconcile (<= ~10 s)
+    await worker.reconcile(strict=True)
+    await telegram.next(proxy=new_url)
+    await eventually(fleet.running)
+    assert await fleet.snapshot() == ("running", None, new_id)
+    assert len(telegram.open) == 1
+
+
+async def test_manual_proxy_ban_with_an_empty_pool_keeps_the_bot_retrying(
+    fleet: Fleet, telegram: Telegram
+) -> None:
+    """BF2 P7: no free proxy -> the bot stays active with error/no_proxy_available and starts by
+    itself once a proxy appears."""
+    worker = fleet.worker(use_proxy=True)
+    old_id, old_url = await fleet.proxy()
+    await worker.reconcile(strict=True)
+    await telegram.next(proxy=old_url)
+    await eventually(fleet.running)
+    await _ban_proxy(fleet, old_id)
+    await worker.reconcile(strict=True)
+    assert await fleet.snapshot() == ("error", "no_proxy_available", None)
+    assert not telegram.open
+    async with fleet.db() as reader:
+        bot = await reader.get(Bot, fleet.bot_id)
+        assert bot is not None and bot.is_active
+    new_id, new_url = await fleet.proxy()
+    await worker.reconcile(strict=True)
+    await telegram.next(proxy=new_url)
+    await eventually(fleet.running)
+    assert await fleet.snapshot() == ("running", None, new_id)

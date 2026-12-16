@@ -57,8 +57,11 @@ from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
+    add_notice_and_alert,
+    answer_alert,
     compose,
     error_text,
+    notice_and_alert,
     register_error_texts,
     resolve,
     set_notice,
@@ -304,7 +307,7 @@ async def on_platform_start(callback: CallbackQuery, widget: Any, manager: Dialo
     from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
 
     if not snapshot_of(manager).is_superuser:
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.start(UserbotPlatformSG.menu)
 
@@ -315,14 +318,14 @@ async def on_tenant(
     try:
         tenant_id = UUID(str(item_id))
     except ValueError:
-        await callback.answer(error_text("userbot_not_found"))
+        await callback.answer(error_text("userbot_not_found"), show_alert=True)
         return
     snapshot = snapshot_of(manager)
     if (
         not (snapshot.is_superuser or in_scope(snapshot, tenant_id))
         or not snapshot.decide(SETTINGS_MANAGE, tenant_id).allowed
     ):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     manager.dialog_data["tenant_id"] = tenant_id.hex
     await manager.switch_to(UserbotSG.sessions)
@@ -345,17 +348,17 @@ async def on_session(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
 ) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     try:
         sid = UUID(str(item_id))
     except ValueError:
-        await callback.answer(error_text("userbot_not_found"))
+        await callback.answer(error_text("userbot_not_found"), show_alert=True)
         return
     # G13: server-side ownership check - a forged item_id of another tenant is rejected.
     repo = UserbotRepository(await resolve(manager, AsyncSession))
     if await repo.get_session(sid, _tenant(manager)) is None:
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     manager.dialog_data["session_id"] = str(item_id)
     await manager.switch_to(UserbotSG.session_card)
@@ -401,29 +404,30 @@ async def on_reclaim_lease(callback: CallbackQuery, widget: Any, manager: Dialog
     мертв/завис) — здоровый продлевающийся владелец не вытесняется; остаточное
     окно зависшего >70с владельца описано в docs/ops/userbot-mailings.md."""
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     try:
         session_id = UUID(str(manager.dialog_data.get("session_id")))
     except ValueError:
-        await callback.answer(error_text("userbot_not_found"))
+        await callback.answer(error_text("userbot_not_found"), show_alert=True)
         return
     session = await resolve(manager, AsyncSession)
     repo = UserbotRepository(session)
     if await repo.get_session(session_id, _tenant(manager)) is None:
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     if await repo.active_count(session_id) > 0:
-        set_notice(manager, error_text("userbot_session_busy"))
+        await notice_and_alert(manager, error_text("userbot_session_busy"))
         await manager.switch_to(UserbotSG.session_card)
         return
     lease = SessionLease(await resolve(manager, Redis))
     released = await lease.force_release_stale(session_id, STALE_RELEASE_MAX_TTL)
-    set_notice(
+    await notice_and_alert(
         manager,
         _("Зависшая блокировка сброшена. Повторите действие.")
         if released
         else _("Блокировка активна (идёт операция) — подождите её завершения."),
+        alert=False,
     )
     await manager.switch_to(UserbotSG.session_card)
 
@@ -641,14 +645,14 @@ async def on_password(message: Message, widget: Any, manager: DialogManager, val
 
 async def ask_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.switch_to(UserbotSG.confirm_delete_session)
 
 
 async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     session_id = UUID(str(manager.dialog_data.get("session_id")))
     service = await _service(manager)
@@ -656,7 +660,7 @@ async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager
     row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
     # G2: refuse while a delivery is in flight (never invalidate a running key).
     if row is not None and await _session_busy(manager, session_id):
-        set_notice(manager, error_text("userbot_session_busy"))
+        await notice_and_alert(manager, error_text("userbot_session_busy"))
         await manager.switch_to(UserbotSG.session_card)
         return
     # G7: capture the string, tombstone in DB FIRST, then log_out best-effort.
@@ -669,11 +673,14 @@ async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager
     try:
         await service.revoke_session(session_id, _tenant(manager))  # type: ignore[arg-type]
         await _commit(manager)
+        # The proxy is in quarantine now; the outcome of the click is the notice (the alert
+        # goes right before the window switch - W1: a logout warning below must win the popup).
         set_notice(manager, _("Сессия отозвана, прокси в карантине."))
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.sessions)
         return
+    warned = False
     if string_session and creds is not None and proxy_url is not None:
         client: AuthClient = auth_factory(creds[0], creds[1], proxy_url, string_session)
         try:
@@ -691,22 +698,29 @@ async def on_revoke(callback: CallbackQuery, widget: Any, manager: DialogManager
         except DomainError:
             # F5: busy lease -> TG session stays alive; tell the user honestly.
             _log.info("userbot_logout_skipped_busy", session_id=str(session_id))
-            set_notice(
+            warned = True  # W1: the warning is added to the notice and wins the popup
+            await add_notice_and_alert(
                 manager,
                 _(
                     "Telegram-сеанс не завершён автоматически — завершите вручную "
                     "в приложении (Настройки → Устройства)."
                 ),
+                alert=True,  # the session stays alive: the operator must end it by hand (B6)
             )
         except Exception as error:  # noqa: BLE001 - Redis acquire error after DB commit
             _log.warning("userbot_logout_lease_error", error_type=type(error).__name__)
-            set_notice(
+            warned = True  # W1: the warning is added to the notice and wins the popup
+            await add_notice_and_alert(
                 manager,
                 _(
                     "Telegram-сеанс не завершён автоматически — завершите вручную "
                     "в приложении (Настройки → Устройства)."
                 ),
+                alert=True,  # the session stays alive: the operator must end it by hand (B6)
             )
+    if not warned:
+        # No logout warning: the revoke itself is the outcome of the click (W1: one popup).
+        await answer_alert(manager, _("Сессия отозвана, прокси в карантине."), alert=True)
     await manager.switch_to(UserbotSG.sessions)
 
 
@@ -752,21 +766,21 @@ async def on_edit_text(message: Message, widget: Any, manager: DialogManager, va
 
 async def start_edit_text(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.switch_to(UserbotSG.edit_text)
 
 
 async def start_edit_chats(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.switch_to(UserbotSG.edit_chats)
 
 
 async def start_edit_schedule(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.switch_to(UserbotSG.edit_schedule)
 
@@ -868,7 +882,7 @@ async def on_mailing(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
 ) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     manager.dialog_data["mailing_id"] = str(item_id)
     await manager.switch_to(UserbotSG.mailing_card)
@@ -915,9 +929,9 @@ async def _mailing_action(manager: DialogManager, action: str) -> None:
         elif action == "delete":
             await service.delete_mailing(mailing_id, _tenant(manager))  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Готово."))
+        await notice_and_alert(manager, _("Готово."), alert=False)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
 
 
 async def on_pause(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
@@ -937,7 +951,7 @@ async def on_send_now(callback: CallbackQuery, widget: Any, manager: DialogManag
 
 async def ask_delete_mailing(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     await manager.switch_to(UserbotSG.confirm_delete_mailing)
 
@@ -952,7 +966,7 @@ async def on_delete_mailing(callback: CallbackQuery, widget: Any, manager: Dialo
 
 async def start_create(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     if not _allowed(manager):
-        await callback.answer(_("Недостаточно прав для этого действия."))
+        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
         return
     manager.dialog_data.pop("draft_chats", None)
     manager.dialog_data.pop("draft_text", None)

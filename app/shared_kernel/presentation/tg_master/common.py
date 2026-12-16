@@ -17,6 +17,8 @@ from html import escape
 from typing import Any, Final, Protocol, runtime_checkable
 
 import structlog
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import CallbackQuery
 from aiogram.utils.markdown import hbold
 from aiogram_dialog import DialogManager
 from dishka.integrations.aiogram import CONTAINER_NAME
@@ -25,14 +27,23 @@ from app.core.i18n import gettext as _
 from app.shared_kernel.domain.exceptions import DomainError
 
 __all__ = [
+    "ALERT_LIMIT",
     "CONTAINER_NAME",
     "LABEL_LIMIT",
     "NOTICE_KEY",
+    "NOTICE_POPUP_KEY",
     "ErrorTexts",
     "Outcome",
+    "popup",
+    "alert_text",
+    "answer_alert",
+    "event_of",
+    "notice_and_alert",
+    "popup_of_mutate",
     "StaleCacheReporting",
     "actor_id",
     "add_notice",
+    "add_notice_and_alert",
     "compose",
     "denied_text",
     "error_text",
@@ -131,6 +142,81 @@ def add_notice(manager: DialogManager, text: str) -> None:
     manager.dialog_data[NOTICE_KEY] = f"{current}\n{text}" if current else text
 
 
+# --- callback popups (BF1 F5-A; BF2 P2: every button outcome = notice + popup) ------------
+
+
+#: Longest text of a callback popup (Telegram's ``answerCallbackQuery`` limit).
+ALERT_LIMIT: Final = 200
+#: ``middleware_data`` key with the id of the callback already answered with a popup in this
+#: update: the first popup wins, a later notice of the same click only updates the window text.
+NOTICE_POPUP_KEY: Final = "notice_popup"
+
+
+def alert_text(text: str) -> str:
+    """Popup text of a notice: one plain line (newlines / runs of spaces -> one space), at most
+    :data:`ALERT_LIMIT` characters. Notices are plain gettext strings (no HTML/Markdown); a text
+    whose hint must survive the cut is passed with the hint first (see the log channels dialog)."""
+    plain = " ".join(text.split())
+    return plain if len(plain) <= ALERT_LIMIT else plain[: ALERT_LIMIT - 1] + "…"
+
+
+def event_of(manager: DialogManager) -> CallbackQuery | None:
+    """The callback of the current update, or ``None`` (a text input, a getter, a manager stub
+    without ``event``): only a callback can be answered with a popup."""
+    event = getattr(manager, "event", None)
+    return event if isinstance(event, CallbackQuery) else None
+
+
+async def popup(callback: CallbackQuery | None, text: str, *, alert: bool = True) -> None:
+    """Popup of ``callback``: a modal alert for a refusal, a toast for a success. A failed answer
+    (Telegram unavailable, an expired callback) is logged at debug and never breaks the handler."""
+    if callback is None:
+        return
+    try:
+        await callback.answer(alert_text(text), show_alert=alert)
+    except TelegramAPIError as error:
+        _log.debug("master_bot_alert_failed", error=str(error))
+
+
+async def answer_alert(manager: DialogManager, text: str, *, alert: bool = True) -> None:
+    """``alert`` of the current callback (:func:`event_of`), once per update. The notice in the
+    window stays the primary channel; a non-callback event has nothing to answer."""
+    event = event_of(manager)
+    if event is None:
+        return
+    data = getattr(manager, "middleware_data", None)
+    key = getattr(event, "id", None) or id(event)
+    if isinstance(data, dict):
+        if data.get(NOTICE_POPUP_KEY) == key:
+            return
+        data[NOTICE_POPUP_KEY] = key
+    await popup(event, text, alert=alert)
+
+
+async def notice_and_alert(
+    manager: DialogManager, text: str, *, alert: bool = True, popup: str | None = None
+) -> None:
+    """``set_notice`` + :func:`answer_alert` of the same text (``popup`` - another text for the
+    popup, e.g. a failure with its hint first)."""
+    set_notice(manager, text)
+    await answer_alert(manager, popup or text, alert=alert)
+
+
+async def add_notice_and_alert(manager: DialogManager, text: str, *, alert: bool = False) -> None:
+    """``add_notice`` + a toast (or an alert) of the ADDED text only (fix-wave A1: a compound
+    notice would be cut at 200 characters in the popup; the window shows the whole notice)."""
+    add_notice(manager, text)
+    await answer_alert(manager, text, alert=alert)
+
+
+async def popup_of_mutate(manager: DialogManager, *, ok: bool) -> None:
+    """The notice just written by :func:`mutate` (the error text, «Готово.» / «Без изменений.»,
+    stale-cache warnings) once more: an alert when refused, a toast when done."""
+    notice = str(manager.dialog_data.get(NOTICE_KEY) or "")
+    if notice:
+        await answer_alert(manager, notice, alert=not ok)
+
+
 def compose(manager: DialogManager, *lines: str) -> str:
     """Window text: the pending notice (shown once) followed by ``lines``."""
     notice = manager.dialog_data.pop(NOTICE_KEY, "") or ""
@@ -168,16 +254,25 @@ class Outcome[T]:
 
 
 async def mutate[S, T](
-    manager: DialogManager, kind: type[S], call: Callable[[S], Awaitable[T]]
+    manager: DialogManager,
+    kind: type[S],
+    call: Callable[[S], Awaitable[T]],
+    *,
+    popup: bool = True,
 ) -> Outcome[T]:
     """Run one service mutation; the result (done / no change / error / stale cache)
-    becomes a notice of the next rendered window."""
+    becomes a notice of the next rendered window and, for a button click, a popup (an alert when
+    refused, a toast when done). ``popup=False`` - the handler shows its own notice afterwards
+    (then it calls :func:`popup_of_mutate` / :func:`notice_and_alert` itself)."""
     service = await resolve(manager, kind)
     try:
         result = await call(service)
     except DomainError as error:
         _log.info("master_bot_action_rejected", code=error.code)
-        set_notice(manager, error_text(error.code))
+        text = error_text(error.code)
+        set_notice(manager, text)
+        if popup:
+            await answer_alert(manager, text, alert=True)
         return Outcome(ok=False, code=error.code)
     # ``_noop`` is the write services' "requested state already held" flag.
     notice = _("Без изменений.") if getattr(service, "_noop", False) else _("Готово.")
@@ -186,4 +281,6 @@ async def mutate[S, T](
         warnings = [stale_cache_text(kind) for kind in stale] or [stale_cache_text("")]
         notice = "\n".join([notice, *dict.fromkeys(warnings)])
     set_notice(manager, notice)
+    if popup:
+        await answer_alert(manager, notice, alert=False)
     return Outcome(ok=True, value=result)

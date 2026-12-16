@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-15 22:36+0300\n"
+"POT-Creation-Date: 2026-12-16 20:00+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -198,6 +198,9 @@ msgstr ""
 msgid "api_id должен быть целым числом."
 msgstr ""
 
+msgid "captcha"
+msgstr ""
+
 msgid ""
 "chat_id нельзя очистить — чтобы остановить поток, выключите его кнопкой "
 "«Выключить»."
@@ -205,6 +208,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "chat_id: {chat_id}"
+msgstr ""
+
+msgid "maintenance"
+msgstr ""
+
+msgid "success"
 msgstr ""
 
 #, python-brace-format
@@ -286,6 +295,9 @@ msgstr ""
 msgid "Без медиа"
 msgstr ""
 
+msgid "Без результата"
+msgstr ""
+
 msgid "Без смещения используется этот часовой пояс; можно указать смещение или Z."
 msgstr ""
 
@@ -354,6 +366,14 @@ msgstr ""
 msgid "В список"
 msgstr ""
 
+msgid "Валюта"
+msgstr ""
+
+msgid ""
+"Валюту нельзя изменить: у магазина уже есть платежи, заказы или операции "
+"баланса."
+msgstr ""
+
 msgid "Ваш заказ доставлен."
 msgstr ""
 
@@ -365,6 +385,11 @@ msgstr ""
 msgid ""
 "Введите Telegram ID сотрудника (число). Username подхватится при его "
 "первом /start."
+msgstr ""
+
+msgid ""
+"Введите URL CryptoBot (https://pay.crypt.bot/api или https://testnet-"
+"pay.crypt.bot/api):"
 msgstr ""
 
 msgid ""
@@ -457,6 +482,9 @@ msgstr ""
 msgid "Введите описание («-» — очистить)"
 msgstr ""
 
+msgid "Введите описание размещения («-» или пусто — сброс к описанию товара)."
+msgstr ""
+
 msgid "Введите пароль 2FA сообщением (оно будет удалено):"
 msgstr ""
 
@@ -479,6 +507,9 @@ msgid "Введите три цены через пробел (RUB USD EUR); «-
 msgstr ""
 
 msgid "Введите три цены через пробел: RUB USD EUR."
+msgstr ""
+
+msgid "Введите целое число от 0 до 1000000 (меньше — выше в списке):"
 msgstr ""
 
 msgid "Ввести txid"
@@ -529,6 +560,9 @@ msgid "Все права (суперпользователь)."
 msgstr ""
 
 msgid "Выберите бота-отправителя:"
+msgstr ""
+
+msgid "Выберите валюту магазина"
 msgstr ""
 
 msgid "Выберите кнопки рассылки:"
@@ -1264,6 +1298,9 @@ msgstr ""
 msgid "Неизвестный тип медиа."
 msgstr ""
 
+msgid "Некорректная валюта."
+msgstr ""
+
 msgid "Некорректная сумма."
 msgstr ""
 
@@ -1295,6 +1332,11 @@ msgstr ""
 msgid "Некорректный Telegram ID."
 msgstr ""
 
+msgid ""
+"Некорректный URL CryptoBot: укажите https://pay.crypt.bot/api или https"
+"://testnet-pay.crypt.bot/api."
+msgstr ""
+
 msgid "Некорректный chat_id: введите целое число, например -1001234567890."
 msgstr ""
 
@@ -1320,6 +1362,9 @@ msgid "Некорректный txid."
 msgstr ""
 
 msgid "Некорректный курс: нужно конечное число больше нуля."
+msgstr ""
+
+msgid "Некорректный порядок: целое число от 0 до 1000000."
 msgstr ""
 
 msgid "Некорректный срок действия."
@@ -1374,10 +1419,19 @@ msgstr ""
 msgid "Нет свободного прокси."
 msgstr ""
 
+msgid ""
+"Нет свободного прокси: бот активен и повторяет попытки назначить прокси "
+"из пула (каждые ~10 с). Добавьте или активируйте прокси в разделе "
+"«Прокси» — бот запустится сам."
+msgstr ""
+
 msgid "Нет событий"
 msgstr ""
 
 msgid "Ничего не выбрано."
+msgstr ""
+
+msgid "Ничего не скопировано: выбранные подкатегории уже содержат товар."
 msgstr ""
 
 msgid "Новая частота и разброс в минутах, например 60 10:"
@@ -1459,6 +1513,9 @@ msgid "Описание"
 msgstr ""
 
 msgid "Описание (override)"
+msgstr ""
+
+msgid "Описание слишком длинное (до 1024 символов)."
 msgstr ""
 
 msgid "Описание слишком длинное."
@@ -1820,10 +1877,20 @@ msgstr ""
 msgid "Попробуйте позже."
 msgstr ""
 
+msgid "Порядок"
+msgstr ""
+
 msgid "Порядок по времени события: сначала новые"
 msgstr ""
 
 msgid "Порядок по времени события: сначала старые"
+msgstr ""
+
+msgid "Порядок сортировки размещения"
+msgstr ""
+
+#, python-brace-format
+msgid "Порядок: {order}"
 msgstr ""
 
 msgid "Посетители выбранного магазина"
@@ -1960,6 +2027,11 @@ msgstr ""
 msgid "Прокси"
 msgstr ""
 
+msgid ""
+"Прокси назначится автоматически из пула при следующем запуске или сверке "
+"(~10 с); если пул пуст — бот остаётся активным и повторяет попытки."
+msgstr ""
+
 msgid "Прокси не найден."
 msgstr ""
 
@@ -1968,6 +2040,10 @@ msgid "Прокси: {proxy}"
 msgstr ""
 
 msgid "Пропустить"
+msgstr ""
+
+#, python-brace-format
+msgid "Пропущено (уже размещено): {skipped}"
 msgstr ""
 
 #, python-brace-format
@@ -2067,6 +2143,9 @@ msgstr ""
 msgid "Рассылок пока нет."
 msgstr ""
 
+msgid "Результат"
+msgstr ""
+
 #, python-brace-format
 msgid "Результаты поиска: {query}"
 msgstr ""
@@ -2157,6 +2236,10 @@ msgid "Системные настройки"
 msgstr ""
 
 msgid "Системные настройки не инициализированы. Обратитесь к администратору."
+msgstr ""
+
+#, python-brace-format
+msgid "Скопировано размещений: {copied}"
 msgstr ""
 
 msgid "Скопировать /newbot"
@@ -2400,6 +2483,9 @@ msgid "Токен принадлежит другому боту."
 msgstr ""
 
 msgid "Токен сервис-бота логов невалиден — обратитесь к администратору платформы."
+msgstr ""
+
+msgid "Только с результатом"
 msgstr ""
 
 #, python-brace-format
@@ -2728,6 +2814,9 @@ msgid "изменение"
 msgstr ""
 
 msgid "изменение описания"
+msgstr ""
+
+msgid "изменение порядка размещения"
 msgstr ""
 
 msgid "изменение прав"

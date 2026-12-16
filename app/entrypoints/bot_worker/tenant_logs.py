@@ -360,6 +360,7 @@ def _settings_labels(gettext: Callable[[str], str]) -> dict[str, str]:
         "default_language_code": gettext("Язык по умолчанию"),
         "support_chat_id": gettext("Чат поддержки"),
         "news_chat_id": gettext("Канал новостей"),
+        "currency": gettext("Валюта"),
     }
 
 
@@ -374,6 +375,7 @@ def _detail_labels(gettext: Callable[[str], str]) -> dict[str, str]:
         "is_unlimited": gettext("Безлимит"),
         "media": gettext("Медиа"),
         "description": gettext("Описание"),
+        "sort_order": gettext("Порядок"),
         "section_id": gettext("Раздел"),
         "subcategory_id": gettext("Подкатегория"),
         "linked": gettext("Привязано"),
@@ -446,6 +448,7 @@ def _catalog_actions(gettext: Callable[[str], str]) -> dict[str, str]:
         "bulk_set_active": gettext("массовое вкл/выкл"),
         "bulk_set_prices": gettext("массовое изменение цен"),
         "copy_placement": gettext("копирование размещения"),
+        "set_sort_order": gettext("изменение порядка размещения"),
     }
 
 

@@ -646,6 +646,101 @@ async def test_rename_and_settings_flag_language_chats() -> None:
 
 
 @SCENARIO
+async def test_settings_currency_selection() -> None:
+    """BF1: «Валюта: RUB» -> selection window -> USD; the same value is a no-op."""
+    shop = _tenant("Shop C", "shop-c")
+    env = Env(SUPER, [shop])
+    env.settings[shop.id].currency = "RUB"
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop C (shop-c)")
+    await env.press("Настройки магазина")
+    assert "Валюта: RUB" in env.buttons()
+    await env.press("Валюта: RUB")
+    assert "Выберите валюту магазина" in env.text()
+    assert "✅ RUB" in env.buttons() and "▫️ USD" in env.buttons()
+    await env.press("▫️ USD")
+    assert ("update_settings", ACTOR, shop.id, {"currency": "USD"}) in env.tenants.calls
+    assert "Настройки магазина" in env.text()  # back to settings
+    assert "Валюта: USD" in env.buttons()
+    call = ("update_settings", ACTOR, shop.id, {"currency": "USD"})
+    # the same value: the service reports a no-op, the user is back in settings
+    env.tenants._noop = True
+    try:
+        await env.press("Валюта: USD")
+        await env.press("✅ USD")
+    finally:
+        env.tenants._noop = False
+    assert env.tenants.calls.count(call) == 2
+    assert "Без изменений." in env.text()
+    assert "Настройки магазина" in env.text()
+    # the shop card is untouched by the currency (no new line there)
+    await env.press("Назад")
+    assert "Валюта" not in env.text()
+
+
+@SCENARIO
+async def test_settings_currency_popups() -> None:
+    """should-1 / P1: a refusal by the currency buttons is notice + alert; a success and a
+    no-op are toasts."""
+    from tests.unit.test_dialogs_log_channels import _ToastBot
+
+    shop = _tenant("Shop P", "shop-p")
+    env = Env(SUPER, [shop])
+    env.settings[shop.id].currency = "RUB"
+    toast_bot = _ToastBot()
+    env.client.bot = toast_bot
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop P (shop-p)")
+    await env.press("Настройки магазина")
+    await env.press("Валюта: RUB")
+    await env.forge("t_cur_sel", "RUB", "GBP")  # a forged item: no service call
+    assert toast_bot.popups == [("Некорректная валюта.", True)]
+    env.tenants.errors["update_settings"] = ValidationError("locked", code="currency_locked")
+    await env.press("▫️ EUR")
+    assert toast_bot.popups[-1] == (error_text("currency_locked"), True)
+    assert "Выберите валюту магазина" in env.text()  # the window is not left
+    env.tenants.errors.pop("update_settings")
+    await env.press("▫️ USD")
+    assert toast_bot.popups[-1] == ("Готово.", False)
+    assert "Валюта: USD" in env.buttons()
+    env.tenants._noop = True
+    try:
+        await env.press("Валюта: USD")
+        await env.press("✅ USD")
+    finally:
+        env.tenants._noop = False
+    assert toast_bot.popups[-1] == ("Без изменений.", False)
+
+
+@SCENARIO
+async def test_settings_currency_locked_keeps_selection_window() -> None:
+    shop = _tenant("Shop L", "shop-l")
+    env = Env(SUPER, [shop])
+    env.settings[shop.id].currency = "RUB"
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop L (shop-l)")
+    await env.press("Настройки магазина")
+    await env.press("Валюта: RUB")
+    env.tenants.errors["update_settings"] = ValidationError("locked", code="currency_locked")
+    await env.press("▫️ EUR")
+    assert "Валюту нельзя изменить: у магазина уже есть платежи, заказы или операции баланса." in (
+        env.text()
+    )
+    assert "Выберите валюту магазина" in env.text()  # the window is not left
+    assert env.settings[shop.id].currency == "RUB"
+    # a forged item outside SHOP_CURRENCIES (the first rendered button is RUB)
+    env.tenants.errors.pop("update_settings")
+    calls = len(env.tenants.calls)
+    await env.forge("t_cur_sel", "RUB", "GBP")
+    assert "Некорректная валюта." in env.text()
+    assert "Выберите валюту магазина" in env.text()
+    assert len(env.tenants.calls) == calls
+
+
+@SCENARIO
 async def test_restore_from_deleted() -> None:
     gone = _tenant("Shop D", "shop-d", deleted=True)
     bots = SimpleNamespace(count_enabled_for_tenant=AsyncMock(return_value=0))

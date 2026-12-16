@@ -23,10 +23,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.billing.currency_lock import tenant_currency_stmt
 from app.modules.billing.models import Payment, ledger_reference
 from app.modules.billing.service import BalanceService
 from app.modules.bot_manager.models import Customer
-from app.modules.iam.models import DEFAULT_SHOP_CURRENCY, Tenant, TenantSettings
+from app.modules.iam.models import DEFAULT_SHOP_CURRENCY, Tenant
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -155,9 +156,7 @@ class AdjustmentService:
         return await self._session.scalar(stmt)
 
     async def get_currency(self, tenant_id: UUID) -> str:
-        currency = await self._session.scalar(
-            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
-        )
+        currency = await self._session.scalar(tenant_currency_stmt(tenant_id))  # FOR SHARE
         return currency or DEFAULT_SHOP_CURRENCY
 
     async def get_balance_amount(self, tenant_id: UUID, customer_id: UUID) -> Decimal:

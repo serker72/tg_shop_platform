@@ -26,7 +26,10 @@ from app.modules.billing.presentation.tg_master.states import (
 )
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
-from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    resolve,
+)
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
     nav_texts_getter,

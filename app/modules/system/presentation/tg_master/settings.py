@@ -41,6 +41,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     register_error_texts,
     register_stale_cache_texts,
     resolve,
@@ -237,7 +238,7 @@ async def edit_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
 
 
 async def _deny(callback: CallbackQuery) -> None:
-    await callback.answer(denied_text())
+    await callback.answer(denied_text(), show_alert=True)
 
 
 async def _on_maintenance(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -247,7 +248,7 @@ async def _on_maintenance(callback: CallbackQuery, button: Button, manager: Dial
     try:
         settings = await (await resolve(manager, SystemSettingsService)).get()
     except DomainError as error:
-        await callback.answer(error_text(error.code))
+        await callback.answer(error_text(error.code), show_alert=True)
         return
     manager.dialog_data[TARGET_KEY] = not bool(settings.is_maintenance_mode)
     await manager.switch_to(SettingsSG.confirm)
@@ -260,7 +261,7 @@ async def _on_confirm(callback: CallbackQuery, button: Button, manager: DialogMa
     target = manager.dialog_data.pop(TARGET_KEY, None)
     if not isinstance(target, bool):
         # Repeated / forged "Yes" or lost FSM data: never guess the target state.
-        set_notice(manager, _("Некорректное действие, повторите."))
+        await notice_and_alert(manager, _("Некорректное действие, повторите."))
         await manager.switch_to(SettingsSG.main)
         return
     enabled = target
@@ -278,7 +279,7 @@ async def _on_global_moderation(
     try:
         settings = await (await resolve(manager, SystemSettingsService)).get()
     except DomainError as error:
-        await callback.answer(error_text(error.code))
+        await callback.answer(error_text(error.code), show_alert=True)
         return
     enabled = not bool(getattr(settings, "global_requires_moderation", False))
     actor = actor_id(manager)
@@ -368,7 +369,7 @@ async def _on_retention_confirm(
     manager.dialog_data.pop(RETENTION_KEY, None)
     if pending is None:
         # Repeated / forged "Yes" or lost FSM data: never guess the value.
-        set_notice(manager, _("Некорректное действие, повторите."))
+        await notice_and_alert(manager, _("Некорректное действие, повторите."))
         await manager.switch_to(SettingsSG.main)
         return
     field, value = pending

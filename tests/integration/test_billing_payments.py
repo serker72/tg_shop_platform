@@ -9,6 +9,7 @@ HTTP-fail policy (D15), encrypted secrets and the D4 notification consumer.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -866,3 +867,49 @@ async def test_notify_uses_bot_proxy(
         await conn.execute(
             outbox_messages.delete().where(outbox_messages.c.timer_id == str(payment.id))
         )
+
+
+async def test_topup_waits_for_a_concurrent_currency_change(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P8b (BF2 addendum): the currency guard holds ``tenant_settings`` FOR UPDATE; a top-up
+    reading the currency FOR SHARE waits for that commit and then books the NEW currency."""
+    seed = await _seed(maker)  # currency RUB
+    fake = FakeProvider()
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: fake)
+
+    async def topup_in(session: AsyncSession) -> Payment:
+        service = TopupService(
+            session,
+            outbox=build_outbox_broker(cast("Any", session.bind)),
+            audit=SqlAuditLogger(),
+        )
+        return await service.create_topup(seed.tenant_id, seed.customer_id, Decimal("100.00"))
+
+    async with maker() as guard, maker() as payer:
+        # Session A - what update_settings does before a currency change: lock the settings row.
+        settings = (
+            await guard.execute(
+                select(TenantSettings)
+                .where(TenantSettings.tenant_id == seed.tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one()
+        settings.currency = "USD"
+        await guard.flush()
+        # Session B - the top-up blocks on the shared lock (it must not book the old currency).
+        pending = asyncio.create_task(topup_in(payer))
+        try:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(pending), 1.0)
+            assert fake.created == {}
+            await guard.commit()  # the guard commits the new currency
+            payment = await asyncio.wait_for(pending, 10)
+        finally:
+            # A failed assertion must not leave the payer waiting on FOR SHARE while its
+            # session closes (secondary errors / a held lock).
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+    assert payment.currency == "USD"
+    # The seed fee is 1.00 on top: the invoice is 101.00 in the NEW currency.
+    assert fake.created[str(payment.id)] == (Decimal("101.00"), "USD")

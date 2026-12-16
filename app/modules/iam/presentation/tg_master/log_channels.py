@@ -51,12 +51,15 @@ from app.shared_kernel.infrastructure.telegram_session import build_log_bot_sess
 from app.shared_kernel.presentation.tg_master.common import (
     NOTICE_KEY,
     actor_id,
+    answer_alert,
     compose,
     compose_heading,
     denied_text,
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
+    popup_of_mutate,
     resolve,
     set_notice,
 )
@@ -277,6 +280,16 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     return {"text": compose(dialog_manager, prompts.get(state, "")), **nav_texts()}
 
 
+# --- callback popups (F5-A) -------------------------------------------------------------
+
+
+def _hint_first(text: str) -> str | None:
+    """Popup text of a failure notice (<result>, newline, <hint>): the hint goes first so that
+    the 200-character cut of :func:`alert_text` keeps it (the notice shows the result first)."""
+    head, sep, hint = text.partition(chr(10))
+    return f"{hint} {head}" if sep and hint else None
+
+
 # --- navigation --------------------------------------------------------------------------
 
 
@@ -286,7 +299,7 @@ async def on_stream(
     """List row -> stream window; a forged stream id is refused."""
     tenant, refusal = await _scope(manager)
     if tenant is None or item not in LOG_STREAMS:
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     manager.dialog_data["stream"] = item
     await manager.switch_to(LogChannelsSG.stream)
@@ -295,7 +308,7 @@ async def on_stream(
 async def on_chat_input(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     tenant, refusal = await _scope(manager)
     if tenant is None or not _stream(manager):
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     await manager.switch_to(LogChannelsSG.chat_input)
 
@@ -305,10 +318,10 @@ async def on_thread_input(callback: CallbackQuery, button: Button, manager: Dial
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     if await _channel(manager, tenant, stream) is None:
-        await callback.answer(error_text("log_channel_not_found"))
+        await callback.answer(error_text("log_channel_not_found"), show_alert=True)
         return
     await manager.switch_to(LogChannelsSG.thread_input)
 
@@ -333,34 +346,38 @@ async def on_toggle(callback: CallbackQuery, button: Button, manager: DialogMana
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
         if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
-            set_notice(manager, error_text("log_channel_not_found"))
+            await notice_and_alert(manager, error_text("log_channel_not_found"))
+        await answer_alert(manager, str(manager.dialog_data[NOTICE_KEY]))  # F5-A
         return
-    await mutate(
+    outcome = await mutate(
         manager,
         TenantLogChannelService,
         lambda service: service.set_enabled(
             actor_id(manager), tenant.id, stream, not channel.is_enabled
         ),
     )
+    await popup_of_mutate(manager, ok=outcome.ok)  # F5-A
 
 
 async def on_thread_clear(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
         if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
-            set_notice(manager, error_text("log_channel_not_found"))
+            await notice_and_alert(manager, error_text("log_channel_not_found"))
+        await answer_alert(manager, str(manager.dialog_data[NOTICE_KEY]))  # F5-A
         return
-    await _save(manager, tenant, stream, chat_id=channel.chat_id, thread_id=None)
+    saved = await _save(manager, tenant, stream, chat_id=channel.chat_id, thread_id=None)
+    await popup_of_mutate(manager, ok=saved)  # F5-A
 
 
 async def on_chat_id(message: Message, widget: Any, manager: DialogManager, value: int) -> None:
@@ -489,30 +506,45 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        await callback.answer(refusal or denied_text())
+        await callback.answer(refusal or denied_text(), show_alert=True)
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
         if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
-            set_notice(manager, _("Сначала задайте chat_id."))
+            await notice_and_alert(manager, _("Сначала задайте chat_id."))
+        await answer_alert(manager, str(manager.dialog_data[NOTICE_KEY]))  # F5-A
         return
     settings = await resolve(manager, Settings)
     try:
         bot = await asyncio.wait_for(build_log_bot_session(settings), timeout=_TEST_TIMEOUT)
     except TimeoutError as error:
         _fail_log(tenant, stream, channel, error)
-        set_notice(manager, _failed(error, _("Telegram не отвечает, повторите позже")))
+        await notice_and_alert(
+            manager,
+            _failed(error, _("Telegram не отвечает, повторите позже")),
+            popup=_hint_first(_failed(error, _("Telegram не отвечает, повторите позже"))),
+        )
         return
     except Exception as error:  # noqa: BLE001 - a failed login must not crash the dialog
         _fail_log(tenant, stream, channel, error)
-        set_notice(manager, _failed(error, _login_hint(error)))
+        await notice_and_alert(
+            manager,
+            _failed(error, _login_hint(error)),
+            popup=_hint_first(_failed(error, _login_hint(error))),
+        )
         return
     if bot is None:
-        set_notice(
+        await notice_and_alert(
             manager,
             _(
-                "⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — обратитесь к администратору "
-                "платформы."
+                "⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — "
+                "обратитесь к администратору платформы."
+            ),
+            popup=_hint_first(
+                _(
+                    "⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — "
+                    "обратитесь к администратору платформы."
+                )
             ),
         )
         return
@@ -527,10 +559,14 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
         )
     except TimeoutError as error:
         _fail_log(tenant, stream, channel, error)
-        set_notice(manager, _failed(error, _("Telegram не отвечает, повторите позже")))
+        await notice_and_alert(
+            manager,
+            _failed(error, _("Telegram не отвечает, повторите позже")),
+            popup=_hint_first(_failed(error, _("Telegram не отвечает, повторите позже"))),
+        )
     except TelegramForbiddenError as error:
         _fail_log(tenant, stream, channel, error)
-        set_notice(
+        await notice_and_alert(
             manager,
             _failed(
                 error,
@@ -538,6 +574,15 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
                     "Добавьте сервис-бота логов в группу с правом отправки сообщений "
                     "(для форума — управления темами)."
                 ),
+            ),
+            popup=_hint_first(
+                _failed(
+                    error,
+                    _(
+                        "Добавьте сервис-бота логов в группу с правом отправки сообщений "
+                        "(для форума — управления темами)."
+                    ),
+                )
             ),
         )
     except TelegramBadRequest as error:
@@ -551,20 +596,29 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
                 else _("Проверьте chat_id, топик и права сервис-бота логов в чате.")
             )
         )
-        set_notice(manager, _failed(error, hint))
+        await notice_and_alert(
+            manager, _failed(error, hint), popup=_hint_first(_failed(error, hint))
+        )
     except TelegramAPIError as error:  # network, RetryAfter, server, unauthorized token
         _fail_log(tenant, stream, channel, error)
-        set_notice(
+        await notice_and_alert(
             manager,
             _failed(
                 error,
                 _login_hint(error)
                 or _("Проверьте права сервис-бота логов; при сбое сети повторите позже."),
             ),
+            popup=_hint_first(
+                _failed(
+                    error,
+                    _login_hint(error)
+                    or _("Проверьте права сервис-бота логов; при сбое сети повторите позже."),
+                )
+            ),
         )
     except Exception as error:  # noqa: BLE001 - the dialog reports any unexpected failure
         _fail_log(tenant, stream, channel, error)
-        set_notice(manager, _failed(error))
+        await notice_and_alert(manager, _failed(error), popup=_hint_first(_failed(error)))
     else:
         _log.info(
             "tenant_log_test_sent",
@@ -573,7 +627,8 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
             chat_id=channel.chat_id,
             thread_id=channel.message_thread_id,
         )
-        set_notice(manager, _("✅ Тестовое сообщение отправлено"))
+        await notice_and_alert(manager, _("✅ Тестовое сообщение отправлено"), alert=False)
+        await answer_alert(manager, _("✅ Тестовое сообщение отправлено"), alert=False)  # toast
     finally:
         await bot.session.close()
 

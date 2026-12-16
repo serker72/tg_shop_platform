@@ -14,12 +14,25 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.modules.catalog.service import CatalogService, parse_price, write_i18n
+from app.modules.catalog.service import (
+    INVALID_PLACEMENT_DESCRIPTION,
+    INVALID_SORT_ORDER,
+    PLACEMENT_DESCRIPTION_MAX_CHARS,
+    PLACEMENT_SORT_ORDER_MAX,
+    CatalogService,
+    PlacementCopyResult,
+    parse_price,
+    write_i18n,
+)
 from app.shared_kernel.domain.exceptions import (
     DomainError,
     EntityNotFoundError,
     PermissionDeniedError,
     ValidationError,
+)
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
 )
 
 pytestmark = pytest.mark.req("R-III.1", "R-III.4", "S-III.4")
@@ -376,3 +389,197 @@ async def test_set_product_media_rollback_compensates() -> None:
     storage = cast(Any, service.storage)
     new_key = storage.save.await_args.args[0]
     storage.delete.assert_awaited_once_with(new_key)  # orphan cleaned up
+
+
+# --- BF1: placement sort_order and copy counters ------------------------------------------
+
+
+@pytest.mark.parametrize("value", [-1, PLACEMENT_SORT_ORDER_MAX + 1, True, 1.5, "5"])
+async def test_update_placement_rejects_bad_sort_order(value: Any) -> None:
+    service = make_service()
+    placement = _placement(sort_order=0)
+    cast(Any, service.placements).get_by_id.return_value = placement
+    with pytest.raises(ValidationError) as caught:
+        await service.update_placement(ACTOR, TENANT, placement.id, sort_order=value)
+    assert caught.value.code == INVALID_SORT_ORDER
+    assert placement.sort_order == 0
+    cast(Any, service.session).commit.assert_not_awaited()
+    cast(Any, service.audit).record.assert_not_awaited()
+
+
+async def test_update_placement_sort_order_saved_and_audited() -> None:
+    service = make_service()
+    placement = _placement(sort_order=3)
+    cast(Any, service.placements).get_by_id.return_value = placement
+    # sort_order alone: one audit with the {"sort_order"} payload only (A3: no prices snapshot)
+    await service.update_placement(ACTOR, TENANT, placement.id, sort_order=PLACEMENT_SORT_ORDER_MAX)
+    assert placement.sort_order == PLACEMENT_SORT_ORDER_MAX
+    event = cast(Any, service.audit).record.await_args.args[1]
+    assert event.action == "product_change"
+    assert event.payload == {"sort_order": PLACEMENT_SORT_ORDER_MAX}
+    # together with prices: one audit record carrying both parts
+    await service.update_placement(
+        ACTOR, TENANT, placement.id, price_rub=Decimal("5"), sort_order=0
+    )
+    assert placement.sort_order == 0
+    event = cast(Any, service.audit).record.await_args.args[1]
+    assert event.action == "price_change"
+    assert event.payload["sort_order"] == 0
+
+
+async def test_copy_placement_returns_copied_and_skipped() -> None:
+    service = make_service()
+    source = _entity(
+        product_id=uuid4(),
+        subcategory_id=uuid4(),
+        price_override_rub=None,
+        price_override_usd=None,
+        price_override_eur=None,
+        description_override_i18n=None,
+        sort_order=4,
+    )
+    cast(Any, service.placements).get_by_id.return_value = source
+    product = _entity()
+    cast(Any, service.products).get_by_id.return_value = product
+    cast(Any, service.subcategories).get_by_id.return_value = _entity()
+    live, free = uuid4(), uuid4()
+    cast(Any, service.placements).get_pair_any.side_effect = lambda product_id, subcategory_id: (
+        _entity() if subcategory_id == live else None
+    )
+    # the source's own subcategory is neither copied nor counted as skipped
+    result = await service.copy_placement(
+        ACTOR, TENANT, source.id, [live, free, source.subcategory_id]
+    )
+    assert result == PlacementCopyResult(copied=1, skipped=1)
+    created = cast(Any, service.placements).create.await_args.args[0]
+    assert created.sort_order == 4 and created.subcategory_id == free
+    assert service._noop is False
+
+
+async def test_update_placement_sort_order_publishes_catalog_change() -> None:
+    """BF1 (4): a sort-only change publishes ONE ``catalog_change`` (stream ``catalog``) with its
+    own verb; prices + sort_order stay one ``price_change`` carrying the order."""
+    service = make_service()
+    placement = _placement(sort_order=0)
+    cast(Any, service.placements).get_by_id.return_value = placement
+    publish = AsyncMock(return_value=True)
+    cast(Any, service)._tenant_log = SimpleNamespace(publish=publish)
+    cast(Any, service).log_entity_title = AsyncMock(return_value="Ключ")
+    cast(Any, service).log_actor_display = AsyncMock(return_value="@admin")
+
+    await service.update_placement(ACTOR, TENANT, placement.id, sort_order=5)
+    publish.assert_awaited_once()
+    assert publish.await_args is not None
+    call = publish.await_args.kwargs
+    assert call["tenant_id"] == TENANT
+    assert call["stream"] is LogStream.CATALOG
+    assert call["event_type"] is TenantLogEventType.CATALOG_CHANGE
+    assert call["idempotency_key"].startswith("catalog_change:")
+    assert call["payload"] == {
+        "action": "set_sort_order",
+        "entity_type": "product_placement",
+        "entity_id": str(placement.id),
+        "entity_title": "Ключ",
+        "details": {"sort_order": 5},  # A3: no prices snapshot in a sort-only event
+        "actor_display": "@admin",
+    }
+
+    await service.update_placement(
+        ACTOR, TENANT, placement.id, price_rub=Decimal("5"), sort_order=1
+    )
+    assert publish.await_args is not None
+    call = publish.await_args.kwargs
+    assert call["payload"]["action"] == "price_change"
+    assert call["payload"]["details"]["sort_order"] == 1
+
+
+# --- BF1 fix-wave: B4 no-op, B6 description limit, verbs of combined changes ----------------
+
+
+def _publishing_service(placement: Any) -> tuple[CatalogService, AsyncMock]:
+    service = make_service()
+    cast(Any, service.placements).get_by_id.return_value = placement
+    publish = AsyncMock(return_value=True)
+    cast(Any, service)._tenant_log = SimpleNamespace(publish=publish)
+    cast(Any, service).log_entity_title = AsyncMock(return_value="Ключ")
+    cast(Any, service).log_actor_display = AsyncMock(return_value="@admin")
+    return service, publish
+
+
+def _last_payload(publish: AsyncMock) -> dict[str, Any]:
+    assert publish.await_args is not None
+    payload: dict[str, Any] = publish.await_args.kwargs["payload"]
+    return payload
+
+
+async def test_update_placement_same_values_are_noop() -> None:
+    """B4: the same sort order / the same description / a reset of an absent override -> no-op
+    (no audit, no tenant log, no commit), like ``set_placement_active``."""
+    service = make_service(lang="ru")
+    placement = _placement(sort_order=5, description_override_i18n={"ru": "Текст"})
+    cast(Any, service.placements).get_by_id.return_value = placement
+    await service.update_placement(ACTOR, TENANT, placement.id, sort_order=5)
+    assert service._noop is True
+    await service.update_placement(ACTOR, TENANT, placement.id, description="Текст")
+    assert service._noop is True
+    placement.description_override_i18n = None
+    await service.update_placement(ACTOR, TENANT, placement.id, description="")
+    assert service._noop is True
+    cast(Any, service.audit).record.assert_not_awaited()
+    cast(Any, service.session).commit.assert_not_awaited()
+    assert placement.sort_order == 5 and placement.description_override_i18n is None
+
+
+async def test_update_placement_description_limit() -> None:
+    """B6: at most 1024 characters (the Telegram caption limit); a longer text is refused."""
+    service = make_service()
+    placement = _placement()
+    cast(Any, service.placements).get_by_id.return_value = placement
+    await service.update_placement(
+        ACTOR, TENANT, placement.id, description="я" * PLACEMENT_DESCRIPTION_MAX_CHARS
+    )
+    assert placement.description_override_i18n == {"ru": "я" * PLACEMENT_DESCRIPTION_MAX_CHARS}
+    with pytest.raises(ValidationError) as caught:
+        await service.update_placement(
+            ACTOR, TENANT, placement.id, description="я" * (PLACEMENT_DESCRIPTION_MAX_CHARS + 1)
+        )
+    assert caught.value.code == INVALID_PLACEMENT_DESCRIPTION
+    cast(Any, service.session).commit.assert_awaited_once()
+
+
+async def test_update_placement_combined_changes_keep_their_verbs() -> None:
+    """should-6: description + sort -> ``update_description``; prices + sort -> ``price_change``;
+    a description-only event carries no prices snapshot (A3)."""
+    placement = _placement(sort_order=0)
+    service, publish = _publishing_service(placement)
+    await service.update_placement(ACTOR, TENANT, placement.id, description="Текст", sort_order=2)
+    assert _last_payload(publish)["action"] == "update_description"
+    assert _last_payload(publish)["details"] == {"description": True, "sort_order": 2}
+    await service.update_placement(
+        ACTOR, TENANT, placement.id, price_rub=Decimal("5"), sort_order=3
+    )
+    assert _last_payload(publish)["action"] == "price_change"
+    assert _last_payload(publish)["details"]["sort_order"] == 3
+    assert "prices" in _last_payload(publish)["details"]
+    await service.update_placement(ACTOR, TENANT, placement.id, description="Ещё")
+    assert _last_payload(publish)["action"] == "update_description"
+    assert _last_payload(publish)["details"] == {"description": True}
+
+
+async def test_copy_placement_source_only_is_noop() -> None:
+    """should-8: the source's own subcategory is neither copied nor skipped."""
+    service = make_service()
+    source = _entity(
+        product_id=uuid4(),
+        subcategory_id=uuid4(),
+        price_override_rub=None,
+        price_override_usd=None,
+        price_override_eur=None,
+        description_override_i18n=None,
+        sort_order=0,
+    )
+    cast(Any, service.placements).get_by_id.return_value = source
+    cast(Any, service.products).get_by_id.return_value = _entity()
+    result = await service.copy_placement(ACTOR, TENANT, source.id, [source.subcategory_id])
+    assert result == PlacementCopyResult(copied=0, skipped=0)
+    assert service._noop is True

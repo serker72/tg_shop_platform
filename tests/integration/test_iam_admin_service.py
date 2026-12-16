@@ -6,12 +6,16 @@ import itertools
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.billing.models import BalanceTransaction, Payment
+from app.modules.bot_manager.models import Customer
+from app.modules.catalog.models import Product
 from app.modules.iam import admin_service as svc
 from app.modules.iam.admin_service import (
     AccessAdminService,
@@ -46,6 +50,7 @@ from app.modules.iam.permissions import (
 )
 from app.modules.iam.service import PERMISSION_DENIED, PermissionService
 from app.modules.logging.models import AuditLog
+from app.modules.orders.models import Order
 from app.shared_kernel.domain.exceptions import (
     DomainError,
     EntityAlreadyExistsError,
@@ -146,6 +151,162 @@ async def test_create_tenant_creates_settings_and_audit(
         await services["tenant"].update_settings(
             admin.telegram_user_id, tenant.id, {"default_language_code": "zz"}
         )
+
+
+async def test_currency_guarded_by_money_history(
+    session: AsyncSession, services: dict[str, Any]
+) -> None:
+    """BF1 (D1): a shop without money history may change its currency (audited); one
+    ``balance_transactions`` row is enough to lock it; the same value is a no-op then."""
+    admin = await make_user(session, role=ROLE_ADMIN)
+    tenant_row = await services["tenant"].create(
+        admin.telegram_user_id, name="Shop", slug=f"s-{uuid.uuid4().hex[:8]}"
+    )
+    tenant = Ref(tenant_row.id)
+    settings = await services["tenant"].update_settings(
+        admin.telegram_user_id, tenant.id, {"currency": "USD"}
+    )
+    assert settings.currency == "USD"
+    assert await audit_count(session, "iam.tenant.settings_update", admin.telegram_user_id) == 1
+    with pytest.raises(ValidationError) as info:
+        await services["tenant"].update_settings(
+            admin.telegram_user_id, tenant.id, {"currency": "GBP"}
+        )
+    assert info.value.code == svc.INVALID_CURRENCY
+
+    customer = Customer(tenant_id=tenant.id, telegram_user_id=tg_id())
+    session.add(customer)
+    await session.flush()
+    session.add(
+        BalanceTransaction(
+            tenant_id=tenant.id,
+            customer_id=customer.id,
+            type="DEPOSIT",
+            amount=Decimal("1.00"),
+            currency="USD",
+            reference=f"ref-{uuid.uuid4().hex[:8]}",
+        )
+    )
+    await session.flush()
+    with pytest.raises(ValidationError) as info:
+        await services["tenant"].update_settings(
+            admin.telegram_user_id, tenant.id, {"currency": "RUB"}
+        )
+    assert info.value.code == svc.CURRENCY_LOCKED
+    assert await audit_count(session, "iam.tenant.settings_update", admin.telegram_user_id) == 1
+    stored = (
+        await session.scalars(select(TenantSettings).where(TenantSettings.tenant_id == tenant.id))
+    ).one()
+    assert stored.currency == "USD"
+    # the same value: a no-op even with money history (no guard query needed, no audit)
+    unchanged = await services["tenant"].update_settings(
+        admin.telegram_user_id, tenant.id, {"currency": "USD"}
+    )
+    assert unchanged.currency == "USD"
+    assert services["tenant"]._noop is True
+    assert await audit_count(session, "iam.tenant.settings_update", admin.telegram_user_id) == 1
+
+
+@pytest.mark.parametrize("table", ["payments", "orders"])
+async def test_currency_guard_sees_payments_and_orders(
+    session: AsyncSession, services: dict[str, Any], table: str
+) -> None:
+    """BF1 (1): the Core literals of ``tenant_has_money_history`` follow the real tables - one
+    ``payments`` / ``orders`` row locks the currency exactly like a ledger row does."""
+    admin = await make_user(session, role=ROLE_ADMIN)
+    tenant_row = await services["tenant"].create(
+        admin.telegram_user_id, name="Shop", slug=f"s-{uuid.uuid4().hex[:8]}"
+    )
+    tenant = Ref(tenant_row.id)
+    customer = Customer(tenant_id=tenant.id, telegram_user_id=tg_id())
+    session.add(customer)
+    await session.flush()
+    if table == "payments":
+        session.add(
+            Payment(
+                tenant_id=tenant.id,
+                customer_id=customer.id,
+                provider="btcpay",
+                external_id=f"ext-{uuid.uuid4().hex[:8]}",
+                amount=Decimal("5.00"),
+                currency="RUB",
+                status="PENDING",
+            )
+        )
+    else:
+        product = Product(
+            tenant_id=tenant.id,
+            name_i18n={"ru": "Товар"},
+            price_rub=Decimal("10.00"),
+            price_usd=Decimal("1.00"),
+            price_eur=Decimal("1.00"),
+        )
+        session.add(product)
+        await session.flush()
+        session.add(
+            Order(
+                tenant_id=tenant.id,
+                customer_id=customer.id,
+                product_id=product.id,
+                quantity=1,
+                currency="RUB",
+                unit_price=Decimal("10.00"),
+                total_amount=Decimal("10.00"),
+            )
+        )
+    await session.flush()
+    with pytest.raises(ValidationError) as info:
+        await services["tenant"].update_settings(
+            admin.telegram_user_id, tenant.id, {"currency": "USD"}
+        )
+    assert info.value.code == svc.CURRENCY_LOCKED
+    stored = (
+        await session.scalars(select(TenantSettings).where(TenantSettings.tenant_id == tenant.id))
+    ).one()
+    assert stored.currency == "RUB"
+    assert await audit_count(session, "iam.tenant.settings_update", admin.telegram_user_id) == 0
+
+
+async def test_currency_guard_counts_soft_deleted_rows_and_is_all_or_nothing(
+    session: AsyncSession, services: dict[str, Any]
+) -> None:
+    """should-3 / should-4: a soft-deleted payment still locks the currency; a mixed change
+    ``{currency, flag}`` refused with ``currency_locked`` applies nothing (one transaction)."""
+    admin = await make_user(session, role=ROLE_ADMIN)
+    tenant_row = await services["tenant"].create(
+        admin.telegram_user_id, name="Shop", slug=f"s-{uuid.uuid4().hex[:8]}"
+    )
+    tenant = Ref(tenant_row.id)
+    customer = Customer(tenant_id=tenant.id, telegram_user_id=tg_id())
+    session.add(customer)
+    await session.flush()
+    session.add(
+        Payment(
+            tenant_id=tenant.id,
+            customer_id=customer.id,
+            provider="btcpay",
+            external_id=f"ext-{uuid.uuid4().hex[:8]}",
+            amount=Decimal("5.00"),
+            currency="RUB",
+            status="PENDING",
+            is_deleted=True,
+        )
+    )
+    await session.flush()
+    before = (
+        await session.scalars(select(TenantSettings).where(TenantSettings.tenant_id == tenant.id))
+    ).one()
+    with pytest.raises(ValidationError) as info:
+        await services["tenant"].update_settings(
+            admin.telegram_user_id, tenant.id, {"currency": "USD", "is_store_open": True}
+        )
+    assert info.value.code == svc.CURRENCY_LOCKED
+    stored = (
+        await session.scalars(select(TenantSettings).where(TenantSettings.tenant_id == tenant.id))
+    ).one()
+    assert stored.currency == "RUB"  # the default of a fresh shop
+    assert stored.is_store_open == before.is_store_open is False  # the flag was not applied
+    assert await audit_count(session, "iam.tenant.settings_update", admin.telegram_user_id) == 0
 
 
 async def test_mutation_requires_permission_and_writes_nothing(

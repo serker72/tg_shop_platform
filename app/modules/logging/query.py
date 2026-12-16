@@ -53,6 +53,8 @@ class ActivityFilter:
     preorder_id: UUID | None = None
     moderator: int | None = None
     visitor: tuple[UUID, int] | None = None
+    result: str | None = None
+    result_present: bool | None = None
 
 
 @dataclass(slots=True)
@@ -132,8 +134,15 @@ class ActivityQueryRepository:
                 UserActivity.telegram_bot_id == master,
                 UserActivity.telegram_user_id == f.moderator,
             )
+        if f.result_present is not None:
+            q = q.where(
+                UserActivity.result.is_not(None)
+                if f.result_present
+                else UserActivity.result.is_(None)
+            )
         for name in (
             "action_type",
+            "result",
             "entity_type",
             "product_id",
             "category_id",

@@ -50,6 +50,7 @@ from app.modules.iam.metrics import (
 from app.modules.iam.models import (
     PERMISSION_SLUG_PATTERN,
     ROLE_SLUG_PATTERN,
+    SHOP_CURRENCIES,
     TENANT_SLUG_MAX_LENGTH,
     TENANT_SLUG_PATTERN,
     Role,
@@ -91,8 +92,10 @@ from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
     "CONFLICT",
+    "CURRENCY_LOCKED",
     "EXPIRES_AT_NOT_IN_FUTURE",
     "GLOBAL_PERMISSION_TENANT_OVERRIDE",
+    "INVALID_CURRENCY",
     "INVALID_EXPIRES_AT",
     "INVALID_NAME",
     "INVALID_ROLE_SLUG",
@@ -142,9 +145,12 @@ __all__ = [
 
 # --- error codes ---------------------------------------------------------------------
 CONFLICT: Final = "conflict"
+#: ``tenant_settings.currency`` is frozen once the shop has money history (BF1).
+CURRENCY_LOCKED: Final = "currency_locked"
 EXPIRES_AT_NOT_IN_FUTURE: Final = "expires_at_not_in_future"
 GLOBAL_PERMISSION_TENANT_OVERRIDE: Final = "global_permission_tenant_override"
 MODERATOR_HAS_GLOBAL_ACCESS: Final = "moderator_has_global_access"
+INVALID_CURRENCY: Final = "invalid_currency"
 INVALID_EXPIRES_AT: Final = "invalid_expires_at"
 INVALID_NAME: Final = "invalid_name"
 INVALID_ROLE_SLUG: Final = "invalid_role_slug"
@@ -181,6 +187,7 @@ TENANT_SETTINGS_FIELDS: Final[Mapping[str, str]] = {
     "is_captcha_enabled": "bool",
     "is_notifications_enabled": "bool",
     "default_language_code": "language",
+    "currency": "currency",
     "support_chat_id": "chat",
     "news_chat_id": "chat",
 }
@@ -319,7 +326,11 @@ def validate_expires_at(expires_at: datetime | None, now: datetime) -> None:
 
 
 def validate_tenant_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
-    """Known fields with the right types; language existence is checked by the service."""
+    """Known fields with the right types; language existence is checked by the service.
+
+    ``currency`` (BF1) must be one of :data:`~app.modules.iam.models.SHOP_CURRENCIES`;
+    anything else (``None`` included) is ``invalid_currency``.
+    """
     unknown = sorted(set(changes) - set(TENANT_SETTINGS_FIELDS))
     if unknown:
         raise ValidationError(f"Unknown settings: {unknown}", code=INVALID_SETTINGS)
@@ -335,6 +346,10 @@ def validate_tenant_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
                 and value != 0
                 and -_BIGINT_MAX < value < _BIGINT_MAX
             )
+        elif kind == "currency":
+            ok = isinstance(value, str) and value in SHOP_CURRENCIES
+            if not ok:
+                raise ValidationError(f"Unknown currency {value!r}", code=INVALID_CURRENCY)
         else:
             ok = value is None or (isinstance(value, str) and bool(value))
         if not ok:
@@ -946,7 +961,17 @@ class TenantAdminService(_AdminService):
     async def update_settings(
         self, actor_telegram_id: int, tenant_id: UUID, changes: Mapping[str, Any]
     ) -> TenantSettings:
-        """Flags, ``default_language_code`` (live language or ``None``) and chat ids."""
+        """Flags, ``default_language_code`` (live language or ``None``), ``currency`` and
+        chat ids.
+
+        ``currency`` (BF1): the same value is a no-op; a change is refused with
+        :data:`CURRENCY_LOCKED` while the shop has at least one payment, order or balance
+        transaction (soft-deleted rows included). The change is audited like every other
+        field (``before`` / ``after`` carry the ``currency`` key). Serialization (fix-wave A1):
+        the settings row is locked ``FOR UPDATE`` here and money transactions read the
+        currency ``FOR SHARE`` (``billing.currency_lock``), so a payment / ledger write and
+        a currency change serialize on the row.
+        """
         async with self._transaction():
             await self._authorize(actor_telegram_id, TENANTS_MANAGE)
             values = validate_tenant_settings(changes)
@@ -957,6 +982,11 @@ class TenantAdminService(_AdminService):
             values = {k: v for k, v in values.items() if getattr(settings, k) != v}
             if not values:
                 raise _NoChange
+            if "currency" in values and await self._repo.tenant_has_money_history(tenant_id):
+                raise ValidationError(
+                    "Currency is locked: the shop has payments, orders or balance transactions",
+                    code=CURRENCY_LOCKED,
+                )
             code = values.get("default_language_code")
             if code is not None and not await self._repo.language_is_live(code):
                 raise ValidationError(f"Unknown language {code!r}", code=LANGUAGE_NOT_FOUND)

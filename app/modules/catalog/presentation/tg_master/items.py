@@ -51,6 +51,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     resolve,
     set_notice,
     short,
@@ -189,7 +190,7 @@ async def on_item_click(
             actor_id(manager), _tenant(manager), _item_uuid(item, callback)
         )
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     manager.dialog_data["item_id"] = found.id.hex
     manager.dialog_data.pop("from_pending", None)
@@ -453,7 +454,7 @@ async def on_pending_click(
             actor_id(manager), _tenant(manager), _item_uuid(item, callback)
         )
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     manager.dialog_data["item_id"] = found.id.hex
     manager.dialog_data["from_pending"] = True
@@ -499,7 +500,7 @@ def _card_action(method: str, **kw: Any) -> Any:
             tenant_id = _tenant(manager)
             item_id = _need_id(manager, "item_id")
         except DomainError as error:
-            set_notice(manager, error_text(error.code))
+            await notice_and_alert(manager, error_text(error.code))
             return
         await mutate(
             manager,
@@ -516,7 +517,7 @@ async def on_approve(callback: CallbackQuery, button: Button, manager: DialogMan
         tenant_id = _tenant(manager)
         item_id = _need_id(manager, "item_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     outcome = await mutate(
         manager, CatalogItemsService, lambda s: s.approve_item(actor, tenant_id, item_id)
@@ -532,7 +533,7 @@ async def on_reject(callback: CallbackQuery, button: Button, manager: DialogMana
         tenant_id = _tenant(manager)
         item_id = _need_id(manager, "item_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     outcome = await mutate(
         manager, CatalogItemsService, lambda s: s.reject_item(actor, tenant_id, item_id)
@@ -551,7 +552,7 @@ async def on_fixed(callback: CallbackQuery, button: Button, manager: DialogManag
         service = await _service(manager)
         item = await service.get_item(actor, tenant_id, item_id)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await mutate(
         manager,
@@ -637,7 +638,10 @@ def items_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            MessageInput(on_media, content_types=[ContentType.PHOTO, ContentType.VIDEO]),
+            # BF1: any content type, so text/stickers/documents get the "Нужно фото или
+            # видео." notice instead of being ignored by the window (the album buffer is
+            # untouched: ``on_media`` returns before ``_album_append``).
+            MessageInput(on_media, content_types=[ContentType.ANY]),
             wizard_nav_row(
                 wizard_back_button(list_handler(ItemsSG.list, _cleanup_upload)),
                 list_state=ItemsSG.list,

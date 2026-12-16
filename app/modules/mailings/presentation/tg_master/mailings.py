@@ -56,6 +56,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
     set_notice,
 )
@@ -331,7 +332,7 @@ async def choose_mailing(callback: CallbackQuery, widget: Any, manager: DialogMa
             actor_id(manager), _uuid(getattr(manager, "item_id", None))
         )
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["mailing_id"] = mailing.id.hex
     await manager.switch_to(MailingsSG.report)
@@ -375,9 +376,9 @@ async def launch_saved(callback: CallbackQuery, button: Button, manager: DialogM
             actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
         )
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
-    set_notice(manager, _queued_notice(mailing.status))
+    await notice_and_alert(manager, _queued_notice(mailing.status), alert=False)
     await manager.switch_to(MailingsSG.list)
 
 
@@ -393,7 +394,7 @@ async def delete_mailing_request(
         if mailing.status != MAILING_STATUS_DRAFT:
             raise DomainError("Mailing is not a draft", code="mailing_not_draft")
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     await manager.switch_to(MailingsSG.confirm_delete)
 
@@ -407,12 +408,12 @@ async def delete_mailing_confirmed(
             actor_id(manager), _uuid(manager.dialog_data.get("mailing_id"))
         )
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("mailing_id", None)
     # The deleted draft may have been the only item of the last page: start over.
     manager.dialog_data["page"] = 0
-    set_notice(manager, _("Рассылка удалена."))
+    await notice_and_alert(manager, _("Рассылка удалена."), alert=False)
     await manager.switch_to(MailingsSG.list)
 
 
@@ -675,7 +676,7 @@ async def _finish_draft(callback: CallbackQuery, manager: DialogManager) -> None
     try:
         await _save_draft(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("edit_mailing", None)
     await _delete_preview(manager)
@@ -831,12 +832,12 @@ async def launch_draft(callback: CallbackQuery, button: Button, manager: DialogM
         await _delete_preview(manager)
         mailing = await service.launch(actor_id(manager), draft_id)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("draft_mailing_id", None)
     manager.dialog_data.pop("edit_mailing", None)
     _drop_media(manager)
-    set_notice(manager, _queued_notice(mailing.status))
+    await notice_and_alert(manager, _queued_notice(mailing.status), alert=False)
     await manager.switch_to(MailingsSG.list)
 
 
@@ -867,10 +868,10 @@ async def edit_draft(callback: CallbackQuery, button: Button, manager: DialogMan
                 error_type=type(error).__name__,
                 detail=str(error),
             )
-            set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+            await notice_and_alert(manager, _("Хранилище недоступно. Повторите редактирование."))
             return
         except DomainError as error:
-            await callback.answer(_error(error))
+            await callback.answer(_error(error), show_alert=True)
             return
     if draft_id:
         manager.dialog_data["edit_mailing"] = True
@@ -901,10 +902,10 @@ async def edit_saved(callback: CallbackQuery, button: Button, manager: DialogMan
             error_type=type(error).__name__,
             detail=str(error),
         )
-        set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+        await notice_and_alert(manager, _("Хранилище недоступно. Повторите редактирование."))
         return
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["draft_mailing_id"] = mailing.id.hex
     manager.dialog_data["draft_text"] = mailing.text
@@ -935,10 +936,10 @@ async def exit_preview(callback: CallbackQuery, button: Button, manager: DialogM
                 error_type=type(error).__name__,
                 detail=str(error),
             )
-            set_notice(manager, _("Хранилище недоступно. Повторите редактирование."))
+            await notice_and_alert(manager, _("Хранилище недоступно. Повторите редактирование."))
             return
         except DomainError as error:
-            await callback.answer(_error(error))
+            await callback.answer(_error(error), show_alert=True)
             return
         manager.dialog_data["edit_mailing"] = True
     await manager.switch_to(MailingsSG.create_bot)

@@ -24,12 +24,15 @@ from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.metrics import tenant_bots_stop_failures_total
-from app.modules.bot_manager.presentation.tg_master.states import BotsSG
 from app.modules.bot_manager.service import BotControlService
-from app.modules.catalog.presentation.tg_master.states import CatalogSG
 from app.modules.iam.admin_service import TENANT_SETTINGS_FIELDS, TenantAdminService
 from app.modules.iam.chat_ids import parse_chat_id
-from app.modules.iam.models import TENANT_SLUG_MAX_LENGTH, TENANT_SLUG_PATTERN
+from app.modules.iam.models import (
+    DEFAULT_SHOP_CURRENCY,
+    SHOP_CURRENCIES,
+    TENANT_SLUG_MAX_LENGTH,
+    TENANT_SLUG_PATTERN,
+)
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master.common import (
     load_tenant,
@@ -40,22 +43,31 @@ from app.modules.iam.presentation.tg_master.common import (
 )
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import LogChannelsSG, TenantsSG
-from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
 from app.modules.system.service import SystemSettingsService
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     add_notice,
+    add_notice_and_alert,
     compose,
     compose_heading,
     denied_text,
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
+    popup_of_mutate,
     resolve,
     set_notice,
     short,
+)
+from app.shared_kernel.presentation.tg_master.tenant_card import (
+    TenantCardAction,
+    card_action_buttons,
+    card_action_visibility,
+    register_tenant_card_action,
+    set_tenant_card_context,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
@@ -74,7 +86,12 @@ _log = structlog.get_logger(__name__)
 PAGE_SIZE = 10
 NAME_MAX_LENGTH: Final = 128
 _LANGUAGE_FIELD = "default_language_code"
+_CURRENCY_FIELD = "currency"
 _CLEAR = "-"
+#: Card buttons come from the registry (BF2 P3): the module dialogs above the shop settings,
+#: IAM's own log-channels button below them (the operator's order is unchanged).
+_CARD_MAIN: Final = ("t_bots", "t_btcpay", "t_mailings", "t_mailing_buttons", "open_catalog")
+_CARD_LOWER: Final = ("t_log_channels",)
 
 
 def parse_name(text: str) -> str:
@@ -100,6 +117,7 @@ def _setting_label(key: str) -> str:
         "is_captcha_enabled": _("Каптча при первом входе (применяется в течение минуты)"),
         "is_notifications_enabled": _("Уведомления"),
         "default_language_code": _("Язык по умолчанию"),
+        "currency": _("Валюта"),
         "support_chat_id": _("Чат поддержки"),
         "news_chat_id": _("Чат новостей"),
     }
@@ -118,13 +136,29 @@ async def _current(manager: DialogManager) -> Any:
     return await load_tenant(manager, manager.dialog_data.get("tenant_id"))
 
 
-async def open_catalog(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Open the catalog admin dialog for the selected shop (products.view)."""
-    found = await _current(manager)
-    if found is None or not snapshot_of(manager).decide("products.view", found[0].id).allowed:
-        await callback.answer(_("Нет доступа."))
+async def _open_log_channels(manager: DialogManager, tenant_id: UUID) -> None:
+    """Card button -> the tenant log channels dialog (``tenants.manage`` is re-checked here)."""
+    if not _can_manage(manager):
+        await notice_and_alert(manager, denied_text())
         return
-    await manager.start(CatalogSG.main, data={"tenant_id": str(found[0].id)})
+    await manager.start(LogChannelsSG.list, data={"tenant_id": str(tenant_id)})
+
+
+def register_tenant_card_actions() -> None:
+    """IAM's own card button + the card readers of :mod:`tenant_card` (called from the package
+    ``__init__``; the other modules register their buttons in their packages)."""
+    set_tenant_card_context(current=_current, snapshot_of=snapshot_of)
+    register_tenant_card_action(
+        TenantCardAction(
+            id="t_log_channels",
+            label=lambda: _("📋 Лог-каналы"),
+            order=50,
+            permission=None,
+            open=_open_log_channels,
+            flag="is_live",
+            require_live=True,
+        )
+    )
 
 
 def _not_found(manager: DialogManager, **extra: Any) -> dict[str, Any]:
@@ -173,14 +207,6 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "is_active": False,
         "is_inactive": False,
         "is_deleted": False,
-        "can_bots": False,
-        "btn_bots": _("🤖 Боты"),
-        "can_mailings": False,
-        "btn_mailings": _("📨 Рассылки"),
-        "btn_mailing_buttons": _("🔘 Кнопки рассылок"),
-        "can_catalog": False,
-        "btn_catalog": _("🛍 Каталог"),
-        "can_accounting": False,
         "btn_rename": _("Переименовать"),
         "btn_settings": _("Настройки магазина"),
         "btn_log_channels": _("📋 Лог-каналы"),
@@ -209,24 +235,16 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         for key in _fields("chat"):
             lines.append(f"{_setting_label(key)}: {getattr(settings, key) or '—'}")
     manage = _can_manage(dialog_manager)
-    can_bots = snapshot_of(dialog_manager).decide("bots.manage", tenant.id).allowed
-    can_mailings = snapshot_of(dialog_manager).decide("mailings.manage", tenant.id).allowed
-    can_catalog = snapshot_of(dialog_manager).decide("products.view", tenant.id).allowed
-    from app.modules.iam.permissions import ACCOUNTING_MANAGE
-
-    can_accounting = snapshot_of(dialog_manager).decide(ACCOUNTING_MANAGE, tenant.id).allowed
+    live = manage and not tenant.is_deleted
     data.update(
         text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         can_manage=manage,
-        is_live=manage and not tenant.is_deleted,
+        is_live=live,
         is_active=manage and tenant.is_active and not tenant.is_deleted,
         is_inactive=manage and not tenant.is_active and not tenant.is_deleted,
         is_deleted=manage and tenant.is_deleted,
-        can_bots=can_bots,
-        can_mailings=can_mailings,
-        can_catalog=can_catalog,
-        can_accounting=can_accounting,
     )
+    data.update(card_action_visibility(snapshot_of(dialog_manager), tenant.id, live=live))
     return {**data, **nav_texts()}
 
 
@@ -234,7 +252,13 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     found = await _current(dialog_manager)
     if found is None or found[0].is_deleted:
         return _not_found(
-            dialog_manager, flags=[], chats=[], btn_language="", btn_timezone="", can_timezone=False
+            dialog_manager,
+            flags=[],
+            chats=[],
+            btn_language="",
+            btn_currency="",
+            btn_timezone="",
+            can_timezone=False,
         )
     settings = found[1]
     flags = [
@@ -246,6 +270,8 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         for key in _fields("chat")
     ]
     language = getattr(settings, _LANGUAGE_FIELD, None)
+    # NOT NULL in the DB; the default only guards test doubles / legacy rows.
+    currency = getattr(settings, _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
     manage = _can_manage(dialog_manager)
     shop_on = bool(getattr(found[0], "requires_moderation", False))
     global_on = False
@@ -265,6 +291,7 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "flags": flags,
         "chats": chats,
         "btn_language": f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}",
+        "btn_currency": f"{_setting_label(_CURRENCY_FIELD)}: {currency}",
         "btn_timezone": (
             _("Часовой пояс: {timezone}").format(timezone=getattr(found[0], "timezone", "UTC"))
             if manage
@@ -291,6 +318,19 @@ async def language_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     return {
         "text": compose(dialog_manager, _("Выберите язык по умолчанию магазина")),
         "languages": items,
+        **nav_texts(),
+    }
+
+
+async def currency_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    """BF1: one button per :data:`SHOP_CURRENCIES` (the language window pattern)."""
+    found = await _current(dialog_manager)
+    if found is None or found[0].is_deleted:
+        return _not_found(dialog_manager, currencies=[])
+    current = getattr(found[1], _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
+    return {
+        "text": compose(dialog_manager, _("Выберите валюту магазина")),
+        "currencies": [(code, f"{mark(current == code)} {code}") for code in SHOP_CURRENCIES],
         **nav_texts(),
     }
 
@@ -349,45 +389,10 @@ async def on_tenant(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item: str
 ) -> None:
     if await load_tenant(manager, item) is None:
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     manager.dialog_data["tenant_id"] = item
     await manager.switch_to(TenantsSG.card)
-
-
-async def on_bots(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    found = await _current(manager)
-    if found is None or not snapshot_of(manager).decide("bots.manage", found[0].id).allowed:
-        await callback.answer(_("Нет доступа."))
-        return
-    await manager.start(BotsSG.list, data={"tenant_id": str(found[0].id)})
-
-
-async def on_log_channels(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    """Open the tenant log channels dialog (``tenants.manage`` is re-checked in every window)."""
-    found = await _current(manager)
-    if found is None or found[0].is_deleted or not _can_manage(manager):
-        await callback.answer(_("Нет доступа."))
-        return
-    await manager.start(LogChannelsSG.list, data={"tenant_id": str(found[0].id)})
-
-
-async def on_mailings(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    found = await _current(manager)
-    if found is None or not snapshot_of(manager).decide("mailings.manage", found[0].id).allowed:
-        await callback.answer(_("Нет доступа."))
-        return
-    await manager.start(MailingsSG.list, data={"tenant_id": str(found[0].id)})
-
-
-async def on_mailing_buttons(
-    callback: CallbackQuery, button: Button, manager: DialogManager
-) -> None:
-    found = await _current(manager)
-    if found is None or not snapshot_of(manager).decide("mailings.manage", found[0].id).allowed:
-        await callback.answer(_("Нет доступа."))
-        return
-    await manager.start(MailingButtonsSG.list, data={"tenant_id": str(found[0].id)})
 
 
 async def on_invalid(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
@@ -402,7 +407,7 @@ async def on_invalid_name(
 
 async def on_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if not _can_manage(manager):
-        set_notice(manager, denied_text())
+        await notice_and_alert(manager, denied_text())
         return
     manager.dialog_data.pop("new_name", None)
     await manager.switch_to(TenantsSG.create_name)
@@ -427,7 +432,7 @@ async def _with_tenant(manager: DialogManager) -> Any:
     """``(actor, tenant)`` of the current card if still readable, else a notice + list."""
     found = await _current(manager)
     if found is None:
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         await manager.switch_to(TenantsSG.list)
         return None
     return found
@@ -455,20 +460,26 @@ async def on_activate(callback: CallbackQuery, button: Button, manager: DialogMa
     found = await _with_tenant(manager)
     if found is not None:
         actor, tenant_id = actor_id(manager), found[0].id
-        outcome = await mutate(manager, TenantAdminService, lambda s: s.activate(actor, tenant_id))
+        outcome = await mutate(
+            manager, TenantAdminService, lambda s: s.activate(actor, tenant_id), popup=False
+        )
         tenant = outcome.value
         if outcome.ok and tenant is not None and tenant.is_active and not tenant.is_deleted:
             await _notify_autostart(manager, tenant.id)
+        await popup_of_mutate(manager, ok=outcome.ok)
 
 
 async def on_restore(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     found = await _with_tenant(manager)
     if found is not None:
         actor, tenant_id = actor_id(manager), found[0].id
-        outcome = await mutate(manager, TenantAdminService, lambda s: s.restore(actor, tenant_id))
+        outcome = await mutate(
+            manager, TenantAdminService, lambda s: s.restore(actor, tenant_id), popup=False
+        )
         tenant = outcome.value
         if outcome.ok and tenant is not None and tenant.is_active and not tenant.is_deleted:
             await _notify_autostart(manager, tenant.id)
+        await popup_of_mutate(manager, ok=outcome.ok)
 
 
 async def on_ask(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -487,11 +498,15 @@ async def on_confirm(callback: CallbackQuery, button: Button, manager: DialogMan
     )
     if action == "delete":
         ok = (
-            await mutate(manager, TenantAdminService, lambda s: s.soft_delete(actor, tenant_id))
+            await mutate(
+                manager, TenantAdminService, lambda s: s.soft_delete(actor, tenant_id), popup=False
+            )
         ).ok
     elif action == "deactivate":
         ok = (
-            await mutate(manager, TenantAdminService, lambda s: s.deactivate(actor, tenant_id))
+            await mutate(
+                manager, TenantAdminService, lambda s: s.deactivate(actor, tenant_id), popup=False
+            )
         ).ok
     else:
         ok = False
@@ -518,7 +533,8 @@ async def on_confirm(callback: CallbackQuery, button: Button, manager: DialogMan
                     "боты будут остановлены воркером автоматически."
                 )
             )
-            add_notice(manager, warning)
+            await add_notice_and_alert(manager, warning, alert=True)
+    await popup_of_mutate(manager, ok=ok)
     await manager.switch_to(TenantsSG.card)
 
 
@@ -538,7 +554,7 @@ async def on_shop_moderation(
 ) -> None:
     found = await _current(manager)
     if found is None or not _can_manage(manager):
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     enabled = not bool(getattr(found[0], "requires_moderation", False))
     actor, tenant_id = actor_id(manager), found[0].id
@@ -550,7 +566,7 @@ async def on_shop_moderation(
 async def on_flag(callback: CallbackQuery, widget: Any, manager: DialogManager, item: str) -> None:
     found = await _current(manager)
     if found is None or found[1] is None or item not in _fields("bool"):
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     await _update_settings(manager, {item: not bool(getattr(found[1], item))})
 
@@ -568,7 +584,7 @@ def _timezone_nav(
     async def navigate(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
         allowed = await _timezone_tenant(manager) is not None
         if not allowed:
-            await callback.answer(denied_text())
+            await callback.answer(denied_text(), show_alert=True)
             if not back:
                 return
         for key in ("timezone_query", "timezone_page", "timezone_shown", "timezone_has_next"):
@@ -599,7 +615,7 @@ async def on_timezone_value(
 ) -> None:
     tenant = await _timezone_tenant(manager)
     if tenant is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     state = manager.current_context().state
     zones: tuple[str, ...] = ()
@@ -612,7 +628,7 @@ async def on_timezone_value(
         if value not in zones:
             raise ValueError("Timezone not shown")
     except ValueError:
-        set_notice(manager, error_text("invalid_timezone"))
+        await notice_and_alert(manager, error_text("invalid_timezone"))
         return
     outcome = await mutate(
         manager, TenantAdminService, lambda s: s.set_timezone(actor_id(manager), tenant.id, value)
@@ -668,7 +684,7 @@ async def timezone_results_getter(dialog_manager: DialogManager, **kwargs: Any) 
 
 async def on_timezone_next(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if await _timezone_tenant(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     if not manager.dialog_data.get("timezone_has_next"):
         return
@@ -680,6 +696,24 @@ async def on_language(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item: str
 ) -> None:
     if await _update_settings(manager, {_LANGUAGE_FIELD: None if item == _CLEAR else item}):
+        await manager.switch_to(TenantsSG.settings)
+
+
+async def on_currency(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item: str
+) -> None:
+    """BF1: a forged ``item`` outside :data:`SHOP_CURRENCIES` is refused without a call.
+
+    The same currency -> no change (back to settings); ``currency_locked`` and other
+    errors leave the user in the selection window with the error notice. Every button
+    outcome is also a popup (F5-A): a refusal - an alert, a success / no change - a toast.
+    """
+    if item not in SHOP_CURRENCIES:
+        await notice_and_alert(manager, error_text("invalid_currency"))
+        return
+    ok = await _update_settings(manager, {_CURRENCY_FIELD: item})
+    await popup_of_mutate(manager, ok=ok)
+    if ok:
         await manager.switch_to(TenantsSG.settings)
 
 
@@ -703,13 +737,6 @@ async def on_chat(message: Message, widget: Any, manager: DialogManager, value: 
 
 def _back(state: Any, widget_id: str) -> SwitchTo:
     return SwitchTo(Format("{btn_back}"), id=widget_id, state=state)
-
-
-async def on_btcpay(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
-    """Open the BTCPay settings dialog (accounting.manage is re-checked there)."""
-    from app.modules.billing.presentation.tg_master.states import BillingSG
-
-    await manager.start(BillingSG.menu, data={"tenant_id": manager.dialog_data.get("tenant_id")})
 
 
 def _select(widget_id: str, items: str, on_click: Any) -> Select[str]:
@@ -769,31 +796,7 @@ def tenants_dialog() -> Dialog:
         Window(
             text,
             Column(
-                Button(Format("{btn_bots}"), id="t_bots", on_click=on_bots, when="can_bots"),
-                Button(
-                    Format("💳 BTCPay"),
-                    id="t_btcpay",
-                    on_click=on_btcpay,
-                    when="can_accounting",
-                ),
-                Button(
-                    Format("{btn_mailings}"),
-                    id="t_mailings",
-                    on_click=on_mailings,
-                    when="can_mailings",
-                ),
-                Button(
-                    Format("{btn_mailing_buttons}"),
-                    id="t_mailing_buttons",
-                    on_click=on_mailing_buttons,
-                    when="can_mailings",
-                ),
-                Button(
-                    Format("{btn_catalog}"),
-                    id="open_catalog",
-                    on_click=open_catalog,
-                    when="can_catalog",
-                ),
+                *card_action_buttons(ids=_CARD_MAIN).buttons,
                 SwitchTo(
                     Format("{btn_rename}"), id="t_rename", state=TenantsSG.rename, when="is_live"
                 ),
@@ -803,12 +806,7 @@ def tenants_dialog() -> Dialog:
                     state=TenantsSG.settings,
                     when="is_live",
                 ),
-                Button(
-                    Format("{btn_log_channels}"),
-                    id="t_log_channels",
-                    on_click=on_log_channels,
-                    when="is_live",
-                ),
+                *card_action_buttons(ids=_CARD_LOWER).buttons,
                 Button(
                     Format("{btn_deactivate}"), id="deactivate", on_click=on_ask, when="is_active"
                 ),
@@ -878,6 +876,7 @@ def tenants_dialog() -> Dialog:
                     when="can_shop_moderation",
                 ),
                 SwitchTo(Format("{btn_language}"), id="t_lang", state=TenantsSG.language),
+                SwitchTo(Format("{btn_currency}"), id="t_currency", state=TenantsSG.currency),
                 _timezone_nav(
                     "{btn_timezone}", "t_timezone", TenantsSG.timezone_presets, when="can_timezone"
                 ),
@@ -895,6 +894,13 @@ def tenants_dialog() -> Dialog:
             nav_menu_row(_back(TenantsSG.settings, "t_lang_back")),
             state=TenantsSG.language,
             getter=language_getter,
+        ),
+        Window(
+            text,
+            Column(_select("t_cur_sel", "currencies", on_currency)),
+            nav_menu_row(_back(TenantsSG.settings, "t_cur_back")),
+            state=TenantsSG.currency,
+            getter=currency_getter,
         ),
         Window(
             text,

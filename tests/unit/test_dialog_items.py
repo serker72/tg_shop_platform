@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -492,3 +492,41 @@ async def test_on_close_and_cleanup_upload_share_drop_helper(monkeypatch: Any) -
     await _check(ui._on_close, with_event=True)
     await _check(ui._cleanup_upload, with_event=False)
     ui._ALBUMS.clear()
+
+
+async def test_upload_window_text_gets_notice_and_stays() -> None:
+    """BF1 (D2): a text (or any non-media message) hits the notice branch of ``on_media``
+    and the upload window stays open; the album buffer is not touched."""
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    assert "Отправьте фото или видео" in env.text()
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    with patch.object(ui, "_album_append") as append, patch.object(ui, "_flush_album") as flush:
+        await env.send("просто текст")
+    append.assert_not_called()
+    flush.assert_not_called()
+    assert "Нужно фото или видео." in env.text()
+    assert "Отправьте фото или видео единицы" in env.text()  # the same window
+    assert env.buttons().count("Назад") == 1 and "В меню" in env.buttons()
+
+
+async def test_start_in_upload_window_resets_to_main_menu() -> None:
+    """P9 / should-5: `/start` in the upload window behaves as in every TextInput window - it is
+    NOT absorbed by the dialog; ``CommandStart`` resets the stack to the main menu."""
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    assert "Отправьте фото или видео" in env.text()
+    await env.start()
+    assert "Отправьте фото или видео" not in env.text()
+    assert "Магазины" in env.buttons()  # the main menu, not the upload window

@@ -19,7 +19,10 @@ from app.modules.iam.presentation.tg_master.states import (
     StaffSG,
     TenantsSG,
 )
-from app.modules.iam.presentation.tg_master.tenants import tenants_dialog
+from app.modules.iam.presentation.tg_master.tenants import (
+    register_tenant_card_actions,
+    tenants_dialog,
+)
 
 __all__ = [
     "EffectiveSG",
@@ -35,3 +38,7 @@ __all__ = [
     "staff_dialog",
     "tenants_dialog",
 ]
+
+# IAM's own shop-card button + the card readers of ``tenant_card`` (BF2 P3); the other modules
+# register their buttons in their ``presentation.tg_master`` packages.
+register_tenant_card_actions()

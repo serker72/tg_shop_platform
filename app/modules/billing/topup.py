@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.billing.currency_lock import tenant_currency_stmt
 from app.modules.billing.models import (
     Balance,
     Payment,
@@ -56,7 +57,6 @@ from app.modules.billing.providers.cryptobot import CryptoBotProvider, is_allowe
 from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
 from app.modules.catalog.service_storefront import StorefrontService
-from app.modules.iam.models import TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.modules.logging.ports import AuditLogger
@@ -220,7 +220,7 @@ class TopupService:
         if settings is None or not settings.is_enabled:
             raise DomainError("Top-up is disabled", code="topup_disabled")
         currency = await self._session.scalar(
-            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+            tenant_currency_stmt(tenant_id)  # FOR SHARE: serialized with a currency change
         )
         if currency is None:
             raise DomainError("Store settings not found", code="store_closed")
@@ -395,7 +395,7 @@ class TopupService:
             await self._session.commit()
             return False
         tenant_currency = await self._session.scalar(
-            select(TenantSettings.currency).where(TenantSettings.tenant_id == payment.tenant_id)
+            tenant_currency_stmt(payment.tenant_id)  # FOR SHARE
         )
         if tenant_currency is not None and tenant_currency != payment.currency:
             _log.warning(
@@ -617,7 +617,7 @@ class BinanceTopupService:
         if platform is None or not platform.is_enabled:
             raise DomainError("Top-up is disabled", code="topup_disabled")
         currency = await self._session.scalar(
-            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+            tenant_currency_stmt(tenant_id)  # FOR SHARE: serialized with a currency change
         )
         if currency is None:
             raise DomainError("Store settings not found", code="store_closed")
@@ -706,6 +706,13 @@ class BinanceTopupService:
                 raise DomainError("Deposit amount overflows Numeric(36,18)", code="invalid_amount")
             if candidate in used:
                 continue
+            # F2 (BF2 addendum): the commits above (D15: no open transaction during the HTTP
+            # calls) released the FOR SHARE lock; take it again before the insert so the deposit
+            # and a currency change (guard = money history) serialize. A change in between
+            # refuses the deposit: the client repeats it at the new rate.
+            locked_currency = await self._session.scalar(tenant_currency_stmt(tenant_id))
+            if locked_currency != currency:
+                raise DomainError("Currency changed, repeat the top-up", code="price_changed")
             payment = Payment(
                 id=payment_id,
                 tenant_id=tenant_id,

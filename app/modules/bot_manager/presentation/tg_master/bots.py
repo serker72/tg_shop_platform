@@ -33,6 +33,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
     set_notice,
 )
@@ -91,6 +92,38 @@ def _tenant_stop_reason(error: str | None) -> str | None:
     if error == "tenant_deleted":
         return _("Магазин удалён.")
     return None
+
+
+#: ``last_error`` codes of the card shown in Russian (the rest stay technical codes, BF2 P7).
+_STOP_REASONS = {
+    "no_proxy_available": _("Нет свободного прокси."),
+    "invalid_token": _("Telegram отклонил токен."),
+    "telegram_unavailable": _("Telegram недоступен. Попробуйте ещё раз."),
+}
+
+
+def _card_error(bot: Any) -> str:
+    """The «Ошибка: …» line: a localized reason, the technical code only if unknown."""
+    code = bot.last_error
+    return _tenant_stop_reason(code) or _STOP_REASONS.get(code or "") or code or "—"
+
+
+def _proxy_hint(bot: Any, *, use_proxy: bool) -> str | None:
+    """Hint under «Прокси: —» (BF2 P7). The runtime is correct by itself: the proxy is assigned
+    from the pool at the next start / reconcile (~10 s), an empty pool only makes the active bot
+    retry; the card only tells the operator what happens next."""
+    if not use_proxy or bot.proxy_id is not None:
+        return None
+    if bot.is_active and bot.status == "error" and bot.last_error == "no_proxy_available":
+        return _(
+            "Нет свободного прокси: бот активен и повторяет попытки назначить прокси из пула "
+            "(каждые ~10 с). Добавьте или активируйте прокси в разделе «Прокси» — "
+            "бот запустится сам."
+        )
+    return _(
+        "Прокси назначится автоматически из пула при следующем запуске или сверке (~10 с); "
+        "если пул пуст — бот остаётся активным и повторяет попытки."
+    )
 
 
 def _list_label(bot: Bot, *, read_only: bool) -> str:
@@ -157,7 +190,7 @@ async def choose_bot(callback: CallbackQuery, widget: Any, manager: DialogManage
     try:
         bot = await _find(manager, _uuid(getattr(manager, "item_id", None)))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("pending_bot", None)
     manager.dialog_data["bot_id"] = bot.id.hex
@@ -173,10 +206,14 @@ def _row_action(*, start: bool) -> Callable[..., Awaitable[None]]:
             action = service.start if start else service.stop
             await action(bot_id, actor_id(manager), tenant_id=_tenant(manager))
         except DomainError as error:
-            await callback.answer(_error(error))
+            await callback.answer(_error(error), show_alert=True)
             return
         if start:
-            set_notice(manager, _("Бот запускается — переоткройте карточку через пару секунд."))
+            await notice_and_alert(
+                manager,
+                _("Бот запускается — переоткройте карточку через пару секунд."),
+                alert=False,
+            )
         await manager.switch_to(BotsSG.list)
 
     return handler
@@ -189,6 +226,7 @@ async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         read_only = await service.tenant_is_read_only(actor_id(manager), _tenant(manager))
         bot = await _find(manager, _uuid(manager.dialog_data.get("bot_id")))
         proxy = await service.proxy_display(bot)
+        hint = _proxy_hint(bot, use_proxy=bool(getattr(service, "tenants_use_proxy", False)))
     except DomainError as error:
         return {
             "text": escape(compose(manager, _error(error))),
@@ -203,10 +241,9 @@ async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             _label(bot),
             f"Telegram ID: {bot.telegram_bot_id}",
             f"{ICONS[bot.status]} {bot.status} · " + (_("вкл") if bot.is_active else _("выкл")),
-            _("Ошибка: {error}").format(
-                error=_tenant_stop_reason(bot.last_error) or bot.last_error or "—"
-            ),
+            _("Ошибка: {error}").format(error=_card_error(bot)),
             _("Прокси: {proxy}").format(proxy=proxy or "—"),
+            *([hint] if hint else []),
         ),
         "card_items": [bot.id.hex],
         "can_mutate": not read_only,
@@ -225,10 +262,14 @@ def _action(method: str, target: Any) -> Callable[..., Awaitable[None]]:
                 tenant_id=_tenant(manager),
             )
         except DomainError as error:
-            await callback.answer(_error(error))
+            await callback.answer(_error(error), show_alert=True)
             return
         if method == "start":
-            set_notice(manager, _("Бот запускается — переоткройте карточку через пару секунд."))
+            await notice_and_alert(
+                manager,
+                _("Бот запускается — переоткройте карточку через пару секунд."),
+                alert=False,
+            )
         await manager.switch_to(target)
 
     return handler
@@ -257,7 +298,7 @@ def _enter(target: Any, *, card: bool = False) -> Callable[..., Awaitable[None]]
                 await _find(manager, bot_id)
                 manager.dialog_data["pending_bot"] = bot_id.hex
         except DomainError as error:
-            await callback.answer(_error(error))
+            await callback.answer(_error(error), show_alert=True)
             return
         await manager.switch_to(target)
 

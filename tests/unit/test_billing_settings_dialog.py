@@ -74,7 +74,8 @@ async def test_save_validation_error_shown(wired: Any, monkeypatch: pytest.Monke
     monkeypatch.setattr(wired, "upsert", _reject)
     manager = _manager()
     await billing_settings._save(manager, url="http://evil")
-    assert "CryptoBot URL" in manager.dialog_data["billing_error"]
+    assert "Некорректный URL CryptoBot" in manager.dialog_data["billing_error"]  # P6: Russian
+    assert "CryptoBot URL" not in manager.dialog_data["billing_error"]
     manager.switch_to.assert_awaited()
 
 

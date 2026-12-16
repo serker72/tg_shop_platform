@@ -53,6 +53,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
     set_notice,
 )
@@ -236,7 +237,7 @@ async def _choose(
     except ValueError:
         return
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("pending", None)
     manager.dialog_data.pop("edit", None)
@@ -276,11 +277,11 @@ async def _arm(callback: CallbackQuery, widget: Any, manager: DialogManager, ite
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     action = _actions(proxy).get(item_id)
     if action is None:
-        await callback.answer(_("Карточка прокси устарела. Повторите действие."))
+        await callback.answer(_("Карточка прокси устарела. Повторите действие."), show_alert=True)
         return
     manager.dialog_data["pending"] = {
         "token": uuid4().hex,
@@ -328,7 +329,7 @@ async def _apply(
         or pending["id"] != manager.dialog_data.get("proxy_id")
         or pending["action"] not in {"ban", "activate"}
     ):
-        await callback.answer(_("Карточка прокси устарела. Повторите действие."))
+        await callback.answer(_("Карточка прокси устарела. Повторите действие."), show_alert=True)
         return
     manager.dialog_data.pop("pending")
     service = await _service(manager)
@@ -338,9 +339,9 @@ async def _apply(
         action = service.ban if pending["action"] == "ban" else service.activate
         await action(proxy_id, actor_id(manager), expected=expected)
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
     else:
-        set_notice(manager, _("Статус прокси обновлён."))
+        await notice_and_alert(manager, _("Статус прокси обновлён."), alert=False)
     await manager.switch_to(ProxiesSG.card)
 
 
@@ -348,7 +349,7 @@ async def _add(callback: CallbackQuery, widget: Button, manager: DialogManager) 
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     if manager.dialog_data.get("pool_purpose") not in PROXY_PURPOSES:
         await manager.switch_to(ProxiesSG.types)
@@ -392,7 +393,7 @@ async def _pick_purpose(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["pool_purpose"] = (
         PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
@@ -501,7 +502,7 @@ async def _use_global_capacity(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     await _advance_with_capacity(manager, await _global_capacity(manager))
 
@@ -619,7 +620,7 @@ async def _edit_purpose_view(dialog_manager: DialogManager, **_kwargs: Any) -> d
 async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
     edit = manager.dialog_data.pop("edit", None)
     if not edit or edit.get("purpose") not in PROXY_PURPOSES:
-        set_notice(manager, _("Карточка прокси устарела. Повторите действие."))
+        await notice_and_alert(manager, _("Карточка прокси устарела. Повторите действие."))
         await manager.switch_to(ProxiesSG.card)
         return
     service = await _service(manager)
@@ -640,12 +641,12 @@ async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
             expected=expected,
         )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
     else:
         if original in PROXY_PURPOSES and original != edit["purpose"]:
             manager.dialog_data["pool_purpose"] = edit["purpose"]
             await _reset_pool_page(manager)
-        set_notice(manager, _("Параметры прокси обновлены."))
+        await notice_and_alert(manager, _("Параметры прокси обновлены."), alert=False)
     await manager.switch_to(ProxiesSG.card)
 
 
@@ -657,7 +658,7 @@ async def _edit_purpose(
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     purpose = PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
     manager.dialog_data["edit"] = {
@@ -713,7 +714,7 @@ async def _use_edit_global_capacity(
         await _current(manager)  # re-check read access and existence; purpose may differ
         value = await _global_capacity(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     await _apply_edit(manager, max_bindings=value)
 

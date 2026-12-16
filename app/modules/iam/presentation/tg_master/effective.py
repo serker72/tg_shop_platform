@@ -59,8 +59,8 @@ from app.shared_kernel.presentation.tg_master.common import (
     denied_text,
     error_text,
     nav_texts,
+    notice_and_alert,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -102,7 +102,7 @@ def _allowed(manager: DialogManager) -> bool:
 async def _guard(callback: CallbackQuery, manager: DialogManager) -> bool:
     if _allowed(manager):
         return True
-    await callback.answer(denied_text())
+    await callback.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -354,7 +354,7 @@ async def on_shop(callback: CallbackQuery, widget: Any, manager: DialogManager, 
         return
     found = await load_tenant(manager, item)
     if found is None or found[0].is_deleted:
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     manager.dialog_data["tenant_id"] = str(found[0].id)
     manager.dialog_data["page"] = 0

@@ -33,6 +33,7 @@ class CatalogSG(StatesGroup):
     placement_card = State()
     placement_prices = State()
     placement_description = State()
+    placement_sort_order = State()
     placement_copy = State()
     placement_bulk = State()
     placement_bulk_prices = State()

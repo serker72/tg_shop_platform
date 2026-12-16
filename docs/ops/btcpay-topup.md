@@ -9,8 +9,20 @@
   `tenant_payment_settings` (provider='btcpay'), секреты — **EncryptedString**.
   Управление — Master Bot → магазин → «Настройки оплаты»
   (`billing/presentation/tg_master/settings.py`); там же `is_enabled`,
-  `fee_percent`. API-ключ — BTCPay UI → Account → API Keys (Greenfield,
-  право просмотра/создания инвойсов магазина).
+  `fee_percent`. API-ключ — BTCPay UI → Account → Manage account → API Keys
+  (Greenfield). Права ключа — только права магазина на инвойсы:
+  `btcpay.store.canviewinvoices` (GET invoices — поллинг статусов) и
+  `btcpay.store.cancreateinvoice` (POST invoices — создание инвойса); право можно
+  ограничить конкретным магазином суффиксом `:STORE_ID`, например
+  `btcpay.store.cancreateinvoice:<Store ID>`. Ручное создание — только через UI
+  «Account > Manage account > API Keys» (оператор видит и копирует ключ). Для автоматизации
+  интеграций есть `/api-keys/authorize?applicationName=<имя>&permissions=btcpay.store.cancreateinvoice&permissions=btcpay.store.canviewinvoices&selectiveStores=true&strict=true&redirect=<HTTPS-URL>`:
+  при `redirect` сервер НЕ показывает ключ, а отправляет его form-POST на HTTPS-callback —
+  для ручной настройки этот вариант не подходит.
+  ПУСТОЙ список прав = ключ «unrestricted» (все права сервера) — НЕ использовать:
+  инвойсы создаются от имени магазина, права на сервер и кошельки не нужны.
+  Заголовок запросов: `Authorization: token <API_KEY>`. Официальная документация:
+  https://docs.btcpayserver.org/Developers/api/authentication/ .
 - URL сервера BTCPay **не ограничивается allowlist'ом** (в отличие от
   CryptoBot) — магазин может использовать свой инстанс. Auth-заголовок
   `token <API_KEY>`.

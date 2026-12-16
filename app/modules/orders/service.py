@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.billing.currency_lock import tenant_currency_stmt
 from app.modules.billing.models import ledger_reference
 from app.modules.billing.service import BalanceService
 from app.modules.bot_manager.models import Customer
@@ -213,7 +214,9 @@ class PurchaseService:
 
         Raises ``DomainError`` with codes: ``store_closed``, ``product_not_found``,
         ``invalid_quantity`` (unlimited is fixed 1), ``insufficient_funds``,
-        ``not_enough_items`` (finite stock exhausted / locked), ``purchase_failed``.
+        ``not_enough_items`` (finite stock exhausted / locked), ``purchase_failed``,
+        ``buy_disabled`` (the shop gate is off), ``invalid_price`` (legacy zero price),
+        ``price_changed`` (the confirmed total / the shop currency changed since the showcase).
         Every failure rolls the whole transaction back: no order, no ledger row,
         no SOLD, no balance change.
         """
@@ -244,6 +247,15 @@ class PurchaseService:
             raise DomainError("Price changed since confirmation", code="price_changed")
         customer = await self._get_or_create_customer(tenant_id, telegram_user_id)
         try:
+            # 0. (F1, fix-wave B2/B3) The order and the ledger row are the shop's money history:
+            # read the currency FOR SHARE first - every money path locks ``tenant_settings`` (S)
+            # before the balance (X), so the currency guard (FOR UPDATE + money history) cannot
+            # commit in between. The storefront context above is a plain SELECT: a currency that
+            # changed since then (the prices are in THAT currency) refuses the purchase.
+            locked = await self._session.scalar(tenant_currency_stmt(tenant_id))
+            if locked is not None and locked != ctx.currency:
+                raise DomainError("Currency changed since the showcase", code="price_changed")
+            currency = locked or ctx.currency
             # 1. Lock the balance and check sufficiency (FOR UPDATE + populate_existing).
             await self._balances.get_or_create(tenant_id, customer.id)
             balance = await self._balances.get_locked(tenant_id, customer.id)
@@ -258,7 +270,7 @@ class PurchaseService:
                 product_id=card.product_id,
                 quantity=quantity,
                 is_unlimited=card.is_unlimited,
-                currency=ctx.currency,
+                currency=currency,
                 unit_price=card.price,
                 total_amount=total,
                 status="PAID",
@@ -271,7 +283,7 @@ class PurchaseService:
                 customer_id=customer.id,
                 entry_type="PURCHASE",
                 amount=-total,
-                currency=ctx.currency,
+                currency=currency,
                 reference=reference,
             )
             # 3. Pick the units: finite -> SOLD, unlimited -> stays AVAILABLE.
@@ -325,7 +337,7 @@ class PurchaseService:
                     entity_id=order.id,
                     payload={
                         "amount": str(-total),
-                        "currency": ctx.currency,
+                        "currency": currency,
                         "balance_after": str(remainder),
                         "reference": reference,
                     },
@@ -352,7 +364,7 @@ class PurchaseService:
                     entity_id=order.id,
                     order_id=order.id,
                     product_id=card.product_id,
-                    metadata={"quantity": quantity, "total": str(total), "currency": ctx.currency},
+                    metadata={"quantity": quantity, "total": str(total), "currency": currency},
                     result="success",
                 )
             )

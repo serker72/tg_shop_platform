@@ -19,7 +19,7 @@ import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal
-from typing import Any, Final, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
 import structlog
@@ -70,7 +70,17 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
     unique_log_key,
 )
 
-__all__ = ["PRICE_MAX", "parse_price", "write_i18n", "CatalogService"]
+__all__ = [
+    "INVALID_PLACEMENT_DESCRIPTION",
+    "INVALID_SORT_ORDER",
+    "PLACEMENT_DESCRIPTION_MAX_CHARS",
+    "PLACEMENT_SORT_ORDER_MAX",
+    "PRICE_MAX",
+    "PlacementCopyResult",
+    "parse_price",
+    "write_i18n",
+    "CatalogService",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -78,6 +88,21 @@ _log = structlog.get_logger(__name__)
 PRICE_MAX = Decimal("9999999999.99")
 NAME_MAX_CHARS = 128
 DESCRIPTION_MAX_CHARS = 4096
+#: ``product_placements.sort_order`` (BF1): a non-negative integer, lower goes first.
+PLACEMENT_SORT_ORDER_MAX: Final = 1_000_000
+INVALID_SORT_ORDER: Final = "invalid_sort_order"
+#: ``product_placements.description_override_i18n`` text limit (BF1 B6) = the Telegram caption
+#: limit: the storefront truncates the description for the card, the stored text must fit.
+PLACEMENT_DESCRIPTION_MAX_CHARS: Final = 1024
+INVALID_PLACEMENT_DESCRIPTION: Final = "invalid_placement_description"
+
+
+class PlacementCopyResult(NamedTuple):
+    """Counters of :meth:`CatalogService.copy_placement` (BF1): placements created or
+    restored, and live pairs skipped (the product was already placed there)."""
+
+    copied: int
+    skipped: int
 
 
 class _Permissions(Protocol):
@@ -123,6 +148,23 @@ def _validate_price(value: Decimal) -> Decimal:
     return value
 
 
+def _validate_sort_order(value: int) -> int:
+    """Service-side guard for API/bulk/UI callers: an integer in ``0..PLACEMENT_SORT_ORDER_MAX``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError("Placement sort_order must be an integer", code=INVALID_SORT_ORDER)
+    if not 0 <= value <= PLACEMENT_SORT_ORDER_MAX:
+        raise ValidationError("Placement sort_order out of range", code=INVALID_SORT_ORDER)
+    return value
+
+
+def _validate_placement_description(text: str) -> str:
+    """Placement description (BF1 B6): at most :data:`PLACEMENT_DESCRIPTION_MAX_CHARS`
+    characters; ``""`` is the reset of the override."""
+    if len(text) > PLACEMENT_DESCRIPTION_MAX_CHARS:
+        raise ValidationError("Placement description too long", code=INVALID_PLACEMENT_DESCRIPTION)
+    return text
+
+
 def _validate_name(name: str) -> str:
     value = name.strip()
     if not value or len(value) > NAME_MAX_CHARS:
@@ -150,6 +192,7 @@ _CATALOG_LOG_VERBS: Final[Mapping[frozenset[str], str]] = {
     frozenset({"restored", "subcategory_id"}): "restore",
     frozenset({"linked", "subcategory_id"}): "toggle_subcategory",
     frozenset({"description"}): "update_description",
+    frozenset({"sort_order"}): "set_sort_order",
 }
 #: Verb of a placement audit written by ``copy_placement``: collected, one event per call.
 _LOG_BULK_COPY = "copy"
@@ -956,10 +999,10 @@ class CatalogService:
         tenant_id: UUID,
         placement_id: UUID,
         subcategory_ids: Sequence[UUID],
-    ) -> int:
+    ) -> PlacementCopyResult:
         """Copy a placement (overrides included) into selected subcategories; the product
         is never duplicated. One transaction, audit per placement; live pairs skipped,
-        tombstones restored. Returns the number of created/restored placements."""
+        tombstones restored. Returns the created/restored and the skipped counts (BF1)."""
         await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
         source = await self._entity(self.placements, tenant_id, placement_id, "placement_not_found")
         product = await self._entity(
@@ -971,7 +1014,7 @@ class CatalogService:
             "price_override_eur": source.price_override_eur,
             "sort_order": source.sort_order,
         }
-        copied = 0
+        copied = skipped = 0
         async with self._transaction():
             for subcategory_id in dict.fromkeys(subcategory_ids):
                 if subcategory_id == source.subcategory_id:
@@ -991,10 +1034,12 @@ class CatalogService:
                 )
                 if result is not None:
                     copied += 1
+                else:
+                    skipped += 1  # a live pair already exists
             await self.publish_batch_log(actor, tenant_id, "copy_placement", changed=copied)
         if not copied:
             self._noop = True
-        return copied
+        return PlacementCopyResult(copied=copied, skipped=skipped)
 
     async def update_placement(
         self,
@@ -1010,11 +1055,16 @@ class CatalogService:
         clear_price_usd: bool = False,
         clear_price_eur: bool = False,
         description: str | None = None,
+        sort_order: int | None = None,
     ) -> ProductPlacement:
         """Per-field override semantics: a value sets the override, ``clear_price_*``
         (or ``clear_prices`` for all three) resets it to NULL (base price); a
         ``description`` writes the default-language key, an empty string removes only
-        that key (other languages survive; the column becomes NULL only when empty)."""
+        that key (other languages survive; the column becomes NULL only when empty).
+        ``sort_order`` (BF1) sets the storefront order (``0..PLACEMENT_SORT_ORDER_MAX``);
+        it is audited as a ``sort_order`` payload key. A sort-only change is one
+        ``catalog_change`` with the verb ``set_sort_order``; together with prices /
+        description it rides their event."""
         await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
         placement = await self._entity(
             self.placements, tenant_id, placement_id, "placement_not_found"
@@ -1025,6 +1075,8 @@ class CatalogService:
             price_usd = _validate_price(price_usd)
         if price_eur is not None:
             price_eur = _validate_price(price_eur)
+        if sort_order is not None:
+            sort_order = _validate_sort_order(sort_order)
         prices_changed = (
             clear_prices
             or clear_price_rub
@@ -1032,6 +1084,26 @@ class CatalogService:
             or clear_price_eur
             or any(p is not None for p in (price_rub, price_usd, price_eur))
         )
+        if description is not None:
+            description = _validate_placement_description(description)
+        # BF1 B4: the requested state already holds -> no audit, no tenant log (like
+        # ``set_placement_active``): the same sort order; the same description text or a reset
+        # of an override that is already absent in the default language.
+        if (
+            sort_order is not None
+            and sort_order == placement.sort_order
+            and not prices_changed
+            and description is None
+        ):
+            self._noop = True
+            return placement
+        if description is not None and not prices_changed and sort_order is None:
+            current = (placement.description_override_i18n or {}).get(
+                await self._default_lang(tenant_id)
+            )
+            if (description == "" and current is None) or description == current:
+                self._noop = True
+                return placement
         async with self._transaction():
             if clear_prices or clear_price_rub:
                 placement.price_override_rub = None
@@ -1055,10 +1127,30 @@ class CatalogService:
                     data = dict(placement.description_override_i18n or {})
                     data.pop(lang, None)
                     placement.description_override_i18n = data or None
+            if sort_order is not None:
+                placement.sort_order = sort_order
             await self.session.flush()
-            payload: dict[str, Any] = {"prices": self._placement_prices_payload(placement)}
+            # BF1 A3: the audit / tenant log carries only what was requested - the prices snapshot
+            # only with a price change (no «Цены: — / — / —» noise in description / sort events).
+            payload: dict[str, Any] = {}
+            if prices_changed:
+                payload["prices"] = self._placement_prices_payload(placement)
             if description is not None:
                 payload["description"] = True
+            if sort_order is not None and not prices_changed and description is None:
+                # BF1 (4): a sort-only change is its own ``catalog_change``; the verb comes from
+                # the ``{"sort_order"}`` mapping (a literal payload, as the AST guard requires).
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product_placement",
+                    placement.id,
+                    {"sort_order": sort_order},
+                )
+                return placement
+            if sort_order is not None:
+                payload["sort_order"] = sort_order
             await self._audit(
                 actor,
                 tenant_id,
@@ -1066,8 +1158,9 @@ class CatalogService:
                 "product_placement",
                 placement.id,
                 payload,
-                # A5 (fix-plan 1): the keys are always ``{"prices", "description"?}`` - the verb
-                # cannot be resolved from them; nothing changed -> no tenant log event.
+                # A5 (fix-plan 1): the keys are a subset of
+                # ``{"prices", "description", "sort_order"}`` - the verb cannot be
+                # resolved from them; nothing changed -> no tenant log event.
                 log_action="price_change" if prices_changed else "update_description",
                 log=prices_changed or description is not None,
             )

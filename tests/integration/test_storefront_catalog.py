@@ -7,7 +7,7 @@ tenant isolation, forged callbacks and the buy/top-up stubs.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
@@ -368,6 +368,49 @@ async def test_inactive_deleted_and_unpublished_are_hidden(session: AsyncSession
     caption = bot.send_photo.await_args.kwargs["caption"]
     assert "Доступно: 0" in caption
     assert not _has_button(bot.send_photo.await_args.kwargs["reply_markup"], "Купить")
+
+
+async def test_placement_sort_order_then_created_at_order(session: AsyncSession) -> None:
+    """BF1 (D5): lower ``sort_order`` goes first whatever the placement age; equal sort
+    orders keep ``created_at`` (older first)."""
+    tenant_id = await _shop(session)
+    seed = await _seed(session, tenant_id, items=0)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    seed.placement.sort_order = 5  # the oldest placement goes last
+    seed.placement.created_at = base
+    for name, hours in (("Второй", 1), ("Третий", 2)):
+        product = Product(
+            tenant_id=tenant_id,
+            name_i18n={"ru": name},
+            price_rub=Decimal("10.00"),
+            price_usd=Decimal("1.00"),
+            price_eur=Decimal("1.00"),
+        )
+        session.add(product)
+        await session.flush()
+        session.add(
+            ProductPlacement(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                subcategory_id=seed.subcategory.id,
+                sort_order=0,
+                created_at=base + timedelta(hours=hours),
+            )
+        )
+    await session.flush()
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session, storage), _bot()
+
+    await _feed(dispatcher, bot, _command_update(), tenant_id)
+    await _feed(
+        dispatcher,
+        bot,
+        _callback_update(f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"),
+        tenant_id,
+    )
+    edits = _only(bot, EditMessageText)
+    assert _button_texts(edits[-1].reply_markup) == ["Второй", "Третий", "Товар", "Назад"]
 
 
 @pytest.mark.parametrize(("items", "present"), [(0, False), (1, True)])

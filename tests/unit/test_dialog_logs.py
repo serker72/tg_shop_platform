@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -11,9 +11,152 @@ from aiogram_dialog.test_tools.bot_client import FakeBot
 
 from app.modules.logging.filter_options import FilterOption
 from app.modules.logging.models import UserActivity
-from app.modules.logging.presentation.tg_master.logs import _line, _parse_value
-from app.modules.logging.query import ActivityQueryRepository, ActivityRow, ActivityScope, Page
+from app.modules.logging.presentation.tg_master.logs import (
+    _filter,
+    _freeze,
+    _line,
+    _parse_value,
+    _summary,
+)
+from app.modules.logging.query import (
+    ActivityFilter,
+    ActivityQueryRepository,
+    ActivityRow,
+    ActivityScope,
+    Page,
+)
 from tests.unit._master_bot_env import ACTOR, SUPER, VIEWER, Env, Forged, _user
+
+
+def _result_row(result: str | None) -> ActivityRow:
+    return ActivityRow(
+        UserActivity(
+            id=uuid4(),
+            created_at=datetime(2026, 11, 21, 11, 54, tzinfo=UTC),
+            telegram_bot_id=1,
+            username="name",
+            action_type="command",
+            button="/start",
+            result=result,
+        )
+    )
+
+
+def test_line_marks_a_result_as_the_fifth_segment() -> None:
+    """BF2 P4: `⚠ <result>` is a separate 5th segment, only when the row has a result."""
+    # W2: the icon comes from RESULT_ICONS - a success is not a warning.
+    assert str(_line(_result_row("success"), 1, "UTC")).endswith("| ✅ success")
+    assert str(_line(_result_row("unknown"), 1, "UTC")).endswith("| ⚠ unknown")
+    assert str(_line(_result_row("captcha"), 1, "UTC")) == (
+        "21.11 11:54:00 | Master | @name | cmd: /start | ⚠ captcha"
+    )
+    assert (
+        str(_line(_result_row(None), 1, "UTC")) == "21.11 11:54:00 | Master | @name | cmd: /start"
+    )
+    assert _line(_result_row(""), 1, "UTC").split(" | ") == [
+        "21.11 11:54:00",
+        "Master",
+        "@name",
+        "cmd: /start",
+    ]
+    # escaped like the other segments: `|` -> `/`, HTML special characters
+    assert _line(_result_row("<&|x"), 1, "UTC").split(" | ")[-1] == "⚠ &lt;&amp;/x"
+
+
+async def test_result_filter_values() -> None:
+    """BF2 P4: captcha / maintenance - the exact value; any / none - the presence of a result."""
+    scope = ActivityScope(frozenset())
+    nothing: Any = object()  # the result branch resolves no options
+    exact, labels = await _filter(nothing, _freeze({"result": "captcha"}), scope)
+    assert exact.result == "captcha" and exact.result_present is None
+    assert labels == {"result": "⚠ captcha"}
+    success, labels = await _filter(nothing, _freeze({"result": "success"}), scope)
+    assert success.result == "success" and labels == {"result": "✅ success"}  # W2
+    any_result, labels = await _filter(nothing, _freeze({"result": "any"}), scope)
+    assert any_result.result is None and any_result.result_present is True
+    assert labels == {"result": "есть"}
+    none, labels = await _filter(nothing, _freeze({"result": "none"}), scope)
+    assert none.result is None and none.result_present is False
+    assert labels == {"result": "нет"}
+    with pytest.raises(ValueError):
+        await _filter(nothing, _freeze({"result": "bogus"}), scope)
+    assert "Результат: ⚠ captcha" in _summary(
+        _freeze({"result": "captcha"}), {"result": "⚠ captcha"}, "UTC"
+    )
+
+
+@pytest.mark.req("R-II.6")
+async def test_result_filter_in_the_dialog(tmp_path: Path) -> None:
+    """«Результат» is a preset category like «Период»: buttons in the existing windows, no new
+    window; the applied filter reaches the query and the export."""
+    rows = [_result_row(result) for result in (None, "captcha", "maintenance")]
+    calls = []
+
+    async def search(
+        f: Any, order: str, cursor: Any = None, *, scope: Any, backward: bool = False
+    ) -> Page:
+        calls.append(f)
+        return Page([ActivityRow(row.activity) for row in rows], None, None, False, 3)
+
+    exported = tmp_path / "logs.txt"
+    exported.write_text("log", encoding="utf-8")
+    repository = AsyncMock(search=search, decode_cursor=ActivityQueryRepository.decode_cursor)
+    exporter = AsyncMock()
+    exporter.export_txt.return_value = exported
+    env = Env(
+        SUPER, activity_repository=repository, export_service=exporter, master_telegram_bot_id=1
+    )
+    await env.start()
+    await env.press("Логи")
+    assert env.text().splitlines()[-3:] == [
+        "21.11 11:54:00 | Master | @name | cmd: /start",
+        "21.11 11:54:00 | Master | @name | cmd: /start | ⚠ captcha",
+        "21.11 11:54:00 | Master | @name | cmd: /start | ⚠ maintenance",
+    ]
+    await env.press("Фильтры")
+    assert "Результат" in env.buttons()
+    await env.press("Результат")
+    assert [
+        text
+        for text in (
+            "Только с результатом",
+            "Без результата",
+            "⚠ captcha",
+            "⚠ maintenance",
+            "✅ success",
+        )
+        if text not in env.buttons()
+    ] == []
+    await env.press("⚠ captcha")
+    assert "Результат: ⚠ captcha" in env.text()
+    await env.press("Назад")
+    await env.press("Применить")
+    assert calls[-1].result == "captcha" and calls[-1].result_present is None
+    assert "Результат: ⚠ captcha" in env.text()
+    with patch.object(env.client.bot, "send_document", new=AsyncMock()):
+        await env.press("Экспорт TXT")
+    assert exporter.export_txt.await_args.args[1] == calls[-1]
+
+    async def preset(button: str) -> ActivityFilter:
+        await env.press("Фильтры")
+        assert "✓ Результат" in env.buttons()
+        await env.press("✓ Результат")  # the marked category button
+        await env.press(button)
+        await env.press("Назад")
+        await env.press("Применить")
+        return cast(ActivityFilter, calls[-1])
+
+    only = await preset("Только с результатом")
+    assert only.result is None and only.result_present is True and "Результат: есть" in env.text()
+    empty = await preset("Без результата")
+    assert empty.result_present is False and "Результат: нет" in env.text()
+    await env.press("Фильтры")
+    await env.press("✓ Результат")
+    await env.press("Очистить")
+    assert "Результат: " not in env.text()
+    await env.press("Назад")
+    await env.press("Применить")
+    assert calls[-1].result is None and calls[-1].result_present is None
 
 
 def test_input_and_bounded_html() -> None:

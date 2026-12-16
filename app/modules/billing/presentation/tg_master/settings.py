@@ -134,7 +134,29 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
 async def input_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager, _tenant_id(dialog_manager)):
         return {"text": _("Недостаточно прав для этого действия.")}
+    if (
+        dialog_manager.current_context().state == BillingSG.url_input
+        and _provider(dialog_manager) == "cryptobot"
+    ):
+        # fix-wave P6: the allowlist of the CryptoBot URL is stated before the input
+        return {
+            "text": _(
+                "Введите URL CryptoBot (https://pay.crypt.bot/api или "
+                "https://testnet-pay.crypt.bot/api):"
+            )
+        }
     return {"text": _("Введите значение сообщением:")}
+
+
+def _refusal_text(error: ValidationError) -> str:
+    """User text of a refused save (fix-wave P6): the CryptoBot URL allowlist has its own
+    Russian message; other validations keep the service message."""
+    if error.code == "invalid_url":
+        return _(
+            "Некорректный URL CryptoBot: укажите https://pay.crypt.bot/api или "
+            "https://testnet-pay.crypt.bot/api."
+        )
+    return str(error)
 
 
 async def _save(manager: DialogManager, **fields: Any) -> None:
@@ -146,7 +168,7 @@ async def _save(manager: DialogManager, **fields: Any) -> None:
         await service.upsert(tenant_id, provider=_provider(manager), **fields)
     except ValidationError as error:
         # fix-1 TP3: a rejected CryptoBot URL surfaces as a readable menu notice.
-        manager.dialog_data["billing_error"] = str(error)
+        manager.dialog_data["billing_error"] = _refusal_text(error)
     await manager.switch_to(BillingSG.menu)
 
 

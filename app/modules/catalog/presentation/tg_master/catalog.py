@@ -16,7 +16,7 @@ from decimal import Decimal
 from html import escape
 from io import BytesIO
 from operator import itemgetter
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from aiogram.enums import ParseMode
@@ -29,7 +29,13 @@ from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
 from app.modules.catalog.presentation.tg_master.states import CatalogSG, ItemsSG
-from app.modules.catalog.service import NAME_MAX_CHARS, CatalogService, parse_price
+from app.modules.catalog.service import (
+    NAME_MAX_CHARS,
+    PLACEMENT_SORT_ORDER_MAX,
+    CatalogService,
+    PlacementCopyResult,
+    parse_price,
+)
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
@@ -41,6 +47,8 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
+    popup_of_mutate,
     register_error_texts,
     resolve,
     set_notice,
@@ -90,7 +98,9 @@ def _error_messages() -> dict[str, str]:
         "nothing_selected": _("Ничего не выбрано."),
         "invalid_name": _("Название должно содержать от 1 до 128 символов."),
         "invalid_price": _("Некорректные цены: нужно три числа (RUB USD EUR) через пробел."),
+        "invalid_sort_order": _("Некорректный порядок: целое число от 0 до 1000000."),
         "invalid_description": _("Описание слишком длинное."),
+        "invalid_placement_description": _("Описание слишком длинное (до 1024 символов)."),
         "catalog_save_failed": _("Не удалось сохранить, повторите попытку."),
         "tenant_mismatch": _("Нет доступа."),
         "entity_not_found": _("Элемент не найден."),
@@ -124,6 +134,7 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "btn_add": _("➕ Добавить"),
         "btn_prices": _("Цены"),
         "btn_description": _("Описание"),
+        "btn_sort_order": _("Порядок: {order}").format(order="—"),
         "btn_copy": _("Копировать в подкатегории"),
         "btn_toggle": _("Активность: вкл/выкл"),
         "btn_unlimited": _("♾ Бесконечный: вкл/выкл"),
@@ -262,7 +273,7 @@ async def on_open_pending(callback: CallbackQuery, button: Button, manager: Dial
         tenant_id = _tenant(manager)
         await _service(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await manager.start(ItemsSG.pending, data={"tenant_id": str(tenant_id)})
 
@@ -273,7 +284,7 @@ async def on_open_items(callback: CallbackQuery, button: Button, manager: Dialog
         product_id = _need_id(manager, "product_id")
         await _service(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await manager.start(
         ItemsSG.list, data={"tenant_id": str(tenant_id), "product_id": str(product_id)}
@@ -312,7 +323,7 @@ async def on_section_item(
         service = await _service(manager)
         section = await service.get_section(actor_id(manager), _tenant(manager), _item_uuid(item))
     except DomainError:
-        set_notice(manager, _("Раздел не найден."))
+        await notice_and_alert(manager, _("Раздел не найден."))
         return
     manager.dialog_data["section_id"] = section.id.hex
     await manager.switch_to(CatalogSG.section_card)
@@ -439,7 +450,7 @@ async def on_category_item(
         service = await _service(manager)
         category = await service.get_category(actor_id(manager), _tenant(manager), _item_uuid(item))
     except DomainError:
-        set_notice(manager, _("Категория не найдена."))
+        await notice_and_alert(manager, _("Категория не найдена."))
         return
     manager.dialog_data["category_id"] = category.id.hex
     await manager.switch_to(CatalogSG.category_card)
@@ -559,7 +570,7 @@ async def on_category_move(
         category_id = _need_id(manager, "category_id")
         section_id = _item_uuid(item)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     outcome = await mutate(
         manager,
@@ -611,7 +622,7 @@ async def on_category_link(
         service = await _service(manager)
         linked = set(await service.category_subcategory_ids(actor, tenant_id, category_id))
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await mutate(
         manager,
@@ -656,7 +667,7 @@ async def on_subcategory_item(
             actor_id(manager), _tenant(manager), _item_uuid(item)
         )
     except DomainError:
-        set_notice(manager, _("Подкатегория не найдена."))
+        await notice_and_alert(manager, _("Подкатегория не найдена."))
         return
     manager.dialog_data["subcategory_id"] = subcategory.id.hex
     await manager.switch_to(CatalogSG.subcategory_card)
@@ -783,7 +794,7 @@ async def on_product_item(
         service = await _service(manager)
         product = await service.get_product(actor_id(manager), _tenant(manager), _item_uuid(item))
     except DomainError:
-        set_notice(manager, _("Товар не найден."))
+        await notice_and_alert(manager, _("Товар не найден."))
         return
     manager.dialog_data["product_id"] = product.id.hex
     await manager.switch_to(CatalogSG.product_card)
@@ -888,7 +899,7 @@ async def on_product_unlimited(
         service = await _service(manager)
         product = await service.get_product(actor, tenant_id, product_id)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await mutate(
         manager,
@@ -1191,7 +1202,7 @@ async def on_placement_item(
             actor_id(manager), _tenant(manager), _item_uuid(item)
         )
     except DomainError:
-        set_notice(manager, _("Размещение не найдено."))
+        await notice_and_alert(manager, _("Размещение не найдено."))
         return
     manager.dialog_data["placement_id"] = placement.id.hex
     await manager.switch_to(CatalogSG.placement_card)
@@ -1221,7 +1232,7 @@ async def on_placement_pick(
         product_id = _need_id(manager, "product_id")
         subcategory_id = _item_uuid(item)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     outcome = await mutate(
         manager,
@@ -1264,6 +1275,7 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         "can_edit": True,
         "btn_prices": _("Цены (override)"),
         "btn_description": _("Описание (override)"),
+        "btn_sort_order": _("Порядок: {order}").format(order=placement.sort_order),
         "btn_copy": _("Копировать в подкатегории"),
         "btn_toggle": _("Активность: вкл/выкл"),
         **nav_texts(),
@@ -1280,7 +1292,7 @@ async def on_placement_toggle(
         service = await _service(manager)
         placement = await service.get_placement(actor, tenant_id, placement_id)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     await mutate(
         manager,
@@ -1315,10 +1327,70 @@ async def on_placement_description(
     except DomainError as error:
         set_notice(manager, error_text(error.code))
         return
+    # BF1: «-» (after trimming) resets the override to the product description - the
+    # service removes the default-language key on an empty string.
+    text = data.strip()
+    description = "" if text == "-" else text
     outcome = await mutate(
         manager,
         CatalogService,
-        lambda s: s.update_placement(actor, tenant_id, placement_id, description=data),
+        lambda s: s.update_placement(actor, tenant_id, placement_id, description=description),
+    )
+    if outcome.ok:
+        await manager.switch_to(CatalogSG.placement_card)
+
+
+async def placement_description_getter(
+    dialog_manager: DialogManager, **kwargs: Any
+) -> dict[str, Any]:
+    return {
+        "text": compose(
+            dialog_manager,
+            _("Введите описание размещения («-» или пусто — сброс к описанию товара)."),
+        ),
+        **nav_texts(),
+    }
+
+
+def _sort_order_value(text: str) -> int | None:
+    """``int`` in ``0..PLACEMENT_SORT_ORDER_MAX``, else ``None`` (the service validates again)."""
+    value = text.strip()
+    if not value.isdecimal():
+        return None
+    number = int(value)
+    return number if number <= PLACEMENT_SORT_ORDER_MAX else None
+
+
+async def placement_sort_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    return {
+        "text": compose(
+            dialog_manager,
+            _("Порядок сортировки размещения"),
+            _("Введите целое число от 0 до 1000000 (меньше — выше в списке):"),
+        ),
+        **nav_texts(),
+    }
+
+
+async def on_placement_sort_order(
+    message: Message, widget: Any, manager: DialogManager, data: str
+) -> None:
+    """BF1: a bad input keeps the window (notice); a valid one returns to the card."""
+    value = _sort_order_value(data)
+    if value is None:
+        set_notice(manager, error_text("invalid_sort_order"))
+        return
+    try:
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        placement_id = _need_id(manager, "placement_id")
+    except DomainError as error:
+        set_notice(manager, error_text(error.code))
+        return
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.update_placement(actor, tenant_id, placement_id, sort_order=value),
     )
     if outcome.ok:
         await manager.switch_to(CatalogSG.placement_card)
@@ -1361,17 +1433,29 @@ async def on_copy_apply(callback: CallbackQuery, button: Button, manager: Dialog
         tenant_id = _tenant(manager)
         placement_id = _need_id(manager, "placement_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     ids = _hex_ids(manager.dialog_data.get("copy_ids", []))
     outcome = await mutate(
         manager,
         CatalogService,
         lambda s: s.copy_placement(actor, tenant_id, placement_id, ids),
+        popup=False,
     )
-    if outcome.ok:
-        manager.dialog_data["copy_ids"] = []
-        await manager.switch_to(CatalogSG.placements)
+    if not outcome.ok:
+        await popup_of_mutate(manager, ok=False)
+        return
+    manager.dialog_data["copy_ids"] = []
+    # BF1: the explicit counters replace the generic «Готово.»/«Без изменений.» notice.
+    result = cast(PlacementCopyResult, outcome.value)
+    if result.copied:
+        lines = [_("Скопировано размещений: {copied}").format(copied=result.copied)]
+        if result.skipped:
+            lines.append(_("Пропущено (уже размещено): {skipped}").format(skipped=result.skipped))
+    else:
+        lines = [_("Ничего не скопировано: выбранные подкатегории уже содержат товар.")]
+    await notice_and_alert(manager, "\n".join(lines))
+    await manager.switch_to(CatalogSG.placements)
 
 
 # --- bulk editing --------------------------------------------------------------------------
@@ -1429,7 +1513,7 @@ def _bulk_active(flag: bool) -> Any:
             actor = actor_id(manager)
             tenant_id = _tenant(manager)
         except DomainError as error:
-            set_notice(manager, error_text(error.code))
+            await notice_and_alert(manager, error_text(error.code))
             return
         ids = _hex_ids(manager.dialog_data.get("bulk_ids", []))
         outcome = await mutate(
@@ -1507,7 +1591,7 @@ def _placement_bulk_active(flag: bool) -> Any:
             actor = actor_id(manager)
             tenant_id = _tenant(manager)
         except DomainError as error:
-            set_notice(manager, error_text(error.code))
+            await notice_and_alert(manager, error_text(error.code))
             return
         ids = _hex_ids(manager.dialog_data.get("placement_bulk_ids", []))
         outcome = await mutate(
@@ -1934,6 +2018,12 @@ def catalog_dialog() -> Dialog:
                     state=CatalogSG.placement_description,
                     when="can_edit",
                 ),
+                SwitchTo(
+                    Format("{btn_sort_order}"),
+                    id="plc_sort",
+                    state=CatalogSG.placement_sort_order,
+                    when="can_edit",
+                ),
                 Button(
                     Format("{btn_copy}"),
                     id="plc_copy",
@@ -1980,7 +2070,19 @@ def catalog_dialog() -> Dialog:
             ),
             nav_menu_row(_back(CatalogSG.placement_card, "plc_desc_back")),
             state=CatalogSG.placement_description,
-            getter=description_getter,
+            getter=placement_description_getter,
+        ),
+        Window(
+            Format("{text}"),
+            TextInput(
+                id="plc_sort_input",
+                type_factory=str,
+                on_success=on_placement_sort_order,
+                on_error=_name_input,
+            ),
+            nav_menu_row(_back(CatalogSG.placement_card, "plc_sort_back")),
+            state=CatalogSG.placement_sort_order,
+            getter=placement_sort_getter,
         ),
         Window(
             Format("{text}"),

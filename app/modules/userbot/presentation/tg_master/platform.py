@@ -25,7 +25,10 @@ from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
 from app.modules.userbot.service import UserbotService
 from app.shared_kernel.domain.exceptions import DomainError
-from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    resolve,
+)
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
     nav_texts_getter,

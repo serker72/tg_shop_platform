@@ -15,8 +15,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.modules.catalog.service import PlacementCopyResult
 from app.modules.iam.snapshot import PermissionSnapshot
-from app.shared_kernel.domain.exceptions import EntityNotFoundError
+from app.shared_kernel.domain.exceptions import EntityNotFoundError, ValidationError
 from tests.unit._master_bot_env import Env, _tenant
 
 pytestmark = pytest.mark.req("R-III.1")
@@ -59,6 +60,8 @@ class FakeCatalog:
         self.copy_calls: list[tuple[UUID, list[UUID]]] = []
         self.update_calls: list[dict[str, Any]] = []
         self.bulk_placement_calls: list[tuple[list[UUID], bool]] = []
+        #: BF1: live pairs the fake reports as skipped by ``copy_placement``.
+        self.copy_skipped = 0
 
     def _check(self, tenant_id: UUID) -> None:
         if tenant_id != self.tenant_id:
@@ -126,6 +129,15 @@ class FakeCatalog:
                 setattr(placement, f"price_override_{field}", None)
             elif kw.get(f"price_{field}") is not None:
                 setattr(placement, f"price_override_{field}", kw[f"price_{field}"])
+        if kw.get("sort_order") is not None:
+            placement.sort_order = kw["sort_order"]
+        if "description" in kw:  # the real service: value -> default key, "" -> remove it
+            data = dict(placement.description_override_i18n or {})
+            if kw["description"]:
+                data["ru"] = kw["description"]
+            else:
+                data.pop("ru", None)
+            placement.description_override_i18n = data or None
         return placement
 
     async def bulk_set_placements_active(
@@ -153,11 +165,12 @@ class FakeCatalog:
 
     async def copy_placement(
         self, actor: int, tenant_id: UUID, placement_id: UUID, subcategory_ids: list[UUID]
-    ) -> int:
+    ) -> PlacementCopyResult:
         self._check(tenant_id)
         self._get(self.placements, placement_id, "placement_not_found")
         self.copy_calls.append((placement_id, list(subcategory_ids)))
-        return len(subcategory_ids)
+        skipped = min(self.copy_skipped, len(subcategory_ids))
+        return PlacementCopyResult(copied=len(subcategory_ids) - skipped, skipped=skipped)
 
     async def bulk_set_products_active(
         self, actor: int, tenant_id: UUID, product_ids: list[UUID], *, flag: bool
@@ -410,3 +423,148 @@ async def test_deny_after_open_hides_buttons() -> None:
     assert "Нет доступа" in env.text()
     assert "Удалить" not in env.buttons()
     assert "Переименовать" not in env.buttons()
+
+
+# --- BF1 -------------------------------------------------------------------------------
+
+
+async def _open_placement_card(env: Env, fake: FakeCatalog, tenant: Any, placement: Any) -> None:
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press(".*Товар.*", regex=True)
+    await env.press("Размещения")
+    await env.press(".*Sub.*", regex=True)
+    assert "Размещение: Sub" in env.text()
+    assert fake.placements[placement.id] is placement
+
+
+def _placement_scene() -> tuple[Any, FakeCatalog, Any]:
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    sc = _row(tenant.id, name_i18n={"ru": "Sub"})
+    fake.subcategories[sc.id] = sc
+    placement = _placement(tenant.id, product.id, sc.id)
+    fake.placements[placement.id] = placement
+    return tenant, fake, placement
+
+
+async def test_placement_description_dash_resets_override() -> None:
+    """D3: «-» (trimmed) -> ``description=""`` (reset to the product description)."""
+    tenant, fake, placement = _placement_scene()
+    placement.description_override_i18n = {"ru": "Старое"}
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_placement_card(env, fake, tenant, placement)
+    assert "Описание: Старое" in env.text()
+    await env.press("Описание (override)")
+    assert "«-» или пусто — сброс к описанию товара" in env.text()
+    await env.send("  -  ")
+    assert fake.update_calls == [{"description": ""}]
+    assert "Размещение: Sub" in env.text()  # back on the card
+    assert "Описание:" not in env.text()
+    # an ordinary text is still trimmed and written as is
+    await env.press("Описание (override)")
+    await env.send("  Новое  ")
+    assert fake.update_calls[-1] == {"description": "Новое"}
+    # should-7 / A6: spaces only -> "" -> reset as well (the prompt says «или пусто»)
+    await env.press("Описание (override)")
+    await env.send("   ")
+    assert fake.update_calls[-1] == {"description": ""}
+    assert "Описание:" not in env.text()
+
+
+async def test_placement_description_too_long_is_refused_in_the_window() -> None:
+    """B6: the service limit (1024, the caption limit) is a notice; the input window stays."""
+    tenant, fake, placement = _placement_scene()
+    original = fake.update_placement
+
+    async def refusing(*args: Any, **kw: Any) -> Any:
+        raise ValidationError(
+            "Placement description too long", code="invalid_placement_description"
+        )
+
+    fake.update_placement = refusing  # type: ignore[method-assign]
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_placement_card(env, fake, tenant, placement)
+    await env.press("Описание (override)")
+    await env.send("я" * 1025)
+    assert "Описание слишком длинное (до 1024 символов)." in env.text()
+    assert "Введите описание размещения" in env.text()  # still the input window
+    fake.update_placement = original  # type: ignore[method-assign]
+
+
+async def test_placement_sort_order_flow() -> None:
+    """D5: «Порядок: N» -> input window; a bad input keeps it, a valid one updates."""
+    tenant, fake, placement = _placement_scene()
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_placement_card(env, fake, tenant, placement)
+    await env.press("Порядок: 0")
+    assert "Порядок сортировки размещения" in env.text()
+    assert "Введите целое число от 0 до 1000000 (меньше — выше в списке):" in env.text()
+    assert env.buttons().count("Назад") == 1 and "В меню" in env.buttons()
+    for bad in ("abc", "+5", "-1", "1000001", "  ", "1.5"):
+        await env.send(bad)
+        assert "Некорректный порядок: целое число от 0 до 1000000." in env.text()
+        assert "Введите целое число от 0 до 1000000" in env.text()  # still the input window
+    assert fake.update_calls == []
+    await env.send(" 7 ")
+    assert fake.update_calls == [{"sort_order": 7}]
+    assert "Порядок: 7" in env.buttons()  # the card shows the new value
+    assert "Готово." in env.text()
+    assert "Порядок сортировки размещения" not in env.text()
+    # should-6: leading zeros are the number itself; a full-width digit is a decimal digit too
+    await env.press("Порядок: 7")
+    await env.send("007")
+    assert fake.update_calls[-1] == {"sort_order": 7}
+    await env.press("Порядок: 7")
+    await env.send("５")
+    assert fake.update_calls[-1] == {"sort_order": 5}
+    assert "Порядок: 5" in env.buttons()
+
+
+async def test_placement_sort_order_service_error_keeps_window() -> None:
+    tenant, fake, placement = _placement_scene()
+    original = fake.update_placement
+
+    async def refusing(*args: Any, **kw: Any) -> Any:
+        raise ValidationError("Placement sort_order out of range", code="invalid_sort_order")
+
+    fake.update_placement = refusing  # type: ignore[method-assign]
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_placement_card(env, fake, tenant, placement)
+    await env.press("Порядок: 0")
+    await env.send("5")
+    assert "Некорректный порядок: целое число от 0 до 1000000." in env.text()
+    assert "Введите целое число от 0 до 1000000" in env.text()
+    fake.update_placement = original  # type: ignore[method-assign]
+
+
+async def _copy_two_targets(fake_skipped: int) -> str:
+    tenant, fake, placement = _placement_scene()
+    fake.copy_skipped = fake_skipped
+    targets = [_row(tenant.id, name_i18n={"ru": f"Target{i}"}) for i in range(2)]
+    for target in targets:
+        fake.subcategories[target.id] = target
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_placement_card(env, fake, tenant, placement)
+    await env.press("Копировать в подкатегории")
+    for target in targets:
+        await env.press(f".*{target.name_i18n['ru']}", regex=True)
+    await env.press("📋 Копировать")
+    assert fake.copy_calls == [(placement.id, [t.id for t in targets])]
+    assert "Готово." not in env.text() and "Без изменений." not in env.text()
+    return env.text()
+
+
+async def test_copy_placement_notice_counts() -> None:
+    """D4: the list shows copied / skipped counters, or "nothing copied"."""
+    text = await _copy_two_targets(0)
+    assert "Скопировано размещений: 2" in text
+    assert "Пропущено" not in text
+    text = await _copy_two_targets(1)
+    assert "Скопировано размещений: 1" in text
+    assert "Пропущено (уже размещено): 1" in text
+    text = await _copy_two_targets(2)
+    assert "Ничего не скопировано: выбранные подкатегории уже содержат товар." in text
+    assert "Скопировано" not in text

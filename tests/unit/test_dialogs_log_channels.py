@@ -21,16 +21,28 @@ from aiogram.exceptions import (
     TelegramNotFound,
     TelegramUnauthorizedError,
 )
-from aiogram.methods import AnswerCallbackQuery
-from aiogram_dialog.test_tools.bot_client import FakeBot
 
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master import log_channels as lc
 from app.modules.iam.presentation.tg_master.log_channels import parse_required_chat_id
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import PermissionDeniedError, ValidationError
-from app.shared_kernel.presentation.tg_master.common import error_text
-from tests.unit._master_bot_env import ACTOR, Env, Recorder, _tenant
+from app.shared_kernel.presentation.tg_master.common import (
+    ALERT_LIMIT,
+    NOTICE_KEY,
+    alert_text,
+    error_text,
+    notice_and_alert,
+    popup_of_mutate,
+)
+from tests.unit._master_bot_env import (
+    ACTOR,
+    Env,
+    MutePopupRecorderBot,
+    PopupRecorderBot,
+    Recorder,
+    _tenant,
+)
 
 pytestmark = pytest.mark.req("R-III.7")
 
@@ -151,16 +163,9 @@ def _failed_events(recorder: _LogRecorder) -> list[dict[str, Any]]:
     return [fields for event, fields in recorder.events if event == "tenant_log_test_send_failed"]
 
 
-class _ToastBot(FakeBot):
-    """``FakeBot`` keeping the ``AnswerCallbackQuery`` texts (toasts); the stock one drops them."""
-
-    def __init__(self) -> None:
-        self.toasts: list[str] = []
-
-    async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
-        if isinstance(method, AnswerCallbackQuery):
-            self.toasts.append(str(method.text or ""))
-        return await super().__call__(method, request_timeout)
+_ToastBot = PopupRecorderBot
+#: Historical alias of the shared «Telegram refuses the popup» fake (BF1 F5-A tests below).
+_MuteAnswerBot = MutePopupRecorderBot
 
 
 # --- card button --------------------------------------------------------------------------
@@ -184,8 +189,11 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
     await env.press("Магазины")
     await env.press("Shop B (shop-b)")
     await env.forge("t_card_back", "t_card_back", "t_log_channels")
-    assert toast_bot.toasts == ["Нет доступа."]  # (g): the toast, not a window change
-    assert env.text().startswith("<b>Магазин: Shop B</b>") and fake.calls == []
+    # BF2 P2: a refused button = the notice + a modal alert (was a toast), the window stays
+    assert toast_bot.popups == [("Нет доступа.", True)]
+    text = env.text()
+    assert text.startswith("Нет доступа.") and "<b>Магазин: Shop B</b>" in text
+    assert fake.calls == []
 
     env, fake, _ = _env(_manager([shop]), [shop])
     await _open_list(env, shop)
@@ -807,3 +815,185 @@ async def test_menu_button_in_list_stream_and_input_windows() -> None:
     assert "Введите id темы форума" in env.text()
     await env.press("В меню")
     assert "Магазины" in env.buttons() and "Введите id темы форума" not in env.text()
+
+
+# --- F5-A: button outcomes are repeated as callback popups --------------------------------
+
+
+def _toast(env: Env) -> _ToastBot:
+    """The master bot fake keeping the popups (alerts / toasts) of the ``Env``."""
+    bot = _ToastBot()
+    env.client.bot = bot
+    return bot
+
+
+async def test_popup_helpers_tolerate_a_manager_without_event() -> None:
+    """Integration handler-level tests pass a manager stub without ``event``: the notice is
+    still written, nothing is answered, no ``AttributeError`` (BF1 fix-wave)."""
+    manager = SimpleNamespace(dialog_data={})
+    await notice_and_alert(cast(Any, manager), "Готово.", alert=False)
+    assert manager.dialog_data == {NOTICE_KEY: "Готово."}
+    await popup_of_mutate(cast(Any, manager), ok=True)  # nothing to answer: no raise
+
+
+async def test_test_send_without_chat_id_alerts() -> None:
+    """«Сначала задайте chat_id.» stays as the notice and is repeated as an alert."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop])  # no channel configured
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(OPS)
+    await env.press("Тестовая отправка")
+    assert "Сначала задайте chat_id." in env.text()
+    assert toast_bot.popups == [("Сначала задайте chat_id.", True)]
+    assert not _writes(fake, "set_enabled") and not _writes(fake, "set_channel")
+
+
+async def test_test_send_failure_alerts_with_one_line_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed test send: the notice keeps its two lines, the alert is the same text on one
+    line (no newlines, <= 200 characters)."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _install_bot(
+        monkeypatch,
+        _bot(TelegramForbiddenError(_METHOD, "Forbidden: bot is not a member of the channel chat")),
+    )
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Тестовая отправка")
+    assert (
+        "❌ Не удалось отправить: Forbidden: bot is not a member of the channel chat\n"
+        "Добавьте сервис-бота логов в группу"
+    ) in env.text()
+    assert len(toast_bot.popups) == 1
+    text, alert = toast_bot.popups[0]
+    assert alert is True and "\n" not in text and len(text) <= ALERT_LIMIT
+    assert text == (  # B5: the hint goes first, the result line follows
+        "Добавьте сервис-бота логов в группу с правом отправки сообщений (для форума — управления "
+        "темами). ❌ Не удалось отправить: Forbidden: bot is not a member of the channel chat"
+    )
+
+
+async def test_test_send_without_token_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """«Сервис-бот логов не настроен» - the notice and an alert with the same msgid."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+
+    async def no_bot(settings: Any) -> None:
+        return None
+
+    monkeypatch.setattr(lc, "build_log_bot_session", no_bot)
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Тестовая отправка")
+    notice = (
+        "⚠️ Сервис-бот логов не настроен (LOG_BOT_TOKEN пуст) — "
+        "обратитесь к администратору платформы."
+    )
+    assert notice in env.text()
+    assert toast_bot.popups == [(notice, True)]
+    assert not _writes(fake, "set_enabled")
+
+
+async def test_test_send_success_toasts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A successful test send: the notice and a toast (``show_alert=False``)."""
+    shop = _tenant("Shop A", "shop-a")
+    env, _, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _install_bot(monkeypatch, _bot())
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Тестовая отправка")
+    assert "✅ Тестовое сообщение отправлено" in env.text()
+    assert toast_bot.popups == [("✅ Тестовое сообщение отправлено", False)]
+
+
+async def test_toggle_refusal_alerts_and_success_toasts() -> None:
+    """A refused toggle is an alert, a successful one a toast (the whole popup list, B7)."""
+    """«Включить»/«Выключить»: a refused service -> notice + alert (the window stays); a success
+    -> a toast; a vanished channel -> the «не настроен» notice + alert."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients")])
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(PLAIN)
+    fake.errors["set_enabled"] = PermissionDeniedError("no", code="permission_denied")
+    await env.press("Выключить")
+    assert error_text("permission_denied") in env.text()
+    assert toast_bot.popups == [(error_text("permission_denied"), True)]
+    assert "Состояние: ✅ включён" in env.text()
+
+    fake.errors.pop("set_enabled")
+    await env.press("Выключить")
+    assert toast_bot.popups == [
+        (error_text("permission_denied"), True),
+        ("Готово.", False),
+    ]
+    assert "Готово." in env.text() and "Состояние: ⛔ выключен" in env.text()
+
+    rows.clear()  # the channel vanished: «Лог-канал не настроен» as the notice and the alert
+    await env.forge("lc_back", "lc_back", "lc_toggle")
+    assert error_text("log_channel_not_found") in env.text()
+    assert toast_bot.popups == [
+        (error_text("permission_denied"), True),
+        ("Готово.", False),
+        (error_text("log_channel_not_found"), True),
+    ]
+    assert not _writes(fake, "set_channel")
+
+
+async def test_thread_clear_keeps_the_service_refusal_as_notice_and_alert() -> None:
+    """«Убрать топик» with a refused ``get_channel``: the refusal is the notice AND the alert
+    (not «Лог-канал не настроен»), nothing is mutated."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
+    await env.forge("lc_test", "lc_test", "lc_thread_clear")
+    assert env.text() == error_text("permission_denied")
+    assert "Лог-канал не настроен" not in env.text()
+    assert toast_bot.popups == [(error_text("permission_denied"), True)]
+    assert set(_touching(fake)) == {"get_channel"}
+
+
+async def test_failed_popup_answer_does_not_break_handler() -> None:
+    """Telegram refusing the popup (an expired callback) must not fail the handler - the
+    notice is still rendered and the window stays."""
+    shop = _tenant("Shop A", "shop-a")
+    env, _, _ = _env(_manager([shop]), [shop])
+    env.client.bot = _MuteAnswerBot()
+    await _open_list(env, shop)
+    await env.press(OPS)
+    await env.press("Тестовая отправка")
+    assert "Сначала задайте chat_id." in env.text()
+    assert "Поток «Операции»" in env.text()
+
+
+def test_alert_text_is_one_plain_line_and_cut() -> None:
+    assert alert_text("a\n\nb   c") == "a b c"
+    assert alert_text(" " + "x" * 150 + " ") == "x" * 150
+    cut = alert_text("a" * 250)
+    assert cut == "a" * 199 + "…" and len(cut) == ALERT_LIMIT == 200
+
+
+async def test_test_send_alert_keeps_hint_with_long_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B5 / should-9: a 200-character Telegram description must not push the hint out of the
+    alert - the popup starts with the hint, the notice keeps the result first."""
+    shop = _tenant("Shop A", "shop-a")
+    env, _, _ = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _install_bot(monkeypatch, _bot(TelegramBadRequest(_METHOD, "Bad Request: " + "x" * 190)))
+    toast_bot = _toast(env)
+    await _open_list(env, shop)
+    await env.press(CLIENTS)
+    await env.press("Тестовая отправка")
+    assert "❌ Не удалось отправить: Bad Request: xxxx" in env.text()
+    text, alert = toast_bot.popups[-1]
+    assert alert is True and len(text) <= ALERT_LIMIT
+    assert text.startswith("Проверьте chat_id, топик и права сервис-бота логов в чате.")
+    assert "❌ Не удалось отправить: Bad Request: xxxx" in text

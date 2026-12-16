@@ -29,8 +29,8 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
@@ -108,7 +108,7 @@ async def choose_button(callback: CallbackQuery, widget: Any, manager: DialogMan
         if not any(b.id == button_id for b in buttons):
             raise EntityNotFoundError("Not found", code="mailing_button_not_found")
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["pending_button"] = button_id.hex
     await manager.switch_to(MailingButtonsSG.card)
@@ -132,7 +132,7 @@ async def keep_label(callback: CallbackQuery, button: Button, manager: DialogMan
 async def type_chosen(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     button_type = str(getattr(manager, "item_id", ""))
     if button_type not in MAILING_BUTTON_TYPES:
-        await callback.answer(_error(DomainError(code="invalid_button_type")))
+        await callback.answer(_error(DomainError(code="invalid_button_type")), show_alert=True)
         return
     manager.dialog_data["draft_type"] = button_type
     await manager.switch_to(MailingButtonsSG.create_target)
@@ -179,15 +179,15 @@ async def _apply_target(manager: DialogManager, value: str) -> None:
                 target_value=value,
             )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     if edit_id:
         # Round 4: after a successful edit return to the button card, not the list.
         _clear_edit_draft(manager)
-        set_notice(manager, _("Кнопка обновлена."))
+        await notice_and_alert(manager, _("Кнопка обновлена."), alert=False)
         await manager.switch_to(MailingButtonsSG.card)
     else:
-        set_notice(manager, _("Кнопка создана."))
+        await notice_and_alert(manager, _("Кнопка создана."), alert=False)
         await manager.switch_to(MailingButtonsSG.list)
 
 
@@ -238,7 +238,7 @@ async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogMan
     """
     pending = manager.dialog_data.get("pending_button")
     if not pending:
-        await callback.answer(_error(DomainError(code="mailing_button_not_found")))
+        await callback.answer(_error(DomainError(code="mailing_button_not_found")), show_alert=True)
         return
     try:
         service = await _service(manager)
@@ -247,7 +247,7 @@ async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogMan
         if row is None:
             raise EntityNotFoundError("Not found", code="mailing_button_not_found")
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["edit_button"] = pending
     manager.dialog_data["draft_label"] = row.label
@@ -262,10 +262,10 @@ async def delete_confirmed(callback: CallbackQuery, button: Button, manager: Dia
         pending = manager.dialog_data.get("pending_button")
         await service.delete_button(actor_id(manager), _tenant(manager), _uuid(pending))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("pending_button", None)
-    set_notice(manager, _("Кнопка удалена."))
+    await notice_and_alert(manager, _("Кнопка удалена."), alert=False)
     await manager.switch_to(MailingButtonsSG.list)
 
 

@@ -322,10 +322,13 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
             TenantLogEventType.SETTINGS_CHANGE,
             LogStream.OPS,
             {
-                "changes": {"is_store_open": {"before": True, "after": False}},
+                "changes": {
+                    "is_store_open": {"before": True, "after": False},
+                    "currency": {"before": "RUB", "after": "USD"},
+                },
                 "actor_display": "@admin",
             },
-            ["Магазин открыт: да → нет", "@admin"],
+            ["Магазин открыт: да → нет", "Валюта: RUB → USD", "@admin"],
         ),
         (
             TenantLogEventType.ROLE_CHANGE,
@@ -372,6 +375,19 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
                 "details": {"name": "Игры"},
             },
             ["Категория: Игры", "Название: Игры"],
+        ),
+        (
+            # BF1 (4): a placement sort change and its detail label
+            TenantLogEventType.CATALOG_CHANGE,
+            LogStream.CATALOG,
+            {
+                "action": "set_sort_order",
+                "entity_type": "product_placement",
+                "entity_title": "Ключ",
+                "details": {"prices": {"rub": "1.00"}, "sort_order": 5},
+                "actor_display": "@admin",
+            },
+            ["изменение порядка размещения", "Размещение товара: Ключ", "Порядок: 5"],
         ),
         (
             TenantLogEventType.STOCK_UPLOAD,

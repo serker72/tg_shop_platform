@@ -56,6 +56,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     resolve,
     set_notice,
     short,
@@ -115,7 +116,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
     if _allowed(manager):
         return True
     if isinstance(event, CallbackQuery):
-        await event.answer(denied_text())
+        await event.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -395,7 +396,7 @@ async def on_edit(callback: CallbackQuery, button: Button, manager: DialogManage
         return
     found = await _selected(manager)
     if found is None:
-        set_notice(manager, error_text("override_not_found"))
+        await notice_and_alert(manager, error_text("override_not_found"))
         await manager.switch_to(OverridesSG.list)
         return
     row, _scope = found
@@ -478,10 +479,10 @@ async def on_shop(callback: CallbackQuery, widget: Any, manager: DialogManager, 
     draft = _draft(manager)
     found = await load_tenant(manager, item)
     if found is None or found[0].is_deleted:
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     if str(draft.get("slug", "")) in GLOBAL_PERMISSIONS:
-        set_notice(manager, error_text("global_permission_tenant_override"))
+        await notice_and_alert(manager, error_text("global_permission_tenant_override"))
         return
     draft["tenant"] = str(found[0].id)
     await manager.switch_to(OverridesSG.expires)
@@ -492,7 +493,7 @@ async def on_date(callback: CallbackQuery, widget: Any, manager: DialogManager, 
         return
     if day < _today():
         # Forged callback: the calendar renders no past day.
-        set_notice(manager, error_text("expires_at_not_in_future"))
+        await notice_and_alert(manager, error_text("expires_at_not_in_future"))
         return
     _draft(manager)["expires"] = end_of_day(day).isoformat()
     await manager.switch_to(OverridesSG.reason)
@@ -532,20 +533,20 @@ async def on_save(callback: CallbackQuery, button: Button, manager: DialogManage
     draft = _draft(manager)
     slug = str(draft.get("slug", ""))
     if target is None or slug not in PERMISSION_NAMES or "granted" not in draft:
-        set_notice(manager, error_text("override_not_found"))
+        await notice_and_alert(manager, error_text("override_not_found"))
         await manager.switch_to(OverridesSG.list)
         return
     tenant_id = None
     if draft.get("tenant"):
         found = await load_tenant(manager, draft["tenant"])
         if found is None or found[0].is_deleted:
-            set_notice(manager, error_text("tenant_not_found"))
+            await notice_and_alert(manager, error_text("tenant_not_found"))
             return
         tenant_id = found[0].id
     expires = str(draft.get("expires") or "")
     expires_at = datetime.fromisoformat(expires) if expires else None
     if expires_at is not None and expires_at <= datetime.now(UTC):
-        set_notice(manager, error_text("expires_at_not_in_future"))
+        await notice_and_alert(manager, error_text("expires_at_not_in_future"))
         return
     reason = str(draft.get("reason") or "") or None
     actor, granted = actor_id(manager), bool(draft["granted"])
@@ -572,7 +573,7 @@ async def on_ask_delete(callback: CallbackQuery, button: Button, manager: Dialog
         return
     found = await _selected(manager)
     if found is None:
-        set_notice(manager, error_text("override_not_found"))
+        await notice_and_alert(manager, error_text("override_not_found"))
         await manager.switch_to(OverridesSG.list)
         return
     row, _scope = found
@@ -590,7 +591,7 @@ async def on_delete(callback: CallbackQuery, button: Button, manager: DialogMana
     found = await _selected(manager)
     target = _target(manager)
     if found is None or target is None:
-        set_notice(manager, error_text("override_not_found"))
+        await notice_and_alert(manager, error_text("override_not_found"))
         await manager.switch_to(OverridesSG.list)
         return
     row, _scope = found

@@ -243,3 +243,55 @@ async def test_public_entry_points_publish_their_events(
         assert Decimal(adjustment["payload"]["amount"]) == Decimal("10")
     finally:
         await _purge(engine, catalog_rows + billing_rows)
+
+
+async def test_placement_sort_order_change_reaches_outbox(
+    engine: AsyncEngine, clean_db: AsyncEngine
+) -> None:
+    """BF1 (4) / should-2: a sort-only placement change is ONE ``catalog_change`` with the verb
+    ``set_sort_order`` in the REAL outbox (after the create events of the catalog entities)."""
+    from decimal import Decimal
+
+    outbox = build_outbox_broker(engine)
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        tenant = Tenant(name="BF1 shop", slug=f"bf1-{uuid4().hex[:8]}")
+        owner = User(telegram_user_id=next(_IDS), telegram_user_name="owner", is_superuser=True)
+        session.add_all([tenant, owner])
+        await session.commit()
+        session.add(TenantSettings(tenant_id=tenant.id))
+        session.add(TenantLogChannel(tenant_id=tenant.id, stream="catalog", chat_id=CHAT_ID))
+        await session.commit()
+        actor, tenant_id = owner.telegram_user_id, tenant.id
+        catalog = CatalogService(
+            session,
+            permissions=_Allow(),
+            audit=SqlAuditLogger(),
+            storage=SimpleNamespace(),
+            tenant_log=TenantLogPublisher(outbox),
+        )
+        product = await catalog.create_product(
+            actor,
+            tenant_id,
+            name="Товар",
+            price_rub=Decimal("10"),
+            price_usd=Decimal("1"),
+            price_eur=Decimal("1"),
+        )
+        subcategory = await catalog.create_subcategory(actor, tenant_id, name="Подкатегория")
+        placement = await catalog.create_placement(actor, tenant_id, product.id, subcategory.id)
+        await catalog.update_placement(actor, tenant_id, placement.id, sort_order=7)
+    rows = await _tenant_events(engine, tenant_id)
+    try:
+        assert [env["payload"]["action"] for _, env in rows] == [
+            "create",
+            "create",
+            "create",
+            "set_sort_order",
+        ]
+        change = rows[-1][1]
+        assert change["stream"] == "catalog" and change["type"] == "catalog_change"
+        assert change["payload"]["entity_type"] == "product_placement"
+        assert change["payload"]["entity_title"] == "Товар"  # the product of the placement
+        assert change["payload"]["details"] == {"sort_order": 7}
+    finally:
+        await _purge(engine, rows)
