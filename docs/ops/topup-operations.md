@@ -143,6 +143,28 @@ TTL до EXPIRED: CryptoBot **45 мин** (`expires_in=2700`), BTCPay **60 ми�
    от двойного списания защищает БД (FOR UPDATE баланса +
    UNIQUE `(tenant_id, reference)`); для депозитов — Redis owned-лок
    `topup:inflight:*` (SETNX TTL 120 с + compare_and_delete, fail-closed).
+
+## Отказы провайдера и события витрины (F21, F14, F17, F23 — финальная волна III)
+
+- `payments.raw_payload.error` при отказе создания инвойса — только санитированная строка
+  `"<label> HTTP <status> <code>"`; у BTCPay известные причины классифицируются по белому списку
+  фраз: **`dust_threshold`** («Amount below the dust threshold» — сумма ниже dust-минимума
+  on-chain) и **`node_unavailable`** («Full node not available» — нода/regtest в IBD, см.
+  [btcpay-topup.md](btcpay-topup.md#test-stand-regtest)); иначе машинный `code`. Тело ответа не
+  хранится и не логируется. Те же `status_code`/`code` — на `ProviderRejectedError`.
+- Переплата: info `topup_overpaid`, warning `topup_overpaid_large` (излишек > 1 % или > 1.00 ед.) —
+  зачисление ровно `amount`; недоплата — warning `topup_paid_partial`, зачисления нет.
+- События (`service="bot_worker"`): `topup_provider_rejected` (warning; provider, payment_id,
+  status_code, code — отказ провайдера в `_do_topup`/`topup_check`, в `_do_topup` payment_id=None);
+  `topup_inflight_busy` (warning; provider, bot_id, user_id/customer_id — отказ in-flight-лока);
+  `topup_underpaid_check` (info; provider, payment_id, paid_amount, amount — «Проверить оплату» по
+  недоплате); `topup_input_used_redis_failed` (warning, best-effort — Redis-флаг подсказки ввода).
+- Тексты покупателю: отказ dust → «Сумма ниже минимальной для этого способа оплаты. Укажите сумму
+  больше или выберите другой способ пополнения.»; недоплата/PaidPartial (в т.ч. истёкший с оплатой) →
+  «Оплата неполная — обратитесь в поддержку.»; истёкший без оплат → «Инвойс истёк. Создайте новый.»;
+  текст в течение ~60 с после отказа суммы/провайдера/«Пополнение сейчас недоступно.» → «Нажмите
+  «Ввести сумму» ещё раз»; перед HTTP — промежуточное «Создаю инвойс…» (удаляется).
+- «Назад» окна шлюза контекстный (B2): из карточки — в карточку, из Профиля/экрана нехватки — в Профиль.
 6. **Сессии в handler'ах (правило F15):** handler открывает `session_factory()`
    **без** `begin()`, если сервис коммитит сам (`TopupService.create_topup`,
    `confirm_paid`, `mark_final`, `PurchaseService.purchase`, …);

@@ -641,6 +641,23 @@ UPDATE partman.part_config pc
 * После реализации всех таблиц и модулей — перенос данных старого бота: аудит legacy БД и полная карта полей, разработка и тестирование скрипта, тестовый прогон и сверка на финальной схеме. Успешный перенос и сверка — обязательный критерий IV до выкладки в production. Это не миграции схемы Alembic и не ранний Этап 0 ТЗ.
 * См. [состав и результат этапа IV](delivery-milestones.md#этап-iv-расширенные-модули-и-готовность-к-промышленной-эксплуатации). При расхождении с ТЗ применяются конкретные согласованные требования IV из локального файла `.tasks/tg-shop-platform-tasks/PLAN.md`, который не отслеживается Git.
 
+## Конвенция отказов в диалогах Master Bot (BF2/BF3; F5, F6, F9, F27)
+
+- **Модальный alert — только для callback-кнопок** (`callback.answer(text, show_alert=True)`):
+  отказ по кнопке → alert, успех → toast. В Bot API `show_alert` есть только у
+  `answerCallbackQuery`; у `Message.answer` его нет (aiogram 3.31).
+- **Отказ на текстовый ввод → notice в окне + одно reply-сообщение на ввод пользователя**
+  (`Message.reply(..., allow_sending_without_reply=True)`, дедуп по `message_id` в рамках
+  апдейта). Реализуется общими helper'ами `shared_kernel/presentation/tg_master/common.py`
+  (`notice_and_alert`, `mutate`, `input_popup`); «голый» `set_notice` в текстовых вводах
+  запрещён гардом `tests/unit/test_notice_popups_guard.py`.
+- **Верный ввод — без сообщений** (окно просто перерисовывается; `alert=False` → no-op).
+- **Confirm-окна** — общий `confirm_nav_row(no_state, widget_id)` (`wizard_nav.py`): ряд
+  [Да][Нет][В меню] (метка «Нет» из `nav_wizard_texts`); корневые окна — [Назад] без «В меню»
+  (метка «Закрыть» заменена на «Назад», F20 5a).
+- **Отказы окна загрузки единиц** логируются с причиной (`catalog_item_upload_rejected`,
+  task-01 R6) — см. [ops/master-bot-catalog.md](ops/master-bot-catalog.md).
+
 ## IA меню Master Bot (решение 17.12, вариант A — F20)
 
 Правило информационной архитектуры главного меню Master Bot:

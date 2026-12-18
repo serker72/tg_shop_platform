@@ -7,7 +7,7 @@
 
 - Каждый магазин хранит СВОИ `url` + `store_id` + `api_key` в
   `tenant_payment_settings` (provider='btcpay'), секреты — **EncryptedString**.
-  Управление — Master Bot → магазин → «Настройки оплаты»
+  Управление — Master Bot → карточка магазина → «💳 Платежные системы» → BTCPay
   (`billing/presentation/tg_master/settings.py`); там же `is_enabled`,
   `fee_percent`. API-ключ — BTCPay UI → Account → Manage account → API Keys
   (Greenfield). Права ключа — только права магазина на инвойсы:
@@ -151,3 +151,43 @@ expected или > 1.00 ед. валюты — warning **`topup_overpaid_large`**
   EXPIRED late-окно 25ч, затем платёж финален.
 - Недоступность магазина/ключа даёт permanent-отказы — после 5 подряд
   платёж FAILED; проверьте url/store_id/api_key в панели.
+
+## Test stand (regtest)
+
+Локальный стенд BTCPay — `/data/btcpay-test` (btcpayserver 2.5.0, nbxplorer 2.6.27,
+bitcoind 32.1 **regtest**, Store `2vG9Fz…`, `http://192.168.88.238:49392`). Подъём —
+`cd /data/btcpay-test && docker compose up -d` (~7 с до «Now listening»); rpcuser/rpcpassword —
+в его `docker-compose.yml` (в вывод не попадают).
+
+**После каждого рестарта стенда или >24 ч простоя — генерировать 1 regtest-блок ПЕРЕД живыми
+шагами пополнения** (утверждённая процедура подъёма, вариант A от 18.12.2026; cron не нужен).
+
+Цепочка отказа (д fact 18.12.2026 12:48 MSK, B.2 на `100` RUB):
+
+1. tip-блок regtest старше `max_tip_age` (24 ч) → bitcoind после рестарта снова
+   `initialblockdownload=true` (latch «IBD завершён» сбрасывается рестартом);
+2. nbxplorer: `isSynched=false`/`isFullySynced=false`, состояние `CoreSynching` (не Ready);
+3. BTCPay на любой `POST /invoices` отвечает **400** `generic-error`
+   «Error BTC-CHAIN: Payment method unavailable (**Full node not available**)»; курс и ключ
+   ни при чём. В приложении: платёж FAILED, `raw_payload.error = "BTCPay HTTP 400
+   node_unavailable"`, warning `topup_provider_rejected`, покупателю «Не удалось создать
+   инвойс, попробуйте позже.»
+
+**Лечение** — сгенерировать 1 блок (кошелёк в bitcoind не загружен, `getnewaddress` недоступен,
+coinbase уходит на burn-адрес — для синхронизации не важно). Адрес получают по дескриптору
+с точкой генератора secp256k1 (приватный ключ неизвестен):
+
+```
+bitcoin-cli -regtest getdescriptorinfo 'wpkh(<G>)'          # → "descriptor": "wpkh(...)#<checksum>"
+bitcoin-cli -regtest deriveaddresses 'wpkh(<G>)#<checksum>'  # → bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080
+bitcoin-cli -regtest -rpcuser=<user> -rpcpassword=<pass> generatetoaddress 1 bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080
+```
+
+Порядок аргументов `generatetoaddress` — `nblocks address`; `deriveaddresses` без checksum
+отвечает «Missing checksum». Проверка: `getblockchaininfo` → `initialblockdownload=false`
+сразу; статус nbxplorer `GET /v1/cryptos/btc/status` (Basic-auth по cookie
+`data/nbxplorer/RegTest/.cookie`) → `isFullySynced=true` через **~8 с** (лог `NBXplorerSynching =>
+Ready`); BTCPay принимает инвойсы ещё через **~10 с** («Connected to WebSocket of NBXplorer»;
+POST через 1 с после Ready — ещё 400). Диагностический POST инвойса ключом тенанта из
+`bot_worker` → 200. Правило стенда: отказ «Full node not available» после простоя — это стенд,
+не код (`b2-diagnosis.md`, журнал приёмки III).
