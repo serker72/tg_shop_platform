@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import Message, PhotoSize, Update, Video
+from structlog.testing import capture_logs
 
-from app.shared_kernel.domain.exceptions import EntityNotFoundError
-from tests.unit._master_bot_env import Env, _tenant
+from app.modules.catalog.service_items import CatalogItemsService, media_type_of
+from app.shared_kernel.domain.exceptions import EntityNotFoundError, PermissionDeniedError
+from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME, NOTICE_KEY
+from tests.unit._master_bot_env import Env, FakeContainer, _tenant
 from tests.unit.test_dialog_catalog import FakeCatalog, _product, _snapshot
 
 pytestmark = pytest.mark.req("R-III.1")
@@ -40,6 +49,9 @@ class FakeItems:
         self.tenant_id = tenant_id
         self.units: dict[UUID, SimpleNamespace] = {}
         self.approved: list[UUID] = []
+        self.uploads: list[tuple[int, UUID, UUID, list[tuple[bytes, str]]]] = []
+        self.error: Exception | None = None
+        self.pending_error: Exception | None = None  # F11: no ``stock.manage`` -> refusal
 
     def _check(self, tenant_id: UUID) -> None:
         if tenant_id != self.tenant_id:
@@ -54,6 +66,35 @@ class FakeItems:
         self._check(tenant_id)
         rows = [u for u in self.units.values() if not u.is_published]
         return SimpleNamespace(rows=rows, truncated=False)
+
+    async def upload_item(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        product_id: UUID,
+        *,
+        files: list[tuple[bytes, str]],
+        description: str | None = None,
+    ) -> SimpleNamespace:
+        self._check(tenant_id)
+        if self.error is not None:
+            raise self.error
+        self.uploads.append((actor, tenant_id, product_id, list(files)))
+        kinds = [kind for _, kind in files]
+        unit = _unit(
+            tenant_id,
+            product_id,
+            media_type=media_type_of(kinds),
+            media={"files": [{"key": f"k{i}", "kind": kind} for i, kind in enumerate(kinds)]},
+        )
+        self.units[unit.id] = unit
+        return unit
+
+    async def count_pending(self, actor: int, tenant_id: UUID) -> int:
+        self._check(tenant_id)
+        if self.pending_error is not None:
+            raise self.pending_error
+        return len([u for u in self.units.values() if not u.is_published])
 
     async def get_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> SimpleNamespace:
         self._check(tenant_id)
@@ -107,6 +148,7 @@ def _env(tenant: SimpleNamespace, catalog: FakeCatalog, items: FakeItems) -> Env
         get=AsyncMock(return_value=b"img"), save=AsyncMock(), delete=AsyncMock()
     )
     bot = AsyncMock()
+    bot.download = AsyncMock(side_effect=_fake_download)
     bot.send_photo.return_value = SimpleNamespace(message_id=11)
     bot.send_video.return_value = SimpleNamespace(message_id=12)
     env = Env(
@@ -126,6 +168,145 @@ def _env(tenant: SimpleNamespace, catalog: FakeCatalog, items: FakeItems) -> Env
     )
     env.preview_storage = storage  # type: ignore[attr-defined]
     return env
+
+
+async def _fake_download(file_id: str, destination: Any = None, **_: Any) -> Any:
+    """``bot.download`` fake: writes ``img:<file_id>`` into the destination buffer."""
+    destination.write(b"img:" + file_id.encode())
+    return destination
+
+
+def _patch_delete(
+    monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0, first: asyncio.Event | None = None
+) -> list[int]:
+    """Wrap ``Message.delete``: an optional latency (the race of review x2), a log of the
+    deleted message ids (the harness bot mock does not expose them) and an optional event
+    set on the FIRST delete - the owner's delete starts only after its buffer exists."""
+    deleted: list[int] = []
+    real = Message.delete
+
+    async def delete(self: Message, **kwargs: Any) -> Any:
+        deleted.append(self.message_id)
+        if first is not None:
+            first.set()
+        if delay:
+            await asyncio.sleep(delay)
+        return await real(self, **kwargs)
+
+    monkeypatch.setattr(Message, "delete", delete)
+    return deleted
+
+
+def _send_part(
+    env: Env,
+    message_id: int,
+    *,
+    media_group_id: str | None = None,
+    kind: str = "photo",
+    file_size: int = 1024,
+) -> asyncio.Task[Any]:
+    """Feed one photo/video message as a CONCURRENT update (Telegram delivers album parts as
+    separate updates; the owner handler waits for them while they are being processed)."""
+    client = env.client
+    media: dict[str, Any]
+    if kind == "photo":
+        media = {
+            "photo": [
+                PhotoSize(
+                    file_id=f"f{message_id}",
+                    file_unique_id=f"u{message_id}",
+                    width=8,
+                    height=8,
+                    file_size=file_size,
+                )
+            ]
+        }
+    else:
+        media = {
+            "video": Video(
+                file_id=f"f{message_id}",
+                file_unique_id=f"u{message_id}",
+                width=8,
+                height=8,
+                duration=1,
+                file_size=file_size,
+            )
+        }
+    message = Message(
+        message_id=message_id,
+        date=datetime.fromtimestamp(1234567890),
+        chat=client.chat,
+        from_user=client.user,
+        media_group_id=media_group_id,
+        **media,
+    ).as_(client.bot)
+    return asyncio.create_task(
+        client.dp.feed_update(client.bot, Update(update_id=10000 + message_id, message=message))
+    )
+
+
+class _VirtualAlbumClock:
+    """Deterministic time of the owner's wait (``ui._now`` / ``ui._pause``): no real sleeping.
+    Every wait step of the owner first blocks until the test ``release()``s it (all wanted
+    parts have been delivered by then), then advances the virtual clock by the requested
+    seconds; ``on_pause`` may script one event per step (e.g. a trickle of new parts).
+    ``first_pause`` tells the test that the owner has started waiting - the moment to feed
+    the other parts. The production windows (1 s / 5 s) stay untouched."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.first_pause = asyncio.Event()
+        self._release = asyncio.Event()
+        self.on_pause: Callable[[], None] | None = None
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def release(self) -> None:
+        self._release.set()
+
+    async def pause(self, seconds: float) -> None:
+        self.first_pause.set()
+        await self._release.wait()
+        self.now += seconds
+        if self.on_pause is not None:
+            self.on_pause()
+
+
+async def _owner_starts_waiting(
+    env: Env, clock: _VirtualAlbumClock, n: int, *, media_group_id: str, file_size: int = 1024
+) -> asyncio.Task[Any]:
+    """Start the part that creates the buffer (the owner) alone and return once it has begun
+    its (virtual) wait: the parts fed afterwards are consumed by the middleware for sure.
+    The deterministic replacement of "feed everything through gather and hope the window is
+    still open under load"."""
+    owner = _send_part(env, n, media_group_id=media_group_id, file_size=file_size)
+    await clock.first_pause.wait()
+    return owner
+
+
+async def _open_upload(
+    monkeypatch: pytest.MonkeyPatch, clock: _VirtualAlbumClock
+) -> tuple[Env, FakeItems]:
+    """The items dialog with the upload window open and the album clock made virtual: the
+    owner waits only in virtual time, the production windows stay as they are."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    monkeypatch.setattr(ui, "_now", clock.monotonic)
+    monkeypatch.setattr(ui, "_pause", clock.pause)
+    ui._ALBUMS.clear()
+    ui._ALBUM_CLOSED.clear()
+    ui._ALBUM_FLUSHING.clear()
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    assert "Отправьте фото или видео" in env.text()
+    cast(Any, env.client.bot).delete_message.reset_mock()
+    return env, items
 
 
 async def test_items_list_and_approve_flow() -> None:
@@ -221,6 +402,7 @@ async def test_view_only_cannot_mutate() -> None:
     )
     storage = SimpleNamespace(get=AsyncMock(return_value=b"img"))
     bot = AsyncMock()
+    bot.download = AsyncMock(side_effect=_fake_download)
     bot.send_photo.return_value = SimpleNamespace(message_id=11)
     env = Env(
         snapshot,
@@ -401,28 +583,326 @@ async def test_forged_global_moderation_non_superuser_rejected() -> None:
     assert env.system_settings.global_requires_moderation is False
 
 
-async def test_album_flush_after_dialog_exit_does_not_crash(monkeypatch: Any) -> None:
+class _ClosedManager(SimpleNamespace):
+    """A ``ManagerImpl`` after ``close_manager()``: ``middleware_data`` is gone (aiogram-dialog
+    2.6, ``manager.py:621-627``) - what the old background flush ran into (F7)."""
+
+    @property
+    def middleware_data(self) -> dict[str, Any]:
+        raise AttributeError("'ManagerImpl' object has no attribute '_data'")
+
+
+async def test_album_flush_closed_manager_is_logged_and_notified() -> None:
+    """F7 regression through the REAL ``mutate -> resolve``: a manager closed behind the
+    flush's back surfaces as an error log + a notice - never a silent task death."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    ui._ALBUMS.clear()
+    ui._ALBUM_CLOSED.clear()
+    tenant = _tenant("Shop", "shop-1")
+    items = FakeItems(tenant.id)
+    manager = _ClosedManager(dialog_data={})
+    entry = {"parts": [ui._Part(1, "f1", "photo", 1024)], "ctx": (1, tenant.id, uuid4())}
+    with capture_logs() as logs:
+        await ui._flush_album(cast(Any, manager), AsyncMock(), (1, "g-closed"), entry)
+    assert items.uploads == []  # nothing uploaded
+    failed = [log for log in logs if log.get("event") == "catalog_album_flush_failed"]
+    assert failed and failed[0].get("exc_info")  # logged with the stack, not swallowed
+    assert manager.dialog_data.get(NOTICE_KEY)  # the user is told
+    assert (1, "g-closed") in ui._ALBUM_CLOSED and (1, "g-closed") not in ui._ALBUMS
+    ui._ALBUM_CLOSED.clear()
+
+
+async def test_album_flush_stale_context_is_a_warning() -> None:
+    """The upload commits but the window is gone (``UnknownIntent`` on ``switch_to``): a
+    warning, the unit exists, no crash - through the real ``mutate -> resolve``."""
     from aiogram_dialog.api.exceptions import UnknownIntent
 
     from app.modules.catalog.presentation.tg_master import items as ui
 
     ui._ALBUMS.clear()
     ui._ALBUM_CLOSED.clear()
-    key = (1, "g-exit")
-    manager = SimpleNamespace(switch_to=AsyncMock(side_effect=UnknownIntent()))
-    ui._ALBUMS[key] = {
-        "files": [(b"a", "photo")],
-        "ctx": (1, uuid4(), uuid4()),
-        "manager": manager,
-        "task": None,
-        "ts": 0.0,
+    tenant = _tenant("Shop", "shop-1")
+    items = FakeItems(tenant.id)
+    manager = SimpleNamespace(
+        middleware_data={CONTAINER_NAME: FakeContainer({CatalogItemsService: items})},
+        dialog_data={},
+        switch_to=AsyncMock(side_effect=UnknownIntent()),
+    )
+    entry = {
+        "parts": [ui._Part(1, "f1", "photo", 1024), ui._Part(2, "f2", "photo", 1024)],
+        "ctx": (1, tenant.id, uuid4()),
     }
-    monkeypatch.setattr(ui, "ALBUM_DELAY_SECONDS", 0.0)
-    monkeypatch.setattr(ui, "mutate", AsyncMock(return_value=SimpleNamespace(ok=True)))
-    await ui._flush_album(key)  # must not raise
-    assert key in ui._ALBUM_CLOSED
-    ui._ALBUMS.clear()
+    with capture_logs() as logs:
+        await ui._flush_album(cast(Any, manager), AsyncMock(), (1, "g-stale"), entry)
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2
+    assert [log for log in logs if log.get("event") == "catalog_album_flush_stale_context"]
+    assert (1, "g-stale") in ui._ALBUM_CLOSED
     ui._ALBUM_CLOSED.clear()
+
+
+async def test_album_three_photos_become_one_unit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S9 / R24: an album of 3 photos -> ONE unit with 3 files in the album order (the owner
+    handler flushes inside its own update - the real ``mutate -> resolve`` path, no
+    ``create_task``)."""
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    owner = await _owner_starts_waiting(env, clock, 501, media_group_id="g3")
+    await asyncio.gather(
+        _send_part(env, 502, media_group_id="g3"), _send_part(env, 503, media_group_id="g3")
+    )
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1
+    files = items.uploads[0][3]
+    assert [kind for _, kind in files] == ["photo", "photo", "photo"]
+    assert [data for data, _ in files] == [b"img:f501", b"img:f502", b"img:f503"]  # album order
+    assert next(iter(items.units.values())).media_type == "media_group"
+    assert "Отправьте фото или видео" not in env.text()  # switched to the list
+
+
+async def test_album_two_photos_and_video_become_one_mixed_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    owner = await _owner_starts_waiting(env, clock, 601, media_group_id="g-mixed")
+    await asyncio.gather(
+        _send_part(env, 602, media_group_id="g-mixed", kind="video"),
+        _send_part(env, 603, media_group_id="g-mixed"),
+    )
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1
+    assert [kind for _, kind in items.uploads[0][3]] == ["photo", "video", "photo"]
+    assert next(iter(items.units.values())).media_type == "mixed"
+
+
+async def test_album_slow_download_does_not_cut_album(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R25: the parts are downloaded at the flush (the virtual clock makes the wait window
+    irrelevant here), so downloads slower than the quiet window do not cut the album. The
+    F7/F8 proof - a slow delete/context load with concurrent parts - is
+    ``test_album_survives_slow_delete_and_slow_context_load``."""
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+
+    async def slow_download(file_id: str, destination: Any = None, **_: Any) -> Any:
+        await asyncio.sleep(0.2)  # a LATENCY of the flush, not a window: nothing races it
+        return await _fake_download(file_id, destination)
+
+    cast(Any, env.client.bot).download = AsyncMock(side_effect=slow_download)
+    owner = await _owner_starts_waiting(env, clock, 801, media_group_id="g-slow-dl")
+    await asyncio.gather(
+        _send_part(env, 802, media_group_id="g-slow-dl"),
+        _send_part(env, 803, media_group_id="g-slow-dl"),
+    )
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 3
+
+
+async def test_album_cap_flushes_what_arrived_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R24: a group whose parts keep trickling in (one more part at the end of every wait
+    step, each inside the quiet window) is flushed at ``ALBUM_MAX_SECONDS`` with what has
+    arrived - the owner never waits for the whole trickle. Virtual clock with the production
+    windows (1 s / 5 s): 1 + 5 parts. The trickle is appended directly (the middleware's
+    consumption of real updates is covered by the other album tests)."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    owner = await _owner_starts_waiting(env, clock, 901, media_group_id="g-cap")
+    key = (env.client.chat.id, "g-cap")
+    trickle: list[int] = []
+
+    def new_part() -> None:
+        n = 902 + len(trickle)
+        trickle.append(n)
+        assert ui._album_append(key, ui._Part(n, f"f{n}", "photo", 1024)) is not None
+
+    clock.on_pause = new_part
+    clock.release()
+    await owner
+    expected = 1 + int(ui.ALBUM_MAX_SECONDS // ui.ALBUM_DELAY_SECONDS)
+    assert len(trickle) == expected - 1
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == expected
+    assert key in ui._ALBUM_CLOSED
+
+
+async def test_album_late_part_after_flush_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    owner = await _owner_starts_waiting(env, clock, 951, media_group_id="g-late")
+    await _send_part(env, 952, media_group_id="g-late")  # inside the window: buffered
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2
+    await _send_part(env, 953, media_group_id="g-late")  # the group is closed: no new unit
+    assert len(items.uploads) == 1
+
+
+async def test_cleanup_hook_never_evicts_live_album_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Should-fix «не выселять живого владельца»: the cleanup hooks drop only STALE buffers.
+    A buffer whose owner is still waiting survives («Назад»/``/start`` run after its flush
+    in production anyway - the isolation lock): the album is uploaded, never lost silently.
+    The hooks are called directly here to prove the owner's resilience."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    owner = await _owner_starts_waiting(env, clock, 851, media_group_id="g-live")
+    await _send_part(env, 852, media_group_id="g-live")
+    monkeypatch.setattr(ui, "_delete_preview", AsyncMock())
+    manager = SimpleNamespace(
+        middleware_data={"bot": AsyncMock(), "event_chat": SimpleNamespace(id=env.client.chat.id)}
+    )
+    await ui._drop_preview_and_timers(cast(Any, manager))  # back/cancel/upload-nav hook
+    await ui._reset_item_previews(cast(Any, manager))  # /start RESET_STACK hook
+    assert (env.client.chat.id, "g-live") in ui._ALBUMS  # the live owner was NOT evicted
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2  # the album is safe
+    assert not ui._ALBUMS
+
+
+async def test_cleanup_hook_drops_only_stale_album_buffers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A buffer without a live owner (older than the wait cap) is dropped by the hooks; a
+    live one - a waiting owner or a flush in progress - keeps the chat "live". Real clock
+    here: the entries carry real ``first`` timestamps."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    ui._ALBUMS.clear()
+    now = time.monotonic()
+    ui._ALBUMS[(7, "g-stale")] = {"parts": [], "ts": 0.0, "first": 0.0}
+    ui._ALBUMS[(7, "g-live")] = {"parts": [], "ts": now, "first": now}
+    monkeypatch.setattr(ui, "_delete_preview", AsyncMock())
+    manager = SimpleNamespace(middleware_data={"event_chat": SimpleNamespace(id=7)})
+    await ui._drop_preview_and_timers(cast(Any, manager))
+    assert (7, "g-stale") not in ui._ALBUMS and (7, "g-live") in ui._ALBUMS
+    assert ui._album_live_in_chat(7)
+    ui._ALBUMS.pop((7, "g-live"))
+    assert not ui._album_live_in_chat(7)
+    ui._ALBUM_FLUSHING.add(7)  # a flush in progress keeps the chat "live" too
+    assert ui._album_live_in_chat(7)
+    ui._ALBUM_FLUSHING.discard(7)
+
+
+async def test_album_owner_without_access_closes_its_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner bails out before the flush (no access to the tenant): its group is closed,
+    so the parts still coming are consumed instead of swelling a dead buffer; the user
+    sees the refusal notice. No wait is involved (the owner never reaches it)."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    monkeypatch.setattr(ui, "load_tenant", AsyncMock(return_value=None))
+    await asyncio.gather(
+        _send_part(env, 861, media_group_id="g-denied"),
+        _send_part(env, 862, media_group_id="g-denied"),
+    )
+    await _send_part(env, 863, media_group_id="g-denied")  # a later part: consumed (closed)
+    key = (env.client.chat.id, "g-denied")
+    assert key not in ui._ALBUMS and key in ui._ALBUM_CLOSED
+    assert items.uploads == []
+    assert not env.text().startswith("Отправьте")  # the refusal notice precedes the prompt
+
+
+async def test_second_album_during_live_album_is_left_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new album sent while the chat's album is still being collected is NOT captured: its
+    first part would queue behind the owner on the isolation lock and land in the list
+    window - lost silently. It stays in the chat (not deleted, not buffered) for a resend."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    deleted = _patch_delete(monkeypatch)
+    owner = await _owner_starts_waiting(env, clock, 871, media_group_id="g-first")
+    await _send_part(env, 872, media_group_id="g-first")
+    await _send_part(env, 873, media_group_id="g-second")  # another album, same chat
+    assert (env.client.chat.id, "g-second") not in ui._ALBUMS
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2
+    assert sorted(deleted) == [871, 872]  # the second album stays in the chat
+
+
+async def test_album_download_failure_refuses_whole_album(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One failed part refuses the whole album with a notice (no half-album unit)."""
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    calls = 0
+
+    async def flaky(file_id: str, destination: Any = None, **_: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise TelegramAPIError(cast(Any, SimpleNamespace()), "download failed")
+        return await _fake_download(file_id, destination)
+
+    cast(Any, env.client.bot).download = AsyncMock(side_effect=flaky)
+    owner = await _owner_starts_waiting(env, clock, 971, media_group_id="g-dl")
+    await _send_part(env, 972, media_group_id="g-dl")
+    clock.release()
+    await owner
+    assert items.uploads == []
+    assert "Не удалось скачать альбом" in env.text()
+    assert "Отправьте фото или видео единицы" in env.text()  # the upload window stays
+
+
+async def test_album_service_refusal_shows_notice_and_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    items.error = EntityNotFoundError("Product not found", code="product_not_found")
+    owner = await _owner_starts_waiting(env, clock, 981, media_group_id="g-svc")
+    await _send_part(env, 982, media_group_id="g-svc")
+    clock.release()
+    await owner
+    assert items.uploads == []
+    assert not env.text().startswith("Отправьте")  # the refusal notice precedes the prompt
+    assert "Отправьте фото или видео единицы" in env.text()
+
+
+async def test_album_unexpected_failure_is_logged_and_notified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R24: any exception of the flush path -> ``catalog_album_flush_failed`` + a notice."""
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    items.error = RuntimeError("storage down")
+    owner = await _owner_starts_waiting(env, clock, 991, media_group_id="g-boom")
+    await _send_part(env, 992, media_group_id="g-boom")
+    with capture_logs() as logs:
+        clock.release()
+        await owner
+    failed = [log for log in logs if log.get("event") == "catalog_album_flush_failed"]
+    assert failed and failed[0].get("exc_info")
+    assert "Не удалось загрузить альбом" in env.text()
+
+
+async def test_shop_settings_show_pending_approval_count() -> None:
+    """F11 / R26: «Ожидает одобрения: N» in the shop settings while units await approval;
+    hidden at 0 (published units never count)."""
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = Env(
+        _manage_snapshot(tenant), tenants=[tenant], catalog_service=catalog, items_service=items
+    )
+    await env.start()
+    await env.press(".*Магазины.*", regex=True)
+    await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press("Настройки магазина")
+    assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
+    items.units[uuid4()] = _unit(tenant.id, product.id)  # «🕓»: uploaded under moderation
+    items.units[uuid4()] = _unit(tenant.id, product.id, is_published=True)
+    await env.press("Назад")
+    await env.press("Настройки магазина")
+    assert "Ожидает одобрения: 1" in env.text()
 
 
 async def test_start_reset_deletes_preview() -> None:
@@ -461,20 +941,18 @@ async def test_cleanup_chat_previews_hook_with_real_registry() -> None:
 
 async def test_on_close_and_cleanup_upload_share_drop_helper(monkeypatch: Any) -> None:
     """W5 п.13а: back/cancel (_on_close) and upload-nav (_cleanup_upload) are thin
-    wrappers over _drop_preview_and_timers - the same preview drop + timer cancel."""
+    wrappers over _drop_preview_and_timers - the same preview + album buffer drop."""
     from app.modules.catalog.presentation.tg_master import items as ui
 
     async def _check(hook: Any, *, with_event: bool) -> None:
         ui._ALBUMS.clear()
-        cancelled: list[int] = []
         dropped: list[Any] = []
-        manager = SimpleNamespace()
+        manager = SimpleNamespace(middleware_data={"event_chat": SimpleNamespace(id=1)})
         ui._ALBUMS[(1, "g-shared")] = {
-            "files": [],
+            "parts": [("f1", "photo")],
             "ctx": (1, uuid4(), uuid4()),
-            "manager": manager,
-            "task": SimpleNamespace(cancel=lambda: cancelled.append(1)),
             "ts": 0.0,
+            "first": 0.0,
         }
 
         async def _drop(m: Any) -> None:
@@ -486,8 +964,7 @@ async def test_on_close_and_cleanup_upload_share_drop_helper(monkeypatch: Any) -
         else:
             await hook(manager)
         assert dropped == [manager]  # preview dropped
-        assert cancelled == [1]  # album timer cancelled
-        assert (1, "g-shared") not in ui._ALBUMS
+        assert (1, "g-shared") not in ui._ALBUMS  # the chat's album buffer dropped
 
     await _check(ui._on_close, with_event=True)
     await _check(ui._cleanup_upload, with_event=False)
@@ -530,3 +1007,106 @@ async def test_start_in_upload_window_resets_to_main_menu() -> None:
     await env.start()
     assert "Отправьте фото или видео" not in env.text()
     assert "Магазины" in env.buttons()  # the main menu, not the upload window
+
+
+async def test_album_survives_slow_delete_and_slow_context_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TP-1 regression (review x2): with a 0.3 s ``Message.delete`` and a 0.3 s slower
+    ``load_tenant`` the 9fdca05 middleware let part 2 into the dialog (no buffer yet) where
+    it queued on the isolation lock behind the owner -> ONE part was flushed, the rest were
+    lost. Now the middleware buffers EVERY part and only the owner enters the window. The
+    0.3 s stay real ON PURPOSE (they are the latency under test); the owner's wait itself is
+    virtual, so the outcome does not depend on the CPU load: parts 2-3 are fed concurrently
+    as soon as the owner's (slow) delete has started - which is after its buffer exists."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+    from app.modules.iam.presentation.tg_master import common as iam_common
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    first_delete = asyncio.Event()
+    deleted = _patch_delete(monkeypatch, delay=0.3, first=first_delete)
+    real_load = iam_common.load_tenant  # items.py imports it by name
+
+    async def slow_load(manager: Any, tenant_id: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return await real_load(manager, tenant_id)
+
+    monkeypatch.setattr(ui, "load_tenant", slow_load)
+    owner = _send_part(env, 521, media_group_id="g-slow")
+    await first_delete.wait()  # the owner's delete started: its buffer exists
+    await asyncio.gather(
+        _send_part(env, 522, media_group_id="g-slow"), _send_part(env, 523, media_group_id="g-slow")
+    )
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1  # ONE unit, nothing lost
+    files = items.uploads[0][3]
+    assert [data for data, _ in files] == [b"img:f521", b"img:f522", b"img:f523"]  # album order
+    assert sorted(deleted) == [521, 522, 523]  # every part removed from the chat
+
+
+async def test_album_oversized_part_refuses_whole_album(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TP-2: a part over the limit (Telegram ``file_size`` 11 MB) refuses the WHOLE album -
+    never a unit with N-1 files; nothing is downloaded, the notice names the reason."""
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    cast(Any, env.client.bot).download = AsyncMock(side_effect=AssertionError("no download"))
+    owner = await _owner_starts_waiting(
+        env, clock, 571, media_group_id="g-big", file_size=11 * 1024 * 1024
+    )
+    await asyncio.gather(
+        _send_part(env, 572, media_group_id="g-big"), _send_part(env, 573, media_group_id="g-big")
+    )
+    clock.release()
+    await owner
+    assert items.uploads == []
+    cast(Any, env.client.bot).download.assert_not_awaited()
+    assert "Файл слишком большой" in env.text()
+    assert "Отправьте фото или видео единицы" in env.text()  # the upload window stays
+
+
+async def test_album_late_part_of_closed_group_is_deleted_and_consumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TP-3: a part of an already flushed group is deleted AND consumed by the middleware -
+    it never reaches the list window (no stray notice, no second unit). Explicit sequence
+    instead of a race: both parts are delivered inside the (virtual) window, the flush and
+    the closing of the group are awaited, only then the late part is fed."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    deleted = _patch_delete(monkeypatch)
+    owner = await _owner_starts_waiting(env, clock, 961, media_group_id="g-closed")
+    await _send_part(env, 962, media_group_id="g-closed")  # inside the window -> buffered
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2
+    assert (env.client.chat.id, "g-closed") in ui._ALBUM_CLOSED
+    before = env.text()
+    await _send_part(env, 963, media_group_id="g-closed")  # late: deleted AND consumed
+    assert len(items.uploads) == 1
+    assert sorted(deleted) == [961, 962, 963]
+    assert env.text() == before  # consumed: the window is not touched
+
+
+async def test_shop_settings_hide_pending_count_without_stock_manage() -> None:
+    """TP-4: no ``stock.manage`` -> ``count_pending`` refuses (DomainError) and the
+    «Ожидает одобрения» line is hidden even though units await approval."""
+    tenant = _tenant("Shop", "shop-1")
+    manage = _manage_snapshot(tenant)
+    snapshot = replace(
+        manage, role_permissions={**manage.role_permissions, "stock.manage": frozenset()}
+    )
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    items.units[uuid4()] = _unit(tenant.id, product.id)  # awaits approval
+    items.pending_error = PermissionDeniedError("Forbidden", code="forbidden")
+    env = Env(snapshot, tenants=[tenant], catalog_service=catalog, items_service=items)
+    await env.start()
+    await env.press(".*Магазины.*", regex=True)
+    await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press("Настройки магазина")
+    assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()

@@ -4,9 +4,20 @@ Opened from the catalog product card (``Единицы``) and the catalog main m
 (``Очередь одобрения``). Every getter/handler re-checks access on the server through
 ``load_tenant`` + :class:`CatalogItemsService`; ``when`` is cosmetics only. Item ids are
 short UUID hexes (callback_data <= 64 bytes). Media bytes are uploaded immediately on
-capture (never stored in FSM); an album is buffered process-locally for a short window
-and uploaded as ONE unit (``media_group``/``mixed``); late album parts are dropped
-(media hygiene, precedent 11490ae). The card shows a media preview fetched from
+capture (never stored in FSM); an album is buffered process-locally by ``(file_id, kind)``
+on arrival and uploaded as ONE unit (``media_group``/``mixed``): the handler of the FIRST
+part owns the group - it waits for the rest inside its own update (its manager is alive),
+downloads the files at the flush and switches to the list; no background task ever holds
+a ``DialogManager`` (F7, variant A). aiogram-dialog's event isolation serializes the
+updates of one chat behind the waiting owner, so NO later part can reach the window in
+time: :class:`AlbumPartMiddleware` (an UPDATE-level outer middleware registered before
+``setup_dialogs``) buffers EVERY part of an album sent to the upload window, deletes the
+messages and lets only the owner (the part that created the buffer) into the dialog.
+Late album parts are dropped (media hygiene, precedent 11490ae); a live owner is never
+evicted (the cleanup hooks drop stale buffers only, and a new group sent while another
+album of the chat is still live is left untouched). The buffers are
+PROCESS-LOCAL: the Master Bot must run as a single process/replica. The card shows a
+media preview fetched from
 StorageService (mailings preview pattern); the preview message id lives in dialog_data.
 """
 
@@ -14,15 +25,19 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from io import BytesIO
-from operator import itemgetter
-from typing import Any, cast
+from operator import attrgetter, itemgetter
+from typing import Any, Final, cast
 from uuid import UUID
 
 import structlog
+from aiogram.dispatcher.middlewares.base import BaseMiddleware
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
@@ -30,8 +45,10 @@ from aiogram.types import (
     InputMediaPhoto,
     InputMediaVideo,
     Message,
+    TelegramObject,
 )
 from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog.api.entities import DEFAULT_STACK_ID
 from aiogram_dialog.api.exceptions import UnknownIntent
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
@@ -71,16 +88,36 @@ _log = structlog.get_logger(__name__)
 
 PAGE_HEIGHT = 8
 ALBUM_DELAY_SECONDS = 1.0
+#: Hard cap of the owner's wait from the FIRST part (update-queue hygiene): a group whose
+#: parts keep trickling in is flushed with whatever has arrived by then (F7, variant A).
+ALBUM_MAX_SECONDS = 5.0
 #: Process-local album buffers: (chat_id, media_group_id) -> parts + upload context.
+#: ``parts`` = ``[(file_id, kind)`` buffered on arrival (nothing is downloaded before the
+#: flush), ``ts`` = arrival of the last part, ``first`` = arrival of the first one.
 _ALBUMS: dict[tuple[int, str], dict[str, Any]] = {}
 #: Groups already flushed: late parts are dropped (hygiene), not uploaded as new units.
 #: FIFO-bounded (oldest evicted first) so a very late part of an evicted group could start
 #: a new unit - accepted trade-off, documented; a full clear() would reopen ALL groups.
 _ALBUM_CLOSED: dict[tuple[int, str], None] = {}
 _ALBUM_TTL_SECONDS = 60.0
+#: Chats whose album is being downloaded/uploaded right now (the flush): a new group sent
+#: meanwhile is left untouched, see :class:`AlbumPartMiddleware`.
+_ALBUM_FLUSHING: set[int] = set()
+#: Time and sleep of the album wait. Private seams for the tests (a virtual clock makes the
+#: timing tests deterministic under CPU load); production: the monotonic clock / asyncio.sleep.
+_now = time.monotonic
+
+
+async def _pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
 #: Per-chat preview registry: survives a RESET_STACK (/start) which wipes dialog_data
 #: without calling Dialog.on_close. The CommandStart handler calls cleanup_chat_previews.
 _PREVIEWS: dict[int, list[int]] = {}
+#: ``middleware_data`` key: AlbumPartMiddleware hands the owner's album entry to the upload
+#: window - the part that created the buffer is the ONLY one that enters the dialog.
+ALBUM_ENTRY_KEY: Final = "catalog_album_entry"
 
 
 def _tenant(manager: DialogManager) -> UUID:
@@ -211,49 +248,269 @@ async def upload_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     }
 
 
-def _album_append(key: tuple[int, str], part: tuple[bytes, str]) -> dict[str, Any] | None:
-    """Buffer one album part; ``None`` when the group was already flushed (hygiene).
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """One buffered album part: where it came from and how to fetch it (no bytes yet)."""
 
-    Stale buffers (older than the TTL) are evicted with their timers. Parts arriving
-    more than ``ALBUM_DELAY_SECONDS`` apart are flushed as separate units by design
-    (Telegram albums arrive within ~1s); the flush logs the part count.
+    message_id: int
+    file_id: str
+    kind: str
+    size: int | None  # Telegram's ``file_size``: the pre-download check of the whole album
+
+
+def _album_append(key: tuple[int, str], part: _Part) -> tuple[dict[str, Any], bool] | None:
+    """Buffer one album part by ``(message_id, file_id, kind)`` on arrival (R25: nothing is
+    downloaded here, so the timer counts arrivals, not download time).
+
+    Returns ``(entry, created)``; ``created`` marks the OWNER of the group (its update is
+    the only one that continues into the upload window and later flushes). ``None`` when
+    the group was already flushed (hygiene). Stale buffers (older than the TTL) are evicted.
     """
-    now = time.monotonic()
-    for stale_key in [k for k, e in _ALBUMS.items() if now - e.get("ts", now) > _ALBUM_TTL_SECONDS]:
-        stale = _ALBUMS.pop(stale_key)
-        if stale.get("task") is not None:
-            stale["task"].cancel()
+    now = _now()
+    for stale_key in [k for k, e in _ALBUMS.items() if now - e["ts"] > _ALBUM_TTL_SECONDS]:
+        _ALBUMS.pop(stale_key)
     if key in _ALBUM_CLOSED:
         return None
-    entry = _ALBUMS.setdefault(key, {"files": [], "task": None, "ts": now})
+    entry = _ALBUMS.get(key)
+    if entry is None:
+        entry = {"parts": [], "ts": now, "first": now}
+        _ALBUMS[key] = entry
+        created = True
+    else:
+        created = False
     entry["ts"] = now
-    entry["files"].append(part)
-    return entry
+    entry["parts"].append(part)
+    return entry, created
 
 
-async def _flush_album(key: tuple[int, str]) -> None:
-    await asyncio.sleep(ALBUM_DELAY_SECONDS)
-    entry = _ALBUMS.pop(key, None)
+def _media_part(message: Message) -> _Part | None:
+    """The photo/video part of a message, ``None`` for any other content."""
+    if message.photo:
+        last = message.photo[-1]
+        return _Part(message.message_id, last.file_id, "photo", last.file_size)
+    if message.video:
+        return _Part(message.message_id, message.video.file_id, "video", message.video.file_size)
+    return None
+
+
+async def _top_dialog_state(data: dict[str, Any], chat_id: int, user_id: int | None) -> str | None:
+    """State of the chat's top dialog window (``"ItemsSG:upload"``, ...), read directly from
+    the FSM storage the way aiogram-dialog's ``StorageProxy`` does but WITHOUT its isolation
+    lock. ``None``: no open dialog or the read failed (the caller then leaves the update
+    untouched). Nothing races here: the stack is stable until the album's owner acts.
+    """
+    try:
+        base: dict[str, Any] = {
+            "bot_id": data["bot"].id,
+            "chat_id": chat_id,
+            "user_id": chat_id,
+            "thread_id": None,
+            "business_connection_id": None,
+        }
+        storage = data["dispatcher"].storage
+        stack_id = DEFAULT_STACK_ID if user_id in (None, chat_id) else f"<{user_id}>"
+        stack = await storage.get_data(key=StorageKey(**base, destiny=f"aiogd:stack:{stack_id}"))
+        intents = stack.get("intents") or []
+        if not intents:
+            return None
+        context = await storage.get_data(
+            key=StorageKey(**base, destiny=f"aiogd:context:{intents[-1]}")
+        )
+        state = context.get("state")
+        return state if isinstance(state, str) else None
+    except Exception:
+        _log.warning("catalog_album_stack_read_failed", chat_id=chat_id)
+        return None
+
+
+class AlbumPartMiddleware(BaseMiddleware):
+    """Buffers EVERY part of an album at the UPDATE level, before aiogram-dialog's event
+    isolation locks the chat's updates behind the waiting owner handler (F7, variant A).
+
+    A photo/video part with ``media_group_id`` is taken only while the chat sits in the unit
+    upload window (:func:`_top_dialog_state`): in any other window an album is not an upload
+    and must reach that window untouched. The part is deleted from the chat and buffered; the
+    part that CREATES the buffer - the owner - is the only one that continues into the dialog
+    (its entry travels in ``middleware_data`` under :data:`ALBUM_ENTRY_KEY`), the other parts
+    are consumed here. A late part of an already flushed group is deleted and consumed as
+    well (hygiene) - that check comes first and ignores the current window: a late part
+    of a flushed group is never an input for any window. A new group sent while another
+    album of the chat is still live (a waiting owner or a flush) is left untouched as well
+    (``catalog_album_busy_skipped``). Anything else is untouched.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        message = getattr(event, "message", None)
+        if isinstance(message, Message) and message.media_group_id:
+            key = (message.chat.id, message.media_group_id)
+            if key in _ALBUM_CLOSED:  # a late part of a flushed group: deleted, consumed
+                with suppress(TelegramAPIError):
+                    await message.delete()
+                return None
+            part = _media_part(message)
+            if part is None:
+                return await handler(event, data)
+            user_id = message.from_user.id if message.from_user else None
+            state = await _top_dialog_state(data, message.chat.id, user_id)
+            if state != ItemsSG.upload.state:
+                return await handler(event, data)
+            if key not in _ALBUMS and _album_live_in_chat(message.chat.id):
+                # Another album of this chat is still being collected or uploaded: a new
+                # group would queue behind the owner on the isolation lock and land in the
+                # list window (lost silently) - it stays in the chat for a later resend.
+                _log.info("catalog_album_busy_skipped", chat_id=message.chat.id)
+                return None
+            buffered = _album_append(key, part)
+            with suppress(TelegramAPIError):
+                await message.delete()
+            if buffered is None:
+                return None
+            entry, created = buffered
+            if not created:
+                return None  # consumed: never enters the dialog (no lock contention)
+            data[ALBUM_ENTRY_KEY] = entry
+            return await handler(event, data)
+        return await handler(event, data)
+
+
+def _close_album(key: tuple[int, str]) -> None:
+    """Mark the group flushed: its late parts are dropped, never a new unit (hygiene)."""
     while len(_ALBUM_CLOSED) > 1000:
         _ALBUM_CLOSED.pop(next(iter(_ALBUM_CLOSED)))
     _ALBUM_CLOSED[key] = None
-    if entry is None:
-        return
-    manager = entry["manager"]
-    actor, tenant_id, product_id = entry["ctx"]
-    _log.info("catalog_album_flush", parts=len(entry["files"]))
+
+
+def _owner_alive(entry: dict[str, Any], now: float) -> bool:
+    """The owner of ``entry`` may still be waiting for parts. Such a buffer is NEVER evicted:
+    its parts are already deleted from the chat, an eviction would lose the album silently."""
+    return now - float(entry.get("first", 0.0)) <= ALBUM_MAX_SECONDS
+
+
+def _album_live_in_chat(chat_id: int) -> bool:
+    """An album of the chat is still being collected by a live owner or uploaded."""
+    now = _now()
+    if chat_id in _ALBUM_FLUSHING:
+        return True
+    return any(k[0] == chat_id and _owner_alive(e, now) for k, e in _ALBUMS.items())
+
+
+def _drop_stale_albums(chat_id: int) -> None:
+    """Cleanup hooks (back/cancel, upload-nav, /start): drop the chat's album buffers WITHOUT
+    a live owner. A waiting owner is left alone and finishes the upload itself - in
+    production the hooks run after its flush anyway (the isolation lock)."""
+    now = _now()
+    for key in [k for k, e in _ALBUMS.items() if k[0] == chat_id and not _owner_alive(e, now)]:
+        _ALBUMS.pop(key)
+
+
+async def _wait_album_parts(key: tuple[int, str], entry: dict[str, Any]) -> bool:
+    """The owner's wait (F7, variant A): until ``ALBUM_DELAY_SECONDS`` passes without a new
+    part, at most ``ALBUM_MAX_SECONDS`` from the first one. ``False`` - the buffer was
+    evicted (TTL): the flush is abandoned. The cleanup hooks never evict a live owner
+    (:func:`_drop_stale_albums`), so this branch is defensive only.
+    """
+    deadline = entry["first"] + ALBUM_MAX_SECONDS
+    while _ALBUMS.get(key) is entry:
+        now = _now()
+        quiet = ALBUM_DELAY_SECONDS - (now - entry["ts"])
+        left = deadline - now
+        if quiet <= 0 or left <= 0:
+            return True
+        await _pause(min(quiet, left))
+    return False
+
+
+async def _download_album(
+    bot: Any, actor: int, tenant_id: UUID, parts: list[_Part]
+) -> tuple[list[tuple[bytes, str]], str | None]:
+    """Download all parts AT THE FLUSH (R25). ``(files, None)`` or ``([], problem)``: one
+    failed / oversized part refuses the WHOLE album (a unit with an incomplete album is
+    worse than a retry); the parts are already deleted from the chat, the user resends.
+    Telegram's ``file_size`` of ANY part over the limit refuses before a byte is downloaded.
+    """
+    oversized = next((p for p in parts if p.size is not None and p.size > MEDIA_MAX_BYTES), None)
+    if oversized is not None:
+        _log.info(
+            "catalog_album_refused",
+            reason="media_too_large",
+            actor=actor,
+            tenant_id=str(tenant_id),
+            message_id=oversized.message_id,
+        )
+        return [], _("Файл слишком большой (до 10 МБ).")
+    files: list[tuple[bytes, str]] = []
+    for part in parts:
+        buffer = BytesIO()
+        try:
+            await bot.download(part.file_id, destination=buffer)
+        except TelegramAPIError as error:
+            _log.warning(
+                "catalog_item_download_failed",
+                error_type=type(error).__name__,
+                actor=actor,
+                tenant_id=str(tenant_id),
+            )
+            return [], _("Не удалось скачать альбом из Telegram. Отправьте его ещё раз.")
+        data = buffer.getvalue()
+        if len(data) > MEDIA_MAX_BYTES:
+            return [], _("Файл слишком большой (до 10 МБ).")
+        files.append((data, part.kind))
+    return files, None
+
+
+async def _flush_album(
+    manager: DialogManager, bot: Any, key: tuple[int, str], entry: dict[str, Any]
+) -> None:
+    """Upload the buffered album as ONE unit (see :func:`_flush_album_inner`) and mark the
+    chat as flushing meanwhile: a new group sent during the upload is left untouched."""
+    _ALBUM_FLUSHING.add(key[0])
     try:
+        await _flush_album_inner(manager, bot, key, entry)
+    finally:
+        _ALBUM_FLUSHING.discard(key[0])
+
+
+async def _flush_album_inner(
+    manager: DialogManager, bot: Any, key: tuple[int, str], entry: dict[str, Any]
+) -> None:
+    """Upload the buffered album as ONE unit while ``manager`` is alive: the owner handler
+    runs inside its own update, so the real ``mutate -> resolve`` sees the request container.
+    The group is closed first (its late parts are dropped); the files keep the album's own
+    order (``message_id`` - concurrent parts arrive in any order). Every failure is loud: a
+    stale context is a warning, anything else is an error log + a notice (F7: never silent).
+    """
+    _ALBUMS.pop(key, None)
+    _close_album(key)
+    parts = sorted(entry["parts"], key=attrgetter("message_id"))
+    actor, tenant_id, product_id = entry["ctx"]
+    _log.info("catalog_album_flush", parts=len(parts))
+    try:
+        files, problem = await _download_album(bot, actor, tenant_id, parts)
+        if problem is not None:
+            await notice_and_alert(manager, problem)
+            return
         outcome = await mutate(
             manager,
             CatalogItemsService,
-            lambda s: s.upload_item(actor, tenant_id, product_id, files=entry["files"]),
+            lambda s: s.upload_item(actor, tenant_id, product_id, files=files),
         )
         if outcome.ok:
             await manager.switch_to(ItemsSG.list)
     except UnknownIntent:
         # The dialog was closed/reset while the album was buffering: the upload may
-        # have committed, but there is no window to switch - do not crash the task.
-        _log.warning("catalog_album_flush_stale_context")
+        # have committed, but there is no window to switch - do not crash the handler.
+        _log.warning("catalog_album_flush_stale_context", actor=actor, tenant_id=str(tenant_id))
+    except Exception:
+        _log.exception(
+            "catalog_album_flush_failed", actor=actor, tenant_id=str(tenant_id), parts=len(parts)
+        )
+        with suppress(Exception):
+            await notice_and_alert(manager, _("Не удалось загрузить альбом. Повторите ещё раз."))
 
 
 async def on_media(message: Message, widget: Any, manager: DialogManager) -> None:
@@ -263,6 +520,12 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         product_id = _product_id(manager)
         await _service(manager)
     except DomainError as error:
+        if message.media_group_id and manager.middleware_data.get(ALBUM_ENTRY_KEY) is not None:
+            # The owner bails out before the flush (no access / stale context): close its
+            # group so the parts still coming are consumed, not swallowed by a dead buffer.
+            key = (message.chat.id, message.media_group_id)
+            _ALBUMS.pop(key, None)
+            _close_album(key)
         set_notice(manager, error_text(error.code))
         return
     if message.photo:
@@ -272,10 +535,35 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     else:
         set_notice(manager, _("Нужно фото или видео."))
         return
+    bot = manager.middleware_data["bot"]
+    if message.media_group_id:
+        # An album part (R25): AlbumPartMiddleware has buffered EVERY part of the group by
+        # (message_id, file_id, kind) and deleted the messages; the part that created the
+        # buffer - the OWNER - is the only one passed on to this window (middleware_data).
+        # The owner validates the context, waits for the rest inside its own update (its
+        # manager is alive - F7, variant A), downloads everything at the flush and uploads
+        # ONE unit. No size pre-check here: an oversized part refuses the WHOLE album at the
+        # flush. The in-dialog buffering below is only a fallback for a part the middleware
+        # did not buffer (e.g. the stack read failed). No background task holds a manager.
+        chat_id = int(manager.middleware_data["event_chat"].id)
+        key = (chat_id, message.media_group_id)
+        entry = manager.middleware_data.get(ALBUM_ENTRY_KEY)
+        if entry is None:
+            with suppress(TelegramAPIError):
+                await message.delete()
+            buffered = _album_append(key, _Part(message.message_id, file_id, kind, size))
+            if buffered is None:  # late album part after the flush: drop it (hygiene)
+                return
+            entry = buffered[0]
+        entry["ctx"] = (actor, tenant_id, product_id)
+        if not await _wait_album_parts(key, entry):
+            _log.info("catalog_album_abandoned", reason="window_left", parts=len(entry["parts"]))
+            return
+        await _flush_album(manager, bot, key, entry)
+        return
     if size is not None and size > MEDIA_MAX_BYTES:
         set_notice(manager, _("Файл слишком большой (до 10 МБ)."))
         return
-    bot = manager.middleware_data["bot"]
     buffer = BytesIO()
     try:
         await bot.download(file_id, destination=buffer)
@@ -294,18 +582,6 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         return
     with suppress(TelegramAPIError):
         await message.delete()
-    if message.media_group_id:
-        chat_id = int(manager.middleware_data["event_chat"].id)
-        key = (chat_id, message.media_group_id)
-        entry = _album_append(key, (data, kind))
-        if entry is None:  # late album part after the flush: drop it (hygiene)
-            return
-        entry["ctx"] = (actor, tenant_id, product_id)
-        entry["manager"] = manager
-        if entry["task"] is not None:
-            entry["task"].cancel()
-        entry["task"] = asyncio.create_task(_flush_album(key))
-        return
     outcome = await mutate(
         manager,
         CatalogItemsService,
@@ -371,10 +647,7 @@ async def _reset_item_previews(manager: DialogManager) -> None:
         return  # the registry keeps the ids: the next /start retries
     chat_id = int(chat.id)
     await cleanup_chat_previews(bot, chat_id)
-    for key in [k for k in _ALBUMS if k[0] == chat_id]:
-        entry = _ALBUMS.pop(key)
-        if entry.get("task") is not None:
-            entry["task"].cancel()
+    _drop_stale_albums(chat_id)  # a live owner is never evicted
 
 
 register_reset_cleanup(_reset_item_previews)
@@ -598,16 +871,16 @@ async def _name_error(message: Message, widget: Any, manager: DialogManager, err
 
 
 async def _drop_preview_and_timers(manager: DialogManager) -> None:
-    """Single cleanup effect (W5 п.13а): drop the preview message and cancel album
-    timers bound to this manager so no background switch hits a closed context.
-    Shared by TWO paths (back/cancel, upload-nav); the reset path is a separate
-    chat-scoped variant (RESET_STACK: the manager is already new)."""
+    """Single cleanup effect (W5 п.13а): drop the preview message and the chat's STALE album
+    buffers - a live owner is never evicted (:func:`_drop_stale_albums`); in production
+    these hooks queue behind the owner on the isolation lock anyway. Shared by TWO paths
+    (back/cancel, upload-nav); the reset path is a separate chat-scoped variant
+    (RESET_STACK: the manager is new)."""
     with suppress(TelegramAPIError):
         await _delete_preview(manager)
-    for key in [k for k, e in _ALBUMS.items() if e.get("manager") is manager]:
-        entry = _ALBUMS.pop(key)
-        if entry.get("task") is not None:
-            entry["task"].cancel()
+    chat = getattr(manager, "middleware_data", {}).get("event_chat")
+    if chat is not None:
+        _drop_stale_albums(int(chat.id))  # a live owner is never evicted
 
 
 async def _on_close(event: Any, manager: DialogManager) -> None:

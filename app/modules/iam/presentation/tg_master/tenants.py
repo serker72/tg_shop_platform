@@ -25,6 +25,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.metrics import tenant_bots_stop_failures_total
 from app.modules.bot_manager.service import BotControlService
+from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.admin_service import TENANT_SETTINGS_FIELDS, TenantAdminService
 from app.modules.iam.chat_ids import parse_chat_id
 from app.modules.iam.models import (
@@ -280,12 +281,22 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         global_on = bool(getattr(await system.get(), "global_requires_moderation", False))
     except DomainError:
         global_on = False
+    # F11: units uploaded under moderation stay «🕓» after it is switched off - the queue
+    # size is shown here (``stock.manage`` only: the queue's own gate; a refusal hides it).
+    pending: int | None = None
+    try:
+        items = await resolve(dialog_manager, CatalogItemsService)
+        pending = await items.count_pending(actor_id(dialog_manager), found[0].id)
+    except DomainError:
+        pending = None
     lines = [
         _("Настройки магазина"),
         _("Модерация: {state}").format(state=_("включена") if shop_on else _("выключена")),
     ]
     if global_on:
         lines.append(_("Модерация принудительно включена глобально"))
+    if pending:
+        lines.append(_("Ожидает одобрения: {count}").format(count=pending))
     return {
         "text": compose(dialog_manager, *lines),
         "flags": flags,

@@ -30,6 +30,7 @@ from aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator
 from app.core.config import ProxySettings, Settings
 from app.entrypoints.master_bot.menu import build_menu_router
 from app.entrypoints.master_bot.middlewares import SNAPSHOT_KEY
+from app.modules.catalog.presentation.tg_master.items import AlbumPartMiddleware
 from app.modules.iam.admin_service import (
     TENANT_SETTINGS_FIELDS,
     AccessAdminService,
@@ -410,7 +411,11 @@ class Env:
                 **({Settings: settings_dep} if settings_dep is not None else {}),
                 MailingService: mailing_service,
                 CatalogService: catalog_service,
-                CatalogItemsService: items_service,
+                CatalogItemsService: (
+                    items_service
+                    if items_service is not None
+                    else Recorder(count_pending=lambda actor, tenant_id: 0)  # F11 default
+                ),
                 StorageService: storage,
                 TenantAdminService: self.tenants,
                 TenantLogChannelService: self.log_channels,
@@ -439,6 +444,7 @@ class Env:
 
         dispatcher = Dispatcher(storage=MemoryStorage())
         dispatcher.update.outer_middleware(inject)
+        dispatcher.update.outer_middleware(AlbumPartMiddleware())  # as in master_bot/app.py
         if click_log is not None:
             dispatcher.update.outer_middleware(click_log)
         dispatcher.include_router(build_menu_router())

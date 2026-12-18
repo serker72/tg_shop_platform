@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from operator import attrgetter
 from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.models import (
@@ -94,6 +94,17 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
         for row in rows[:cap]:
             scope.ensure_owns(cast(uuid.UUID, _TENANT_OF(row)))
         return ScopedPage(rows=rows[:cap], truncated=len(rows) > cap, limit=cap)
+
+    async def count_filtered(self, scope: TenantScope, *conditions: Any) -> int:
+        """``COUNT(*)`` of the tenant's alive rows matching ``conditions`` (same WHERE as
+        :meth:`list_filtered`, no window - an indicator must not be capped)."""
+        model = cast(Any, self._model)
+        stmt = (
+            select(func.count())
+            .select_from(model)
+            .where(model.tenant_id == scope.tenant_id, model.is_deleted.is_(False), *conditions)
+        )
+        return int(await self._session.scalar(stmt) or 0)
 
     async def list_by_ids(self, scope: TenantScope, ids: Sequence[uuid.UUID]) -> Sequence[T]:
         """Batch fetch of the caller's tenant rows by id (IN query, no N+1)."""

@@ -221,6 +221,16 @@ class CatalogItemsService(CatalogService):
             ProductItem.status == "AVAILABLE",
         )
 
+    async def count_pending(self, actor: int, tenant_id: UUID) -> int:
+        """Number of units awaiting approval (the F11 indicator); the queue's own gate and
+        predicate, as a SQL ``COUNT`` (not capped like the page)."""
+        await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
+        return await self.items.count_filtered(
+            self._scope(tenant_id),
+            ProductItem.is_published.is_(False),
+            ProductItem.status == "AVAILABLE",
+        )
+
     async def approve_item(self, actor: int, tenant_id: UUID, item_id: UUID) -> ProductItem:
         await self._require(actor, tenant_id, STOCK_MANAGE, write=True)
         item = await self._mutable_item(actor, tenant_id, item_id)

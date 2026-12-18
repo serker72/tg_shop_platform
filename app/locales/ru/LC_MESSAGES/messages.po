@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-18 20:28+0300\n"
+"POT-Creation-Date: 2026-12-18 21:28+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -1285,6 +1285,9 @@ msgstr "Не удалось выполнить действие, повтори�
 msgid "Не удалось выполнить действие."
 msgstr "Не удалось выполнить действие."
 
+msgid "Не удалось загрузить альбом. Повторите ещё раз."
+msgstr "Не удалось загрузить альбом. Повторите ещё раз."
+
 msgid "Не удалось отправить код. Повторите ввод номера."
 msgstr "Не удалось отправить код. Повторите ввод номера."
 
@@ -1303,6 +1306,9 @@ msgid ""
 msgstr ""
 "Не удалось сверить предыдущую операцию (ERROR). Новый вывод заблокирован "
 "до сверки."
+
+msgid "Не удалось скачать альбом из Telegram. Отправьте его ещё раз."
+msgstr "Не удалось скачать альбом из Telegram. Отправьте его ещё раз."
 
 msgid "Не удалось скачать файл из Telegram. Повторите ввод."
 msgstr "Не удалось скачать файл из Telegram. Повторите ввод."
@@ -1563,6 +1569,10 @@ msgstr "Общие права"
 
 msgid "Одобрить"
 msgstr "Одобрить"
+
+#, python-brace-format
+msgid "Ожидает одобрения: {count}"
+msgstr "Ожидает одобрения: {count}"
 
 msgid "Ожидает оплаты…"
 msgstr "Ожидает оплаты…"

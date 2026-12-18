@@ -288,22 +288,35 @@ async def test_archived_cannot_be_approved_or_rejected(method: str) -> None:
 
 
 def test_album_buffer_hygiene() -> None:
+    """R25 buffer contract: parts are (file_id, kind) - no bytes before the flush; the first
+    part creates the entry (the owner), later ones append; a flushed group is closed; TTL.
+    Called by ``AlbumPartMiddleware`` for every photo/video part of the upload window."""
+    import time
+
     from app.modules.catalog.presentation.tg_master import items as ui
 
     ui._ALBUMS.clear()
     ui._ALBUM_CLOSED.clear()
-    key = (1, "g1")
-    entry = ui._album_append(key, (b"a", "photo"))
-    assert entry is not None
-    ui._album_append(key, (b"b", "video"))
-    assert entry["files"] == [(b"a", "photo"), (b"b", "video")]
-    ui._ALBUM_CLOSED[key] = None
-    assert ui._album_append(key, (b"late", "photo")) is None
+    key = (1, "g-unit")
+    first = ui._album_append(key, ui._Part(1, "f1", "photo", None))
+    assert first is not None and first[1] is True
+    second = ui._album_append(key, ui._Part(2, "f2", "video", None))
+    assert second is not None and second[1] is False and second[0] is first[0]
+    parts = first[0]["parts"]
+    assert [(p.message_id, p.file_id, p.kind) for p in parts] == [
+        (1, "f1", "photo"),
+        (2, "f2", "video"),
+    ]
+    ui._close_album(key)
+    assert ui._album_append(key, ui._Part(3, "f3", "photo", None)) is None  # flushed group
+    stale = (2, "g-stale")
+    old = ui._album_append(stale, ui._Part(9, "f9", "photo", None))
+    assert old is not None
+    old[0]["ts"] = time.monotonic() - ui._ALBUM_TTL_SECONDS - 1
+    assert ui._album_append((3, "g-new"), ui._Part(8, "f8", "photo", None)) is not None
+    assert stale not in ui._ALBUMS  # TTL eviction
     ui._ALBUMS.clear()
     ui._ALBUM_CLOSED.clear()
-
-
-# --- fix-round 2 (Z1/Z6) --------------------------------------------------------------------
 
 
 async def test_tombstone_not_mutatable_via_locked_fake() -> None:

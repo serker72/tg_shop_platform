@@ -7,9 +7,8 @@ stored catalog dialog_data (FSM storage walk, like test_wizard_nav_row).
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -290,20 +289,17 @@ async def test_product_create_reentry_after_cleanup_is_fresh() -> None:
 
 async def test_start_cancels_active_album_no_phantom_unit() -> None:
     chat_id = 5150
-    task = SimpleNamespace(cancel=Mock())
     items_ui._ALBUMS[(chat_id, "g1")] = {
-        "files": [(b"x", "photo")],
-        "task": task,
-        "manager": AsyncMock(),
+        "parts": [("f1", "photo")],
         "ctx": (1, uuid4(), uuid4()),
         "ts": 0.0,
+        "first": 0.0,
     }
     bot = AsyncMock()
     manager = AsyncMock(spec=DialogManager)
     manager.middleware_data = {"bot": bot, "event_chat": AsyncMock(id=chat_id)}
     await wizard_nav.run_reset_cleanups(manager)
-    assert (chat_id, "g1") not in items_ui._ALBUMS
-    task.cancel.assert_called_once()  # flush timer cancelled -> no phantom upload_item
+    assert (chat_id, "g1") not in items_ui._ALBUMS  # the owner handler abandons the flush (F7 A)
 
 
 async def test_items_upload_row() -> None:

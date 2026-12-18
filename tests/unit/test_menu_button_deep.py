@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -333,16 +333,14 @@ async def test_items_menu_cleanup_previews_and_timers() -> None:
     items.units[unit.id] = unit
     bot = AsyncMock()
     env = _items_env(tenant, catalog, items, bot)
-    task = Mock()
     await _open_items(env, tenant, product)
     items_ui._PREVIEWS[ACTOR] = [9100]
-    items_ui._ALBUMS[(ACTOR, "g1")] = {"task": task, "manager": AsyncMock()}
+    items_ui._ALBUMS[(ACTOR, "g1")] = {"parts": [("f1", "photo")]}
     assert "В меню" in env.buttons()
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9100)
     assert not items_ui._PREVIEWS.get(ACTOR)
-    assert (ACTOR, "g1") not in items_ui._ALBUMS
-    task.cancel.assert_called_once()
+    assert (ACTOR, "g1") not in items_ui._ALBUMS  # the album buffer is dropped (F7 A)
     await _assert_reset(env)
 
 

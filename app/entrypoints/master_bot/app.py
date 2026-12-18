@@ -45,6 +45,7 @@ from app.entrypoints.master_bot.middlewares import (
     UsernameSync,
 )
 from app.modules.bot_manager.sessions import build_bot_session, mask_proxy_url
+from app.modules.catalog.presentation.tg_master.items import AlbumPartMiddleware
 from app.modules.iam.admin_service import UserAdminService
 from app.modules.iam.service import PermissionService
 from app.modules.iam.snapshot import PermissionSnapshot
@@ -137,6 +138,8 @@ def build_dispatcher(
     dispatcher.update.outer_middleware(MaintenanceMiddleware(gate, dialog_isolation))
     dispatcher.include_router(build_menu_router())
     install_unique_intent_ids()
+    # F7 (variant A): album parts 2..N are captured before the dialog isolation locks them.
+    dispatcher.update.outer_middleware(AlbumPartMiddleware())
     setup_dialogs(dispatcher, events_isolation=dialog_isolation)
     setup_dishka(container=container, router=dispatcher, auto_inject=True)
     return dispatcher
