@@ -965,7 +965,9 @@ def register_tenant_log_consumer(
             async with session_factory() as session:
                 channel = await _enabled_channel(session, envelope.tenant_id, envelope.stream)
                 if channel is None:
-                    _log.debug(
+                    # R33 (task-06): info, not debug - the root level is INFO
+                    # (app/core/process.py), a debug event never reached Loki.
+                    _log.info(
                         "tenant_log_skipped_disabled",
                         tenant_id=str(envelope.tenant_id),
                         stream=envelope.stream.value,

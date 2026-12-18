@@ -465,6 +465,32 @@ async def test_rejected_streak_fails_payment(
         assert row.raw_payload is not None and row.raw_payload["rejected_streak"] == 5
 
 
+async def test_rejected_create_stores_status_and_sanitized_code(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F21 (R23): ``raw_payload.error`` carries the HTTP status + the sanitized code."""
+
+    class RejectingProvider(FakeProvider):
+        async def create_invoice(
+            self, amount: Decimal, currency: str, *, payment_id: str
+        ) -> InvoiceData:
+            raise ProviderRejectedError("BTCPay HTTP 400", status_code=400, code="generic-error")
+
+    seed = await _seed(maker)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: RejectingProvider())
+    async with maker() as session:
+        service = TopupService(
+            session, outbox=build_outbox_broker(clean_db_bind(session)), audit=SqlAuditLogger()
+        )
+        with pytest.raises(ProviderRejectedError) as exc:
+            await service.create_topup(seed.tenant_id, seed.customer_id, Decimal("100.00"))
+    assert exc.value.status_code == 400 and exc.value.code == "generic-error"
+    async with maker() as session:
+        row = (await session.scalars(select(Payment))).one()
+        assert row.status == "FAILED"
+        assert row.raw_payload == {"error": "BTCPay HTTP 400 generic-error"}
+
+
 async def test_topup_disabled(
     maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:

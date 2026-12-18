@@ -12,12 +12,15 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
 from app.modules.billing.models import Payment, TenantPaymentSettings
 from app.modules.billing.providers.base import (
     ProviderRejectedError,
     ProviderUnavailableError,
     compute_fee,
+    provider_error_text,
+    sanitize_provider_code,
 )
 from app.modules.billing.providers.btcpay import STATUS_MAP, BTCPayProvider
 
@@ -196,3 +199,80 @@ def test_payments_metadata() -> None:
         if isinstance(con, UniqueConstraint)
     }
     assert ("tenant_id", "provider") in uniques
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_code"),
+    [
+        ('{"code": "generic-error", "message": "secret-key"}', "generic-error"),
+        (
+            '{"code": "Amount below the dust threshold", "message": "secret-key"}',
+            "Amount_below_the_dust_threshold",
+        ),
+        ('{"code": "a  b/c:d e!", "message": "secret-key"}', "a_b_c_d_e_"),
+        ('{"code": "generic-error"}', "generic-error"),
+        ('{"code": "  ", "message": "secret-key"}', None),
+        ('{"code": "!?-", "message": "secret-key"}', None),
+        ("<html>secret-key</html>", None),
+        ('{"message": "secret-key"}', None),
+        ('{"code": 400, "message": "secret-key"}', None),
+        ('{"code": "' + "x" * 200 + '", "message": "secret-key"}', "x" * 64),
+    ],
+)
+async def test_4xx_carries_status_and_sanitized_code(body: str, expected_code: str | None) -> None:
+    """F21 (R23): status_code + sanitized ``code`` only - the body never leaks."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=body)
+
+    with capture_logs() as logs:
+        with pytest.raises(ProviderRejectedError) as exc:
+            await _provider(handler).create_invoice(Decimal("1"), "RUB", payment_id="p")
+    assert exc.value.status_code == 400
+    assert exc.value.code == expected_code
+    assert str(exc.value) == "BTCPay HTTP 400"  # unchanged by the code
+    assert "secret-key" not in json.dumps([dict(entry) for entry in logs], default=str)
+
+
+def test_provider_error_text_appends_code() -> None:
+    """F21: the ``raw_payload.error`` format - with and without a code."""
+    rejected = ProviderRejectedError("BTCPay HTTP 400", status_code=400, code="generic-error")
+    assert provider_error_text(rejected) == "BTCPay HTTP 400 generic-error"
+    assert provider_error_text(ProviderRejectedError("BTCPay HTTP 400")) == "BTCPay HTTP 400"
+    assert provider_error_text(ProviderUnavailableError("BTCPay timeout")) == "BTCPay timeout"
+    assert sanitize_provider_code(None) is None
+    assert sanitize_provider_code("a b/c:d") == "a_b_c_d"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_code"),
+    [
+        (
+            '{"code": "generic-error", "message": "Amount below the dust threshold"}',
+            "dust_threshold",
+        ),
+        ('{"code": "generic-error", "message": "Full node not available"}', "node_unavailable"),
+        (
+            '{"code": "validation-error", "message": "amount BELOW THE DUST THRESHOLD"}',
+            "dust_threshold",
+        ),
+        ('{"code": "generic-error", "message": "secret-key: unknown cause"}', "generic-error"),
+    ],
+)
+async def test_4xx_known_message_phrase_wins_over_generic_code(
+    body: str, expected_code: str
+) -> None:
+    """Review TP-2: known BTCPay phrases map to stable classes for task-03 (dust hint);
+    the message itself is never kept in the exception or the logs."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=body)
+
+    with capture_logs() as logs:
+        with pytest.raises(ProviderRejectedError) as exc:
+            await _provider(handler).create_invoice(Decimal("1"), "RUB", payment_id="p")
+    assert exc.value.status_code == 400
+    assert exc.value.code == expected_code
+    assert provider_error_text(exc.value) == f"BTCPay HTTP 400 {expected_code}"
+    dumped = json.dumps([dict(entry) for entry in logs], default=str)
+    assert "secret-key" not in dumped and "threshold" not in dumped and "node" not in dumped

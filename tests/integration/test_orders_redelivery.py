@@ -19,7 +19,12 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+)
 from aiogram.methods import SendMessage
 from alembic import command
 from alembic.config import Config
@@ -35,6 +40,7 @@ from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.orders import tasks as orders_tasks
 from app.modules.orders.models import Order, OrderItem
 from app.shared_kernel.domain.storage import (
+    StorageConflictError,
     StorageObjectNotFoundError,
     StorageUnavailableError,
 )
@@ -50,6 +56,7 @@ async def _seed_order(
     age_seconds: int = 600,
     delivered: bool = False,
     bot_active: bool = True,
+    keys: list[str] | None = None,
 ) -> SimpleNamespace:
     tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
     session.add(tenant)
@@ -76,7 +83,9 @@ async def _seed_order(
         tenant_id=tenant.id,
         product_id=product.id,
         media_type="photo",
-        media={"files": [{"key": "catalog/items/r.jpg", "kind": "photo"}]},
+        media={
+            "files": [{"key": key, "kind": "photo"} for key in (keys or ["catalog/items/r.jpg"])]
+        },
         is_published=True,
         status="SOLD",
     )
@@ -196,24 +205,146 @@ async def test_already_delivered_orders_are_not_scanned(
     assert order.delivery_attempts == 0
 
 
-async def test_permanent_file_failure_marks_delivered_with_error_log(
-    session_factory: Any,
-    session: AsyncSession,
+async def _run_marked(session_factory: Any, storage: Any, bot: Any, redis_client: Any) -> int:
+    return await orders_tasks.redeliver_orders(
+        cast(Any, session_factory),
+        storage=storage,
+        bot_factory=lambda _t, _p: bot,
+        redis=redis_client,
+    )
+
+
+def _permanent_errors(logs: Any) -> list[Any]:
+    return [entry for entry in logs if entry["event"] == "order_redelivery_permanent_files_failed"]
+
+
+async def test_missing_object_is_transient_then_delivered_after_restore(
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
-    """fix-1: a missing object skips the file; no transient left -> delivered + error log."""
+    """F28 B: a missing object is transient - not delivered, no notice, the attempt is
+    burned (cap / alert reachable), no skip marker; after the restore the next slot
+    delivers the file."""
     seed = await _seed_order(session)
     storage = AsyncMock()
     storage.get.side_effect = StorageObjectNotFoundError("gone")
     bot = _fake_bot()
     with capture_logs() as logs:
-        assert await _run(session_factory, storage, bot) == 1
-    order = await session.get(Order, seed.order_id)
+        assert await _run_marked(session_factory, storage, bot, redis_client) == 0
+    order = await session.get(Order, seed.order_id, populate_existing=True)
     assert order is not None
-    assert order.delivered_at is not None
-    assert order.delivery_attempts == 0  # no Telegram send happened -> no burn
+    assert order.delivered_at is None
+    assert order.delivery_attempts == 1  # F28 B: the missing object is a real attempt
     bot.send_photo.assert_not_awaited()
-    errors = [e for e in logs if e["event"] == "order_redelivery_permanent_files_failed"]
+    bot.send_message.assert_not_awaited()
+    assert [entry for entry in logs if entry["event"] == "order_redelivery_file_transient"]
+    assert not _permanent_errors(logs)
+    assert await redis_client.exists(f"order:redeliver:skip:{seed.order_id}") == 0
+    # restore the object -> the next slot delivers it
+    storage.get.side_effect = None
+    storage.get.return_value = b"image-bytes"
+    assert await _run_marked(session_factory, storage, bot, redis_client) == 1
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None and order.delivered_at is not None
+    assert order.delivery_attempts == 2
+    assert bot.send_photo.await_count == 1
+    assert bot.send_message.await_count == 1  # the success notice
+
+
+async def test_missing_object_reaches_cap_with_exhausted_log(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F28 B: 10 missing-object attempts (~50 min) -> the existing exhausted alert."""
+    seed = await _seed_order(session, attempts=orders_tasks.REDELIVERY_MAX_ATTEMPTS - 1)
+    storage = AsyncMock()
+    storage.get.side_effect = StorageObjectNotFoundError("gone")
+    bot = _fake_bot()
+    with capture_logs() as logs:
+        assert await _run(session_factory, storage, bot) == 0
+    exhausted = [entry for entry in logs if entry["event"] == "order_redelivery_attempts_exhausted"]
+    assert exhausted and exhausted[0]["order_id"] == str(seed.order_id)
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None
+    assert order.delivery_attempts == orders_tasks.REDELIVERY_MAX_ATTEMPTS
+    assert order.delivered_at is None
+    bot.send_message.assert_not_awaited()
+    # the cap drops the order out of the scan
+    storage.get.reset_mock()
+    assert await _run(session_factory, storage, bot) == 0
+    storage.get.assert_not_awaited()
+
+
+async def test_all_files_permanent_zero_sent_is_not_delivered_and_silent(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """F28 A: TelegramBadRequest on every file + 0 sends -> no delivered_at, no notice,
+    error log; a real send was tried -> the attempt is burned, no skip marker."""
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    bot.send_photo.side_effect = TelegramBadRequest(Mock(), "bad file")
+    with capture_logs() as logs:
+        assert await _run_marked(session_factory, storage, bot, redis_client) == 0
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None
+    assert order.delivered_at is None
+    assert order.delivery_attempts == 1
+    bot.send_message.assert_not_awaited()
+    errors = _permanent_errors(logs)
     assert errors and errors[0]["order_id"] == str(seed.order_id)
+    assert errors[0]["sent"] == 0 and errors[0]["keys"] == ["catalog/items/r.jpg"]
+    assert await redis_client.exists(f"order:redeliver:skip:{seed.order_id}") == 0
+
+
+async def test_all_files_permanent_without_send_attempt_gets_skip_marker(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """F28 A + PLAN Q5: a storage error (not ObjectNotFound) skips every file before any
+    send -> not delivered, nothing burned, error log + skip marker."""
+    seed = await _seed_order(session)
+    storage = AsyncMock()
+    storage.get.side_effect = StorageConflictError("changed")
+    bot = _fake_bot()
+    with capture_logs() as logs:
+        assert await _run_marked(session_factory, storage, bot, redis_client) == 0
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None
+    assert order.delivered_at is None
+    assert order.delivery_attempts == 0
+    bot.send_photo.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+    errors = _permanent_errors(logs)
+    assert errors and errors[0]["sent"] == 0
+    assert await redis_client.exists(f"order:redeliver:skip:{seed.order_id}") == 1
+
+
+async def test_partial_permanent_sends_partial_notice_and_is_not_counted(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F28 C: one file sent + one TelegramBadRequest -> delivered_at, the partial notice,
+    the error log (sent=1), and the ``delivered`` metric does not count the order."""
+    seed = await _seed_order(session, keys=["catalog/items/ok.jpg", "catalog/items/bad.jpg"])
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    bot.send_photo.side_effect = [
+        SimpleNamespace(photo=[SimpleNamespace(file_id="F")]),
+        TelegramBadRequest(Mock(), "bad file"),
+    ]
+    with capture_logs() as logs:
+        assert await _run(session_factory, storage, bot) == 0
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None and order.delivered_at is not None
+    assert order.delivery_attempts == 1
+    assert bot.send_photo.await_count == 2
+    bot.send_message.assert_awaited_once()
+    assert (
+        bot.send_message.await_args.args[1]
+        == "Часть товаров не удалось доставить — обратитесь в поддержку."
+    )
+    errors = _permanent_errors(logs)
+    assert errors and errors[0]["sent"] == 1
+    assert errors[0]["keys"] == ["catalog/items/bad.jpg"]
 
 
 async def test_cap_reached_logs_error_with_order_id(
@@ -580,3 +711,71 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
         f"WHERE id = '{order_id}'"
     )
     assert rows == [(True, 0)]
+
+
+async def test_all_files_permanent_with_sends_reaches_cap_exhausted(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """Review TP-3: F28 A up to the cap with real sends - TelegramBadRequest on the last
+    attempt logs order_redelivery_attempts_exhausted; nothing delivered, no notice."""
+    seed = await _seed_order(session, attempts=orders_tasks.REDELIVERY_MAX_ATTEMPTS - 1)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    bot.send_photo.side_effect = TelegramBadRequest(Mock(), "bad file")
+    with capture_logs() as logs:
+        assert await _run(session_factory, storage, bot) == 0
+    exhausted = [entry for entry in logs if entry["event"] == "order_redelivery_attempts_exhausted"]
+    assert exhausted and exhausted[0]["order_id"] == str(seed.order_id)
+    errors = _permanent_errors(logs)
+    assert errors and errors[0]["sent"] == 0
+    assert errors[0]["attempts"] == orders_tasks.REDELIVERY_MAX_ATTEMPTS
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None
+    assert order.delivery_attempts == orders_tasks.REDELIVERY_MAX_ATTEMPTS
+    assert order.delivered_at is None
+    bot.send_message.assert_not_awaited()
+    # the cap drops the order out of the scan: no further send is tried
+    storage.get.reset_mock()
+    assert await _run(session_factory, storage, bot) == 0
+    storage.get.assert_not_awaited()
+
+
+async def test_mixed_transient_and_permanent_is_not_delivered(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """Review TP-3: a transient failure outranks the permanent files - the order is not
+    marked delivered and gets no notice (no C alert either); once the transient cause
+    is gone the next slot ends as a partial delivery (F28 C, not counted)."""
+    seed = await _seed_order(session, keys=["catalog/items/bad.jpg", "catalog/items/net.jpg"])
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    bot = _fake_bot()
+    bot.send_photo.side_effect = [
+        TelegramBadRequest(Mock(), "bad file"),
+        TelegramNetworkError(Mock(), "down"),
+    ]
+    with capture_logs() as logs:
+        assert await _run(session_factory, storage, bot) == 0
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None
+    assert order.delivered_at is None
+    assert order.delivery_attempts == 1
+    bot.send_message.assert_not_awaited()
+    assert not _permanent_errors(logs)  # no C alert while a transient failure remains
+    assert [
+        entry["key"] for entry in logs if entry["event"] == "order_redelivery_file_permanent"
+    ] == ["catalog/items/bad.jpg"]
+    # next slot: the network is back, the rejected file is still rejected -> partial (C)
+    bot.send_photo.side_effect = [
+        TelegramBadRequest(Mock(), "bad file"),
+        SimpleNamespace(photo=[SimpleNamespace(file_id="F")]),
+    ]
+    with capture_logs() as logs:
+        assert await _run(session_factory, storage, bot) == 0  # partial is not counted
+    order = await session.get(Order, seed.order_id, populate_existing=True)
+    assert order is not None and order.delivered_at is not None
+    assert order.delivery_attempts == 2
+    bot.send_message.assert_awaited_once()
+    errors = _permanent_errors(logs)
+    assert errors and errors[0]["sent"] == 1

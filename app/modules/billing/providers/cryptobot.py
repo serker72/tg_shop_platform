@@ -25,6 +25,7 @@ from app.modules.billing.providers.base import (
     InvoiceInfo,
     ProviderRejectedError,
     ProviderUnavailableError,
+    sanitize_provider_code,
 )
 
 _log = structlog.get_logger(__name__)
@@ -61,6 +62,21 @@ def _decimal(value: Any) -> Decimal | None:
     except (InvalidOperation, ValueError):
         return None
     return result if result.is_finite() else None
+
+
+def _rejected_code(response: httpx.Response) -> str | None:
+    """F21: sanitized ``error.name`` of a 4xx JSON envelope, else ``None``.
+
+    Crypto Pay reports ``{"ok": false, "error": {"code": <int>, "name": "<SYMBOL>>"}}``:
+    ``name`` is the symbolic code (``code`` is the numeric one); anything unparsable
+    or missing -> ``None``. The body is never logged.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    error = data.get("error") if isinstance(data, dict) else None
+    return sanitize_provider_code(error.get("name") if isinstance(error, dict) else None)
 
 
 class CryptoBotProvider:
@@ -107,7 +123,12 @@ class CryptoBotProvider:
             raise ProviderUnavailableError(f"CryptoBot HTTP {response.status_code}")
         if response.status_code >= 400:
             # Body may echo request data; never log it (secrets hygiene).
-            raise ProviderRejectedError(f"CryptoBot HTTP {response.status_code}")
+            # F21: only the sanitized symbolic code (``error.name``) is kept.
+            raise ProviderRejectedError(
+                f"CryptoBot HTTP {response.status_code}",
+                status_code=response.status_code,
+                code=_rejected_code(response),
+            )
         try:
             data = response.json()
         except ValueError as exc:
@@ -131,7 +152,10 @@ class CryptoBotProvider:
                 raise ProviderUnavailableError("CryptoBot malformed error envelope") from exc
             if code == 429 or code >= 500:
                 raise ProviderUnavailableError(f"CryptoBot API {code}")
-            raise ProviderRejectedError(f"CryptoBot API {code}")
+            # F21: ``error.name`` is the API's symbolic code (``error.code`` is the
+            # numeric one already in the message); HTTP was 200 -> no status_code.
+            name = error.get("name") if isinstance(error, dict) else None
+            raise ProviderRejectedError(f"CryptoBot API {code}", code=sanitize_provider_code(name))
         raise ProviderUnavailableError("CryptoBot unexpected payload")
 
     async def create_invoice(

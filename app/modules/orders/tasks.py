@@ -5,10 +5,32 @@ older than the grace window (300 s against the UI-delivery race), under the atte
 cap (10), ORDER BY created_at. Per order: resolve Customer/ShopBot FIRST (a skip
 never burns an attempt); the attempt counter is incremented atomically
 (``UPDATE ... +1 WHERE delivered_at IS NULL RETURNING``) exactly once per pass, at
-the first actual Telegram send. Permanent per-file failures (missing object,
-TelegramBadRequest) skip the file; when no transient failure remains the order is
-marked delivered with a final error log (it never reaches the cap). Transient
-failures retry on the next slot (at-least-once, the whole order is resent).
+the first real delivery attempt: the first Telegram send, or the first
+``StorageObjectNotFoundError`` (F28 B).
+
+Failure classes (F28 = A+B+C, owner decision 2026-12-18 — REFINES decision B of
+task-10):
+
+* transient - retried on the next slot (at-least-once, the whole order is
+  resent): ``StorageObjectNotFoundError`` (the object may be restored - scenario
+  P.9->M.6; burned as an attempt so the cap of 10 x 5 min and the
+  ``OrderRedeliveryAttemptsExhausted`` alert are reached even with zero sends),
+  ``TelegramRetryAfter`` above the sleep policy, other ``TelegramAPIError``,
+  ``StorageUnavailableError`` (aborts the whole order, burns nothing before the
+  first attempt), the pass deadline;
+* permanent - the file is skipped for good, never retried: ``TelegramBadRequest``
+  (Telegram rejected the file) and any other ``StorageError``.
+
+Outcome of a pass (A + C): ``delivered_at`` and the notice are set ONLY when no
+transient failure remains and NOT every file failed permanently with zero sends.
+All files permanent + nothing sent -> not delivered, no notice, error log
+``order_redelivery_permanent_files_failed``, the order stays in the scan (an
+attempt is burned only if a real send was tried - otherwise the anti-starvation
+marker is set, PLAN Q5). Partial permanent (>= 1 file sent) -> ``delivered_at``,
+the notice "Часть товаров не удалось доставить - обратитесь в поддержку.", the
+same error log, and the order is NOT counted by the ``delivered`` metric (manual
+delivery per docs/ops/orders-redelivery.md). >= 1 file sent and nothing
+permanent -> ``delivered_at`` + "Ваш заказ доставлен.".
 
 Pass budget (fix-2): the actual limiter is the hard wall-clock deadline
 (``REDELIVERY_PASS_BUDGET_SECONDS``), checked between orders AND before every
@@ -33,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
@@ -51,7 +74,12 @@ from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.modules.catalog.models import ProductItem
 from app.modules.orders.models import Order, OrderItem
-from app.shared_kernel.domain.storage import StorageError, StorageService, StorageUnavailableError
+from app.shared_kernel.domain.storage import (
+    StorageError,
+    StorageObjectNotFoundError,
+    StorageService,
+    StorageUnavailableError,
+)
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
 from app.shared_kernel.presentation.telegram_text import (
     CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
@@ -149,37 +177,56 @@ async def _increment_attempt(
         ).scalar_one_or_none()
 
 
+@dataclass(frozen=True, slots=True)
+class _SendResult:
+    """Outcome of :func:`_send_media` for one order (F28 A+B+C).
+
+    ``sent`` counts the files actually handed to Telegram; ``permanent`` lists
+    the keys skipped for good (never retried by this task); ``transient`` is set
+    when at least one file has to be retried on the next slot (the whole order
+    is resent, at-least-once).
+    """
+
+    transient: bool
+    permanent: list[str]
+    sent: int
+
+
 async def _send_media(
     bot: Any,
     telegram_user_id: int,
     items: Any,
     storage: StorageService,
     *,
-    on_first_send: Callable[[], Awaitable[None]],
+    on_first_attempt: Callable[[], Awaitable[None]],
     deadline: float,
-) -> tuple[bool, list[str]]:
-    """Send the units' media; returns (transient_failed, permanent_failed_keys).
+) -> _SendResult:
+    """Send the units' media; returns the pass outcome (F28 A+B+C).
 
     fix-2: the deadline is checked before EVERY storage.get and Telegram send (and
     at every file/attempt loop head); crossing it aborts the order as a transient
     failure - already-sent files stay sent (at-least-once), the attempt is never
-    burned beyond the first send of the pass. StorageUnavailableError aborts the
-    whole order (transient, no increment before the first send). Permanent per-file
-    errors (StorageObjectNotFoundError / TelegramBadRequest) skip the file without
-    a retry. RetryAfter sleeps only within the threshold and the pass deadline.
+    burned beyond the first delivery attempt of the pass. StorageUnavailableError
+    aborts the whole order (transient, nothing burned before the first attempt).
+    F28 B: StorageObjectNotFoundError is TRANSIENT per file - the object may be
+    restored later (P.9->M.6) - and counts as a real delivery attempt (the cap
+    and its alert must be reachable without a single send). Permanent per-file
+    errors (TelegramBadRequest / any other StorageError) skip the file without a
+    retry. RetryAfter sleeps only within the threshold and the pass deadline.
     """
     transient = False
     permanent: list[str] = []
+    sent = 0
     for item in items:
         if time.monotonic() >= deadline:
-            return True, permanent
+            return _SendResult(True, permanent, sent)
         media = item.media if isinstance(item.media, dict) else {}
         files = media.get("files", [])
         if not isinstance(files, list):
             continue
         for ref in files:
             if time.monotonic() >= deadline:
-                return True, permanent
+                return _SendResult(True, permanent, sent)
             if not isinstance(ref, dict):
                 continue
             key = ref.get("key")
@@ -189,7 +236,7 @@ async def _send_media(
             caption = truncate_caption(item.description) if item.description else None
             for attempt in range(3):
                 if time.monotonic() >= deadline:
-                    return True, permanent
+                    return _SendResult(True, permanent, sent)
                 try:
                     data = await storage.get(key)
                 except StorageUnavailableError as error:
@@ -198,7 +245,19 @@ async def _send_media(
                         key=key,
                         error_type=type(error).__name__,
                     )
-                    return True, permanent  # abort the order, retry next slot
+                    return _SendResult(True, permanent, sent)  # abort, retry next slot
+                except StorageObjectNotFoundError as error:
+                    # F28 B: a missing object is TRANSIENT (it may be restored,
+                    # P.9->M.6) and is a real delivery attempt - burned even
+                    # without a send, so the cap and its alert are reachable.
+                    await on_first_attempt()
+                    _log.warning(
+                        "order_redelivery_file_transient",
+                        key=key,
+                        error_type=type(error).__name__,
+                    )
+                    transient = True
+                    break
                 except StorageError as error:
                     _log.warning(
                         "order_redelivery_file_permanent",
@@ -208,9 +267,9 @@ async def _send_media(
                     permanent.append(key)
                     break
                 if time.monotonic() >= deadline:
-                    return True, permanent
+                    return _SendResult(True, permanent, sent)
                 try:
-                    await on_first_send()
+                    await on_first_attempt()
                     payload = BufferedInputFile(data, filename=key.rsplit("/", 1)[-1])
                     if kind == "video":
                         await bot.send_video(telegram_user_id, payload, caption=caption)
@@ -249,8 +308,9 @@ async def _send_media(
                     transient = True
                     break
                 else:
+                    sent += 1
                     break
-    return transient, permanent
+    return _SendResult(transient, permanent, sent)
 
 
 async def deliver_order(
@@ -263,13 +323,30 @@ async def deliver_order(
     deadline: float | None = None,
     redis: Redis | None = None,
 ) -> bool:
-    """One redelivery pass for one order; ``True`` only when it gets delivered.
+    """One redelivery pass for one order; ``True`` only when fully delivered (metric).
 
     Customer/ShopBot are resolved FIRST - a skip burns no attempt and gets the
     anti-starvation marker. The attempt is incremented atomically exactly once, at
-    the first actual Telegram send. No transient failure left -> delivered_at
-    (+ final error log for permanently broken files); a transient failure keeps
-    delivered_at NULL for the next slot (a zero-send abort also gets the marker).
+    the first real delivery attempt (first Telegram send, or the first
+    ``StorageObjectNotFoundError`` — F28 B).
+
+    F28 = A+B+C (owner decision 2026-12-18, refines decision B of task-10):
+
+    * transient failure left -> ``delivered_at`` stays NULL for the next slot (a
+      pass without any delivery attempt also gets the marker); the cap logs
+      ``order_redelivery_attempts_exhausted``;
+    * F28 A: every file failed permanently and nothing was sent -> NOT delivered,
+      no notice, error log ``order_redelivery_permanent_files_failed``; the order
+      stays in the scan. PLAN Q5: the pass burns an attempt only if a real send
+      was tried (``TelegramBadRequest``); otherwise it gets the skip marker;
+    * F28 C: partial permanent (>= 1 file sent) -> ``delivered_at`` + the notice
+      "Часть товаров не удалось доставить - обратитесь в поддержку." + the same
+      error log, but ``False`` - the ``delivered`` metric does not count it
+      (manual delivery per docs/ops/orders-redelivery.md);
+    * no permanent failure and >= 1 file sent -> ``delivered_at`` +
+      "Ваш заказ доставлен." + ``True`` (an order without any file reference is
+      finalized the same way - there is nothing to deliver).
+
     Already-delivered rows return ``False`` (the done-metric is not inflated).
     """
     if deadline is None:
@@ -316,7 +393,7 @@ async def deliver_order(
         return False
     attempts: int | None = None
 
-    async def _first_send() -> None:
+    async def _first_attempt() -> None:
         nonlocal attempts
         if attempts is None:
             value = await _increment_attempt(session_factory, order_id)
@@ -327,39 +404,65 @@ async def deliver_order(
     bot = bot_factory(bot_row.encrypted_token, proxy_url)
     try:
         try:
-            transient, permanent = await _send_media(
+            result = await _send_media(
                 bot,
                 customer.telegram_user_id,
                 items,
                 storage,
-                on_first_send=_first_send,
+                on_first_attempt=_first_attempt,
                 deadline=deadline,
             )
         except _AlreadyDelivered:
             return False
-        if not transient:
+        if result.transient:
+            _log.warning(
+                "order_redelivery_attempt_failed", order_id=str(order_id), attempts=attempts
+            )
+        elif result.permanent and result.sent == 0:
+            # F28 A: every file was skipped for good and nothing reached the
+            # client - NOT delivered, no notice; the order stays in the scan.
+            _log.error(
+                "order_redelivery_permanent_files_failed",
+                order_id=str(order_id),
+                keys=result.permanent,
+                sent=0,
+                attempts=attempts,
+            )
+        else:
             async with session_factory.begin() as session:
                 await session.execute(
                     update(Order)
                     .where(Order.id == order_id, Order.delivered_at.is_(None))
                     .values(delivered_at=datetime.now(UTC))
                 )
-            if permanent:
-                # fix-1: permanently broken files never drive the order to the cap.
+            if result.permanent:
+                # F28 C: partial permanent - final for this task (never retried),
+                # but the client is told and the ``delivered`` metric skips it.
                 _log.error(
                     "order_redelivery_permanent_files_failed",
                     order_id=str(order_id),
-                    keys=permanent,
+                    keys=result.permanent,
+                    sent=result.sent,
+                    attempts=attempts,
                 )
+                notice = _("Часть товаров не удалось доставить — обратитесь в поддержку.")
+                counted = False
+            else:
+                notice = _("Ваш заказ доставлен.")
+                counted = True
             try:
-                await bot.send_message(customer.telegram_user_id, _("Ваш заказ доставлен."))
-            except TelegramAPIError:
-                pass  # the goods are delivered; the notice is best effort
-            return True
-        _log.warning("order_redelivery_attempt_failed", order_id=str(order_id), attempts=attempts)
+                await bot.send_message(customer.telegram_user_id, notice)
+            except TelegramAPIError as error:
+                # the goods are delivered; the notice is best effort - but visible
+                _log.warning(
+                    "order_redelivery_notice_failed",
+                    order_id=str(order_id),
+                    error_type=type(error).__name__,
+                )
+            return counted
         if attempts is None:
-            # fix-2: a transient abort before the first send made no progress -
-            # deprioritize it exactly like a skip so the tail keeps moving.
+            # fix-2 / PLAN Q5: the pass made no real delivery attempt, so it burns
+            # nothing - deprioritize it exactly like a skip so the tail keeps moving.
             await _mark_skip(redis, order_id)
         if attempts is not None and attempts >= REDELIVERY_MAX_ATTEMPTS:
             _log.error("order_redelivery_attempts_exhausted", order_id=str(order_id))

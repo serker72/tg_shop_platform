@@ -61,6 +61,16 @@ CryptoBot и BTCPay; запрос статуса — `getInvoices?invoice_ids=<i
 - Общий zombie-TTL 25ч (инвойс CryptoBot 45м / BTCPay 60м + ~24ч запас):
   «zombie» `pending:%` гасится в FAILED локально (followup W1).
 
+### Отказ провайдера: формат `payments.raw_payload.error` (F21)
+
+Как у BTCPay — только санитированная строка `"<label> HTTP|API <status> <code>"`.
+Для HTTP 4xx с JSON-конвертом `code` — символьное имя из `error.name`
+(`CryptoBot HTTP 400 REQUEST_ERROR`); для конверта `ok:false` при HTTP 200 — числовой
+код в сообщении плюс имя (`CryptoBot API 422 REQUEST_ERROR`), `status_code` у
+исключения при этом `None`. Символы вне `[A-Za-z0-9_.-]` заменяются на `_` (≤ 64);
+тело, `message` и metadata не логируются и не хранятся. Без кода — как раньше
+(`CryptoBot HTTP 400`, `CryptoBot API 400`).
+
 ## Late-политика (cryptobot_late, решение B1-A)
 
 EXPIRED-платёж ре-поллится в окне 25ч. Если инвойс стал `paid`:

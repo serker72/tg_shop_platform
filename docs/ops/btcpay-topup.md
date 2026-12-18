@@ -63,6 +63,21 @@
   (правило недоплаты/переплаты — см. «Недоплата / переплата» ниже).
 - HTTP 429/5xx → transient (поллинг повторит), 4xx → permanent (streak).
 
+### Отказ провайдера: формат `payments.raw_payload.error` (F21)
+
+При отказе `create_invoice` платёж получает `status=FAILED`, а `raw_payload.error` —
+только санитированную строку `"<label> HTTP <status> <code>"`, например
+`BTCPay HTTP 400 dust_threshold`, `BTCPay HTTP 400 node_unavailable`,
+`BTCPay HTTP 401 generic-error`; без кода — `BTCPay HTTP 400`. `code` — машинный `code`
+из JSON 4xx (символы вне `[A-Za-z0-9_.-]` заменяются на `_`, длина ≤ 64). У BTCPay
+`code` почти всегда `generic-error`, поэтому известные причины классифицируются по
+белому списку фраз из `message`: **`dust_threshold`** («Amount below the dust threshold»
+— сумма ниже dust-минимума on-chain) и **`node_unavailable`** («Full node not
+available»). Само `message`, тело ответа и metadata **не логируются и не хранятся**
+(могут содержать эхо запроса). 429/5xx/таймаут — `ProviderUnavailableError`, строка
+без кода (`BTCPay HTTP 503`, `BTCPay timeout`). Те же `status_code`/`code` доступны
+обработчикам витрины на исключении `ProviderRejectedError`.
+
 ## Late-политика (решение D5A)
 
 EXPIRED-платёж ре-поллится в окне 25ч от `updated_at`:

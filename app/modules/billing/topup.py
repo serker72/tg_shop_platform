@@ -52,6 +52,7 @@ from app.modules.billing.providers.base import (
     ProviderRejectedError,
     ProviderUnavailableError,
     compute_fee,
+    provider_error_text,
 )
 from app.modules.billing.providers.binance import (
     COIN_NETWORKS,
@@ -252,8 +253,9 @@ class TopupService:
             )
         except ProviderError as exc:
             payment.status = "FAILED"
-            # fix-1 TP8: sanitized provider message (class + HTTP/API code).
-            payment.raw_payload = {"error": str(exc)}
+            # fix-1 TP8: sanitized provider message (class + HTTP/API code);
+            # F21: + the sanitized provider error code, e.g. "BTCPay HTTP 400 generic-error".
+            payment.raw_payload = {"error": provider_error_text(exc)}
             await self._session.commit()
             raise
         payment.external_id = invoice.external_id

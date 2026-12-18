@@ -239,7 +239,10 @@ async def test_disabled_channel_is_acked_without_send(monkeypatch: pytest.Monkey
     h = _register(monkeypatch)
     with capture_logs() as logs:
         await h.handle(_envelope(), _message())
-    assert any(e["event"] == "tenant_log_skipped_disabled" for e in logs)
+    skipped = [e for e in logs if e["event"] == "tenant_log_skipped_disabled"]
+    assert skipped
+    # R33 (task-06): info, not debug - a debug event never passes the INFO root level.
+    assert all(e["log_level"] == "info" for e in skipped)
     h.bot.send_message.assert_not_awaited()
 
 

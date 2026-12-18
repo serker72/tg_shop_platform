@@ -14,8 +14,9 @@ UI-выдачей `buy_confirm`), ORDER BY created_at. Успешная выда
 `REDELIVERY_PASS_BUDGET_SECONDS=540`: проверяется между заказами И перед каждым
 `storage.get`, каждым Telegram send и каждым сном внутри циклов файлов/попыток.
 Многофайловый заказ, пересёкший дедлайн, abort-ится как транзиентный сбой пасса
-(уже отправленные файлы остаются отправленными — at-least-once); попытка не
-инкрементится сверх первой отправки за проход. `TelegramRetryAfter` спится только
+(уже отправленные файлы остаются отправленными — at-least-once); попытка сжигается
+не более одной за проход — с первой попытки (ObjectNotFound тоже сжигает попытку;
+skip-маркёр — только когда отправка не начиналась). `TelegramRetryAfter` спится только
 до `REDELIVERY_RETRY_AFTER_MAX_SECONDS=30` и только в рамках дедлайна; больше —
 сбой пасса без сна, ретрай следующим слотом (политика mailings). Дедлайн + bounded
 sleep держат любой пассаж под lock TTL 600 с (`Schedule.every(300)`);
@@ -27,9 +28,11 @@ sleep держат любой пассаж под lock TTL 600 с (`Schedule.eve
 Скан читает увеличенное окно `REDELIVERY_SCAN_WINDOW=50` по created_at, затем
 фильтрует заказы с Redis-маркером `order:redeliver:skip:<order_id>` и обрабатывает
 до `REDELIVERY_BATCH_LIMIT=6` немаркированных — «застрявшая» голова не блокирует
-хвост. Маркер ставится (`SETNX EX 1800`, только Redis, кросс-воркерно) в двух
-случаях: skip (нет Customer / активного ShopBot) и транзиентный abort с нулём
-отправок (в т.ч. `StorageUnavailableError` до первой отправки). Заказ с сожжённой
+хвост. Маркер ставится (`SETNX EX 1800`, только Redis, кросс-воркерно) в трёх
+случаях: skip (нет Customer / активного ShopBot), транзиентный abort с нулём
+попыток (в т.ч. `StorageUnavailableError` до первой попытки; `StorageObjectNotFoundError`
+сюда не входит — он сжигает попытку) и permanent-проход без единой реальной
+отправки (F28 A / PLAN Q5). Заказ с сожжённой
 попыткой (частичные отправки) НЕ маркируется — у него приоритет и прогресс через
 cap. Ошибка Redis при чтении/записи маркера — fail-open (warning
 `order_redelivery_skip_marker_failed`, поведение как без маркеров).
@@ -39,13 +42,37 @@ cap. Ошибка Redis при чтении/записи маркера — fail
 Customer/активный ShopBot резолвятся первыми — skip не жжёт попытку.
 `delivery_attempts` инкрементится атомарным
 `UPDATE ... +1 WHERE delivered_at IS NULL RETURNING` ровно один раз за проход, в
-момент первой фактической отправки Telegram; skip и zero-send транзиент cap не
-жгут. Перманентные per-file ошибки (`StorageObjectNotFoundError`,
-`TelegramBadRequest`) — пропуск файла без ретрая; если транзиентных сбоев не
-осталось, заказ помечается выданным с финальным error-логом
-`order_redelivery_permanent_files_failed` (до cap не доводится). Частичная
-транзиентная неудача — 1 attempt за проход, следующий слот переотправляет всё
-(at-least-once: редкий дубль допустим).
+момент первой реальной попытки выдачи: первой отправки Telegram **или** первого
+`StorageObjectNotFoundError` (F28 B). Skip и zero-send транзиент
+(`StorageUnavailableError` до первой попытки) cap не жгут. Частичная транзиентная
+неудача — 1 attempt за проход, следующий слот переотправляет всё (at-least-once:
+редкий дубль допустим).
+
+## Классификация сбоев и исход прохода (F28 = A+B+C, решение владельца 18.12)
+
+F28 уточняет решение B task-10 («перманентные файлы → delivered_at + error-лог»):
+
+- **Transient** (ретрай следующим слотом, весь заказ переотправляется):
+  `StorageObjectNotFoundError` — объект может быть восстановлен (сценарий
+  P.9→M.6); попытка сжигается даже без отправок, поэтому cap 10 × 5 мин ≈ 50 мин и
+  алерт `OrderRedeliveryAttemptsExhausted` достигаются всегда; далее
+  `TelegramRetryAfter` сверх политики, прочие `TelegramAPIError`,
+  `StorageUnavailableError` (abort всего заказа, до первой попытки не жжёт),
+  дедлайн пасса.
+- **Permanent** (файл пропускается навсегда, ретрая нет): `TelegramBadRequest`
+  (Telegram отверг файл) и прочие `StorageError`.
+- **A — все файлы permanent и 0 отправок**: заказ НЕ помечается выданным, текст
+  клиенту не шлётся, error-лог `order_redelivery_permanent_files_failed`
+  (`sent=0`), заказ остаётся в скане. Попытка сжигается только если была реальная
+  отправка (`TelegramBadRequest`); иначе (storage-ошибка без отправки) — skip-маркёр
+  (PLAN Q5). При `TelegramBadRequest` проходы идут каждый слот до cap →
+  `order_redelivery_attempts_exhausted`.
+- **C — частичный permanent (≥1 файл отправлен)**: `delivered_at` ставится (ретрая
+  больше нет), клиенту — «Часть товаров не удалось доставить — обратитесь в
+  поддержку.», тот же error-лог (`sent>0`), метрика `delivered` заказ НЕ считает —
+  нужна ручная выдача.
+- **Успех**: ≥1 файл отправлен, permanent пуст → `delivered_at` + «Ваш заказ
+  доставлен.», метрика считает.
 
 ## Runbook
 
@@ -66,10 +93,27 @@ Customer/активный ShopBot резолвятся первыми — skip �
   сразу, если маркер не поставлен (Redis down). После восстановления причины
   доносится автоматически; для немедленного повтора удалить маркер:
   `DEL order:redeliver:skip:<order_id>`.
-- **Перманентно битые файлы**: `order_redelivery_permanent_files_failed` (error) —
-  заказ помечен выданным, но часть файлов клиент не получил; ключи в поле `keys`.
-  Восстановить объекты в storage и связаться с покупателем вручную; автоматического
-  ретрая нет (объект отсутствует/Telegram отверг файл).
+- **Алерт `OrderRedeliveryPermanentFilesFailed`** (Loki ruler, warning, 15 мин / >0;
+  `ops/observability/loki/rules/orders-redelivery.yml`): событие
+  `order_redelivery_permanent_files_failed` (error). Найти `order_id`, ключи и
+  `sent` в Loki: `{service="bot_worker"} |= "order_redelivery_permanent_files_failed"`.
+  - `sent=0` — все файлы пропущены как permanent, клиент ничего не получил и не
+    получит уведомление; заказ остаётся в скане (`delivered_at IS NULL`). При
+    `TelegramBadRequest` (файл отвергнут Telegram) проходы повторяются каждый слот
+    до cap; при storage-ошибке без отправок — раз в 30 мин (skip-маркёр). Выдать
+    вручную (медиа единиц `order_items` через StorageService) и пометить:
+    `UPDATE orders SET delivered_at = now() WHERE id = '<order_id>'`; для повтора
+    скана после исправления — `UPDATE orders SET delivery_attempts = 0 WHERE id =
+    '<order_id>'` и `DEL order:redeliver:skip:<order_id>`.
+  - `sent>0` — частичный permanent: заказ помечен выданным, клиент получил текст
+    «Часть товаров не удалось доставить — обратитесь в поддержку.»; недостающие
+    файлы (ключи в `keys`) выдать вручную, метрика `delivered` его не считает.
+  - Ручная выдача невозможна (объект утрачен, Telegram отвергает файл) — вернуть
+    покупателю деньги через Owner UI «Операции → ADJUSTMENT» корректировкой на
+    сумму заказа (−`orders.total_amount`; аудит `balance_adjustment`, порядок и лимиты —
+    `docs/ops/topup-operations.md`, раздел «ADJUSTMENT»), затем пометить заказ
+    `UPDATE orders SET delivered_at = now() WHERE id = '<order_id>'`, чтобы он выпал
+    из скана и алерта.
 - **Дедлайн пасса**: `order_redelivery_pass_budget_exhausted` — пассаж упёрся в
   бюджет 540 с, остаток заказов переносится на следующий слот (не ошибка).
 - Логи (сверено с кодом): `order_redelivery_skipped`,
@@ -92,8 +136,14 @@ Customer/активный ShopBot резолвятся первыми — skip �
   `order_redelivery_*`. После восстановления объекта (вернуть имя/объект)
   задача `orders.redeliver` доносит файл сама: скан берёт заказы старше
   5 мин (`REDELIVERY_GRACE_SECONDS = 300`), окно 50, до 6 заказов за пасс.
-  Если объект не восстановить — файл перманентно битый: заказ помечается
-  выданным (`order_redelivery_permanent_files_failed`), клиенту пишут вручную.
+  Пока объекта нет — `StorageObjectNotFoundError` классифицируется как
+  **transient** (F28 B): заказ не помечается, попытка сжигается (до 10 ≈ 50 мин,
+  далее алерт `OrderRedeliveryAttemptsExhausted`), уведомление клиенту не шлётся.
+  **Урок P.9→M.6:** вернуть объект надо до первого eligible-слота скана
+  (≤5 мин после покупки: poll 300 с + grace 300 с); после восстановления объект
+  доносится на следующем слоте. Перманентно битым (без ретрая) файл считается
+  только при `TelegramBadRequest` (Telegram отверг файл) или иной storage-ошибке —
+  см. «Классификация сбоев и исход прохода» выше.
 - **Альтернатива — остановить MinIO** на время покупки: отправка падает с
   транзиентной ошибкой ДО первой отправки (zero-send) — попытка не сгорает, заказ
   получает skip-маркер `order:redeliver:skip:<order_id>` (SETNX, TTL 1800 с) и
@@ -108,3 +158,10 @@ Customer/активный ShopBot резолвятся первыми — skip �
   до истечения TTL маркеров.
 - **Ожидание TTL маркера**: заказ с zero-send транзиентом после устранения причины
   ждёт до 30 мин (TTL 1800 с); немедленный повтор — удалить маркер вручную.
+- **Вырожденный заказ без файловых ссылок** (все `media.files[]` пусты или невалидны)
+  закрывается как доставленный без единой отправки — так же, как purchase-путь
+  (`_deliver_items`); F28 A на него не распространяется (permanent пуст).
+- **Mixed transient + permanent за один проход**: приоритет у transient — заказ не
+  помечается и текст не шлётся, permanent-файлы логируются per-file warning
+  `order_redelivery_file_permanent`; алерт `OrderRedeliveryPermanentFilesFailed`
+  (C) сработает только после того, как transient разрешится.

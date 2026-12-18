@@ -176,7 +176,8 @@ Redis восстановлены, битое медиа исправлено, «
 ## Наблюдаемость
 
 structlog-события (`bot_worker`): `tenant_log_sent` (info; message_id, traceparent),
-`tenant_log_skipped_disabled` (debug), `tenant_log_skipped_no_token` (warning, раз/час),
+`tenant_log_skipped_disabled` (info; бывший debug не проходил root-уровень INFO и не
+доходил до Loki — task-06), `tenant_log_skipped_no_token` (warning, раз/час),
 `tenant_log_skipped_misconfigured_token` (warning, раз/час), `tenant_log_media_missing` (warning),
 `tenant_log_retry_after_wait` (info), `tenant_log_requeue_transient` (warning; backoff),
 `tenant_log_dead_letter` (error; message_id, traceparent),

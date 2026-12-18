@@ -21,6 +21,7 @@ from app.modules.billing.providers.base import (
     InvoiceInfo,
     ProviderRejectedError,
     ProviderUnavailableError,
+    sanitize_provider_code,
 )
 
 _log = structlog.get_logger(__name__)
@@ -45,6 +46,39 @@ def _decimal(value: Any) -> Decimal | None:
     except (InvalidOperation, ValueError):
         return None
     return result if result.is_finite() else None
+
+
+#: review TP-2: BTCPay answers 4xx with ``code="generic-error"`` for most refusals -
+#: the real cause is only in ``message`` (which may echo request data and is never
+#: stored or logged). Known phrases are mapped to stable error classes instead.
+_REJECTED_MESSAGE_CLASSES: Final[tuple[tuple[str, str], ...]] = (
+    ("below the dust threshold", "dust_threshold"),
+    ("full node not available", "node_unavailable"),
+)
+_MESSAGE_SCAN_LIMIT: Final = 512
+
+
+def _rejected_code(response: httpx.Response) -> str | None:
+    """F21: sanitized error class of a 4xx JSON body; anything else -> ``None``.
+
+    A known ``message`` phrase wins (case-insensitive, first 512 chars only) and
+    yields ``dust_threshold`` / ``node_unavailable``; otherwise the sanitized
+    machine-readable ``code`` is kept. The body, ``message`` and ``metadata`` are
+    never logged (secrets hygiene) and never leave this function.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    message = data.get("message")
+    if isinstance(message, str):
+        lowered = message[:_MESSAGE_SCAN_LIMIT].lower()
+        for phrase, error_class in _REJECTED_MESSAGE_CLASSES:
+            if phrase in lowered:
+                return error_class
+    return sanitize_provider_code(data.get("code"))
 
 
 class BTCPayProvider:
@@ -84,7 +118,13 @@ class BTCPayProvider:
             raise ProviderUnavailableError(f"BTCPay HTTP {response.status_code}")
         if response.status_code >= 400:
             # Body may echo request data; never log it (secrets hygiene).
-            raise ProviderRejectedError(f"BTCPay HTTP {response.status_code}")
+            # F21: only the sanitized error class (known message phrase or the
+            # machine-readable ``code``) is kept - never the body itself.
+            raise ProviderRejectedError(
+                f"BTCPay HTTP {response.status_code}",
+                status_code=response.status_code,
+                code=_rejected_code(response),
+            )
         try:
             data = response.json()
         except ValueError as exc:

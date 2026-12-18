@@ -244,11 +244,12 @@ async def test_send_media_deadline_aborts_multifile_order_as_transient(
             description=None,
         )
     ]
-    transient, permanent = await orders_tasks._send_media(
-        bot, 1, items, storage, on_first_send=on_first_send, deadline=1500.0
+    result = await orders_tasks._send_media(
+        bot, 1, items, storage, on_first_attempt=on_first_send, deadline=1500.0
     )
-    assert transient is True
-    assert permanent == []
+    assert result.transient is True
+    assert result.permanent == []
+    assert result.sent == 1  # the first file went out before the deadline
     assert burns == [1]  # exactly one increment, never repeated
     assert bot.send_photo.await_count == 1
     assert storage.get.await_count == 1  # aborted before the second file's get
@@ -263,10 +264,11 @@ async def test_send_media_past_deadline_aborts_before_any_send() -> None:
     storage = AsyncMock()
     bot = AsyncMock()
     items = [SimpleNamespace(media={"files": [{"key": "k", "kind": "photo"}]}, description=None)]
-    transient, _permanent = await orders_tasks._send_media(
-        bot, 1, items, storage, on_first_send=on_first_send, deadline=time.monotonic() - 1
+    result = await orders_tasks._send_media(
+        bot, 1, items, storage, on_first_attempt=on_first_send, deadline=time.monotonic() - 1
     )
-    assert transient is True
+    assert result.transient is True
+    assert result.sent == 0
     assert burns == []
     storage.get.assert_not_awaited()
 

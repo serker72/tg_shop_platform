@@ -128,4 +128,23 @@ def test_existing_loki_rules_present() -> None:
         "ContainerExit137",
         "ContainerRestartLoop",
         "OrderRedeliveryAttemptsExhausted",
+        "OrderRedeliveryPermanentFilesFailed",
     } <= existing
+
+
+def test_permanent_files_failed_rule_structure() -> None:
+    """task-06 (F28 C, review TP-3): mirrors the exhausted rule - warning, 15m, >0."""
+    rules = {rule["alert"]: rule for rule in _rules("orders-redelivery.yml")}
+    assert set(rules) == {"OrderRedeliveryAttemptsExhausted", "OrderRedeliveryPermanentFilesFailed"}
+    rule = rules["OrderRedeliveryPermanentFilesFailed"]
+    expr = " ".join(rule["expr"].split())
+    assert rule["labels"]["severity"] == "warning"
+    assert "[15m]" in expr and expr.endswith("> 0")
+    assert '{service="bot_worker"}' in expr
+    assert "order_redelivery_permanent_files_failed" in expr
+    annotations = rule["annotations"]
+    assert annotations["summary"]
+    assert "docs/ops/orders-redelivery.md" in annotations["description"]
+    # the event literal is a REAL structlog call (any level)
+    source = (ROOT / "app/modules/orders/tasks.py").read_text(encoding="utf-8")
+    assert re.search(r'_log\.\w+\(\s*"order_redelivery_permanent_files_failed"', source)

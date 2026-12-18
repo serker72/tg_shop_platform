@@ -264,12 +264,19 @@ JSON-логи контейнеров, stream-лейбл `service`; развёр�
 | `ContainerExit137` | `die`, `exit_code="137"`, `cause!="docker_kill"` | warning | 5m / >0 |
 | `ContainerRestartLoop` | `die`, `cause!="docker_kill"` (restart-policy loop) | warning | 15m / >3 |
 | `OrderRedeliveryAttemptsExhausted` | `order_redelivery_attempts_exhausted` (bot_worker) | critical | 15m / >0 |
+| `OrderRedeliveryPermanentFilesFailed` | `order_redelivery_permanent_files_failed` (bot_worker) | warning | 15m / >0 |
 | `BinanceOpError` | `binance_op_error` (master_bot) | critical | 15m / >0 |
 | `BinanceOpUnreconciled` | `binance_op_unreconciled` (master_bot) | critical | 15m / >0 |
 | `InvoicePollRejectedFailed` | `invoice_poll_rejected_failed` (bot_worker) | critical | 15m / >0 |
 | `UserbotReportFailed` | `userbot_report_failed` (bot_worker) | critical | 15m / >0 |
 | `InvoicePollPaymentFailed` | `invoice_poll_payment_failed` (bot_worker) | warning | 15m / >3 |
 | `UserbotLoginFailures` | `userbot_send_code_failed` + `userbot_sign_in_failed` + `userbot_2fa_failed` (master_bot) | warning | 15m / >5 |
+
+`OrderRedeliveryPermanentFilesFailed` — файлы оплаченного заказа пропущены как
+перманентные (`TelegramBadRequest` / storage-ошибка): `sent=0` — ничего не выдано,
+заказ остаётся в скане redelivery без уведомления клиенту; `sent>0` — частичная
+выдача (заказ помечен, клиенту текст «Часть товаров не удалось доставить…»).
+Действия — `docs/ops/orders-redelivery.md` (ручная выдача недостающих файлов).
 
 `invoice_poll_provider_rejected` отдельно НЕ алертится: эскалация покрыта
 streak (≥5 отказов → PENDING→FAILED) → `InvoicePollRejectedFailed`. Единичные

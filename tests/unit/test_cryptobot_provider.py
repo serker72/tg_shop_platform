@@ -287,3 +287,31 @@ def test_provider_url_allowlist_accepts() -> None:
     assert not is_allowed_url("https://evil.example/api")
     CryptoBotProvider(url=TESTNET_BASE_URL, api_key="k")
     CryptoBotProvider(api_key="k")  # default production URL
+
+
+@pytest.mark.parametrize(("http_status", "expected_status"), [(400, 400), (200, None)])
+async def test_rejection_carries_status_and_symbolic_code(
+    http_status: int, expected_status: int | None
+) -> None:
+    """F21 (R23): ``error.name`` is the symbolic code, ``error.code`` stays in the message."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            http_status, json={"ok": False, "error": {"code": 422, "name": "REQUEST_ERROR"}}
+        )
+
+    with pytest.raises(ProviderRejectedError) as exc:
+        await _provider(handler).get_invoice("111")
+    assert exc.value.status_code == expected_status
+    assert exc.value.code == "REQUEST_ERROR"
+    assert "REQUEST_ERROR" not in str(exc.value)  # str(exc) is unchanged by the code
+
+
+async def test_4xx_without_json_has_no_code() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="secret-token")
+
+    with pytest.raises(ProviderRejectedError) as exc:
+        await _provider(handler).get_invoice("111")
+    assert exc.value.status_code == 401
+    assert exc.value.code is None
