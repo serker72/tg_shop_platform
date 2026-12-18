@@ -5,9 +5,16 @@ Policies (approved):
   PENDING row with a unique ``pending:<uuid>`` external_id placeholder, then
   HTTP, then a short tx stores the real invoice id. HTTP failure -> FAILED.
 - D3: before crediting, the invoice snapshot must match amount+fee and currency.
-- D5: EXPIRED -> PAID for BTCPay requires additionalStatus=PaidLate with a
-  matching amount; PaidPartial / paidAmount mismatch never credits (manual
-  ADJUSTMENT by an admin). B1-A (task-01a fix-1, approved): cryptobot has no
+- D5: EXPIRED -> PAID for BTCPay requires additionalStatus=PaidLate, a
+  matching invoice amount/currency and ``paid_amount`` absent or ``>= expected``
+  (``PaidPartial`` blocks always). D5A
+  (refined, F22): an UNDERPAYMENT (``paid_amount < expected``) or
+  ``PaidPartial`` never credits (manual ADJUSTMENT by an admin). An OVERPAYMENT
+  (incl. the systematic one from BTCPay rounding the due amount UP to whole
+  sats) credits exactly ``amount`` - there is no upper bound; info
+  ``topup_overpaid``, or warning ``topup_overpaid_large`` when the excess is
+  above 1 % of expected or above 1.00 currency units (the credit is the same).
+  B1-A (task-01a fix-1, approved): cryptobot has no
   additionalStatus - EXPIRED + paid credits only on EXACT amount+currency
   match; a mismatch logs ``topup_cryptobot_paid_late_mismatch`` (manual review).
 - D11: tenant currency drift blocks the credit (warning ``topup_currency_drift``).
@@ -312,6 +319,12 @@ class TopupService:
 
         ``invoice`` is mandatory (WW8): every production caller passes the
         provider snapshot, so the verification can never be bypassed.
+        D5A (refined, F22): an underpayment (``paid_amount < expected``) or
+        ``PaidPartial`` never credits (warning ``topup_paid_partial``); an
+        overpayment - incl. BTCPay's ceil-to-whole-sats one - credits exactly
+        ``amount`` (no upper bound) and logs ONE event: info ``topup_overpaid``,
+        or warning ``topup_overpaid_large`` when the excess is above 1 % of
+        expected or above 1.00 currency units.
         """
         payment = await self._session.scalar(
             select(Payment)
@@ -381,8 +394,22 @@ class TopupService:
             payment.raw_payload = invoice.raw
             await self._session.commit()
             return False
+        # D5A (refined, F22): only an UNDERPAYMENT blocks. ``paid_amount`` is a
+        # finite Decimal (``_decimal``) and ``expected`` is a Decimal as well, so
+        # the comparison is Decimal-to-Decimal (no quantization). BTCPay rounds
+        # the due amount UP to whole sats (101.00 RUB -> 1123 sat = 101.07 RUB):
+        # a systematic overpayment credits exactly ``amount`` (event logged below).
+        excess: Decimal | None = None
+        large = False
+        if invoice.paid_amount is not None and invoice.paid_amount > expected:
+            excess = invoice.paid_amount - expected
+            # F22 fix-wave: an excess above 1 % of expected OR above 1.00 currency
+            # units is a WARNING (``topup_overpaid_large``) instead of the info event;
+            # the credit is the same (exactly ``amount``) - there is no upper bound.
+            large = excess > expected * Decimal("0.01") or excess > Decimal("1.00")
+        overpaid = excess is not None
         if invoice.additional_status == "PaidPartial" or (
-            invoice.paid_amount is not None and invoice.paid_amount != expected
+            invoice.paid_amount is not None and invoice.paid_amount < expected
         ):
             _log.warning(
                 "topup_paid_partial",
@@ -447,6 +474,22 @@ class TopupService:
         except BaseException:
             await self._session.rollback()
             raise
+        if overpaid and large:
+            _log.warning(
+                "topup_overpaid_large",
+                payment_id=str(payment.id),
+                expected_amount=str(expected),
+                paid_amount=str(invoice.paid_amount),
+                excess_amount=str(excess),
+            )
+        elif overpaid:
+            # F22: credited exactly ``amount`` - the excess is NOT booked.
+            _log.info(
+                "topup_overpaid",
+                payment_id=str(payment.id),
+                expected_amount=str(expected),
+                paid_amount=str(invoice.paid_amount),
+            )
         return True
 
     async def mark_final(

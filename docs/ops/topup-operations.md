@@ -72,11 +72,16 @@ topupchk распознаётся по формату.
 
 Все три ветки требуют **точного совпадения**; несовпадение → блок +
 warning + raw (BTCPay — только при PaidLate; EXPIRED+PAID без PaidLate
-пропускается молча).
+пропускается молча). Исключение BTCPay (D5A, уточнение F22): точной остаётся
+сумма **инвойса**, а `paidAmount` блокирует только **недоплату** (`< expected`);
+переплата — в т.ч. систематическая от округления сатов вверх (≤ 1 сата) —
+зачисляется ровно `amount` (верхней границы нет), info `topup_overpaid`; излишек
+> 1 % от expected или > 1.00 ед. валюты — warning `topup_overpaid_large`
+([btcpay-topup.md](btcpay-topup.md)).
 
 | Провайдер | Условие авто-зачёта EXPIRED→PAID | Окно | Mismatch-событие |
 |---|---|---|---|
-| BTCPay (D5A) | `additionalStatus=PaidLate` + точная сумма/валюта инвойса | 25ч от updated_at | `topup_paid_partial`, `topup_invoice_mismatch` |
+| BTCPay (D5A) | `additionalStatus=PaidLate` + точная сумма/валюта инвойса | 25ч от updated_at | `topup_paid_partial`, `topup_invoice_mismatch`; `topup_overpaid_large` — warning, зачисление то же |
 | CryptoBot (B1-A) | инвойс `paid` + `invoice.amount == amount+fee` + валюта совпала | 25ч от updated_at | `topup_cryptobot_paid_late_mismatch` |
 | Binance | заявленный txid + точный hisrec: coin + crypto_amount + адрес + статус 1/6 | claimed-txid re-poll 25ч | `binance_deposit_mismatch` |
 
@@ -122,7 +127,10 @@ TTL до EXPIRED: CryptoBot **45 мин** (`expires_in=2700`), BTCPay **60 ми�
 2. **ADJUSTMENT** (реализован в кампании W2): штатный поток — ручная
    корректировка через Owner-only UI Master Bot (атомарная транзакция
    FOR UPDATE, `adjustment:<uuid>` в ledger и audit_logs);
-   PaidPartial/mismatch блокируется и логируется с raw_payload для разбора.
+   PaidPartial/недоплата блокируется и логируется с raw_payload для разбора;
+   переплата `paidAmount` (округление сатов BTCPay) зачисляется ровно `amount`
+   с info-событием `topup_overpaid` (F22); излишек > 1 % / > 1.00 ед. валюты —
+   warning `topup_overpaid_large` (зачисление то же).
 3. **Хранение криптовалюты в БД**: леджер и балансы строго в фиате; в БД
    сохраняется котировка Binance (`payments.crypto_amount`, `coin`,
    `network`) — как котировка, не как средства.

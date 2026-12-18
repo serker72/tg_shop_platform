@@ -59,30 +59,59 @@
   `Invalid→FAILED`. Неизвестный статус → warning `btcpay_unknown_status` +
   PENDING.
 - `additionalStatus` (Greenfield): `None / PaidLate / PaidPartial / Marked /
-  Invalid / PaidOver`; `paidAmount` сверяется с ожидаемой суммой инвойса.
+  Invalid / PaidOver`; `paidAmount` сверяется с ожидаемой суммой инвойса
+  (правило недоплаты/переплаты — см. «Недоплата / переплата» ниже).
 - HTTP 429/5xx → transient (поллинг повторит), 4xx → permanent (streak).
 
 ## Late-политика (решение D5A)
 
 EXPIRED-платёж ре-поллится в окне 25ч от `updated_at`:
 
-- `additionalStatus = PaidLate` **и** точное совпадение суммы/валюты инвойса
-  → **авто-зачёт EXPIRED→PAID**.
-- `PaidPartial` / `paid_amount ≠ expected` / несовпадение суммы-валюты
-  инвойса → warning **`topup_paid_partial`** / **`topup_invoice_mismatch`**
-  + raw ТОЛЬКО если `additionalStatus=PaidLate` (иначе EXPIRED-платёж
-  пропускается молча, без warning/raw); зачисления НЕТ — ручной разбор
-  и ADJUSTMENT.
+- `additionalStatus = PaidLate` **и** совпадение суммы/валюты инвойса, **и**
+  `paidAmount` отсутствует или `≥ expected` → **авто-зачёт EXPIRED→PAID**.
+- `PaidPartial` / недоплата (`paidAmount < expected`) / несовпадение
+  суммы-валюты инвойса → warning **`topup_paid_partial`** /
+  **`topup_invoice_mismatch`** + raw ТОЛЬКО если
+  `additionalStatus=PaidLate` (иначе EXPIRED-платёж пропускается молча,
+  без warning/raw); зачисления НЕТ — ручной разбор и ADJUSTMENT.
+- Переплата (`paidAmount > expected`, в т.ч. от округления сатов) →
+  авто-зачёт ровно `amount`, info **`topup_overpaid`**; излишек > 1 % от
+  expected или > 1.00 ед. валюты — warning **`topup_overpaid_large`**
+  (зачисление то же, см. ниже).
 - Валюта магазина сменилась после создания платежа →
   **`topup_currency_drift`**: блок без коммита raw (защита от зачисления
   в чужой валюте).
 
+## Недоплата / переплата `paidAmount` (D5A, уточнение F22)
+
+BTCPay приводит сумму к оплате к **целым сатам с округлением вверх**: инвойс
+101.00 RUB при курсе 9 000 000 RUB/BTC (≈ 11.11 сат/RUB) — 101 × 11.11 =
+1122.22 сата → к оплате 1123 сата = 101.07 RUB. Поэтому `paidAmount` почти
+всегда **больше** ожидаемой суммы инвойса на ≤ 1 сата — это систематическая
+переплата, а не ошибка платежа.
+
+- **Переплата** (`paidAmount > expected`, `additionalStatus=None` / `PaidOver`)
+  → зачисляется **ровно `amount`** (без fee и без излишка), верхней границы
+  нет. Info-событие **`topup_overpaid`** (payment_id, expected, paid); при
+  излишке > 1 % от expected или > 1.00 ед. валюты — warning
+  **`topup_overpaid_large`** (+ excess_amount), зачисление то же. Излишек
+  автоматически не возвращается; при необходимости — Owner-only ADJUSTMENT
+  (см. Mismatch-разбор).
+- **Недоплата** (`paidAmount < expected`) или `additionalStatus=PaidPartial`
+  → warning **`topup_paid_partial`**, зачисления НЕТ, raw-снапшот сохранён —
+  ручной ADJUSTMENT.
+- Сверка `invoice.amount == amount + fee` и валюты остаётся **точной**
+  (`topup_invoice_mismatch`).
+
 ## Mismatch-разбор
 
-Все три события выше — сигнал к ручной сверке: raw-снапшот инвойса лежит в
-`payments.raw_payload`. Штатное урегулирование (недоплата, переплата,
-подтверждённый вне системы платёж) — Owner-only ADJUSTMENT через Master Bot
-(`bp_adj`), см.
+Три блокирующих события выше (`topup_paid_partial`, `topup_invoice_mismatch`,
+`topup_currency_drift`) — сигнал к ручной сверке: raw-снапшот инвойса лежит в
+`payments.raw_payload`. Штатное урегулирование: **недоплата** — ручной
+ADJUSTMENT; **переплата** — авто-зачёт ровно `amount`, излишек автоматически
+не возвращается (при необходимости — ручной ADJUSTMENT); излишек > 1 % от
+expected или > 1.00 ед. валюты — warning **`topup_overpaid_large`**
+(зачисление то же). Owner-only ADJUSTMENT через Master Bot (`bp_adj`), см.
 [topup-operations.md](topup-operations.md#adjustment-ручная-корректировка-owner-only).
 Прямая правка БД не нужна и не рекомендуется.
 

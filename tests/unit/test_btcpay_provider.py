@@ -87,6 +87,29 @@ async def test_status_mapping(raw: str, normalized: str) -> None:
     assert info.raw["status"] == raw
 
 
+@pytest.mark.parametrize(
+    ("paid_amount", "expected_paid"),
+    [
+        ("101.07", Decimal("101.07")),  # ceil-to-sat overpayment survives parsing
+        (None, None),  # absent paidAmount
+        ("NaN", None),  # non-finite -> None (never compared to the fiat total)
+    ],
+    ids=["ceil-sats", "missing", "nan"],
+)
+async def test_paid_amount_parsing(paid_amount: str | None, expected_paid: Decimal | None) -> None:
+    """F22 B-5: ``paidAmount`` -> finite Decimal; absent / non-finite -> ``None``."""
+    invoice: dict[str, Any] = {"status": "Settled", "amount": "101.00", "currency": "RUB"}
+    if paid_amount is not None:
+        invoice["paidAmount"] = paid_amount
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=invoice)
+
+    info = await _provider(handler).get_invoice("inv1")
+    assert info.paid_amount == expected_paid
+    assert info.status == "PAID" and info.amount == Decimal("101.00")
+
+
 async def test_broken_json_is_transient() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="<html>not json</html>")
