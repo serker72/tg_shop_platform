@@ -91,7 +91,7 @@ def test_visibility_follows_permission_and_live_state() -> None:
     assert live["can_mailings"] is False and live["can_catalog"] is False
     assert live["is_live"] is True and live["btn_t_log_channels"] == "📋 Лог-каналы"
     deleted = card_action_visibility(_snapshot(set()), tenant_id, live=False)
-    assert deleted["is_live"] is False and deleted["btn_t_btcpay"] == "💳 BTCPay"
+    assert deleted["is_live"] is False and deleted["btn_t_btcpay"] == "💳 Платежные системы"
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ __all__ = ["AdjustmentSG", "BillingSG", "BinancePlatformSG", "BinanceOpsSG"]
 
 
 class BillingSG(StatesGroup):
+    providers = State()
     menu = State()
     url_input = State()
     store_input = State()
@@ -43,6 +44,7 @@ class BinanceOpsSG(StatesGroup):
     menu = State()
     allowlist = State()
     allowlist_input = State()
+    allowlist_entry = State()
     withdraw_coin = State()
     withdraw_address = State()
     withdraw_amount = State()

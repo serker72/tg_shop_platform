@@ -138,6 +138,7 @@ def _texts() -> dict[str, Any]:
         "can_global": False,
         "btn_global_moderation": _("Глобальная модерация"),
         "btn_binance": _("Binance (платформа)"),
+        "btn_userbot_platform": _("Платформенные ключи Telegram"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
@@ -300,6 +301,19 @@ async def _on_binance_platform(
     await manager.start(BinancePlatformSG.menu)
 
 
+async def _on_userbot_platform(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """IA menu A (F20): the platform Telegram keys are a platform configuration -> «Настройки»
+    (moved from «Внешние группы»); superuser only, server-side."""
+    if not snapshot_of(manager).is_superuser:
+        await _deny(callback)
+        return
+    from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
+
+    await manager.start(UserbotPlatformSG.menu)
+
+
 async def _on_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if not _allowed(manager):
         await _deny(callback)
@@ -408,6 +422,12 @@ def settings_dialog() -> Dialog:
                     Format("{btn_binance}"),
                     id="binance_platform",
                     on_click=_on_binance_platform,
+                    when="can_global",
+                ),
+                Button(
+                    Format("{btn_userbot_platform}"),
+                    id="userbot_platform",
+                    on_click=_on_userbot_platform,
                     when="can_global",
                 ),
             ),

@@ -4,8 +4,9 @@ EVERY getter/handler re-checks ``is_superuser`` on the server (forged
 callbacks reach hidden buttons). Withdraw goes ONLY to an allowlist address
 picked server-side; every operation has a separate confirmation window and a
 local UUID guard (double click never issues a second API call). Secrets are
-never shown. Networks are the fixed 01b map (minimal UX; the allowlist itself
-can hold any network for future extension).
+never shown. Networks are the fixed 01b map: the allowlist accepts only the
+supported coin/network pairs (F20 defect 2, validated by the service) and a
+coin is offered for withdrawal only when it has an allowlist address.
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
+    compose,
+    denied_text,
+    notice_and_alert,
     resolve,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -97,6 +101,19 @@ def _err_text(exc: DomainError) -> str:
         return _("Memo/tag адреса изменился с момента операции. Создайте новую операцию.")
     if code == "not_found":
         return _("Операция не найдена.")
+    if code == "unsupported_coin":
+        return _("Монета не поддерживается. Доступны: {coins}.").format(
+            coins=", ".join(sorted(COIN_NETWORKS))
+        )
+    if code == "network_mismatch":
+        return _("Сеть не соответствует монете. Доступны пары: {pairs}.").format(
+            pairs=", ".join(f"{c} {n}" for c, n in sorted(COIN_NETWORKS.items()))
+        )
+    if code == "address_format":
+        return _(
+            "Адрес не соответствует формату сети (TRON — T…, Stellar — G…, EVM — 0x…)."
+            " Проверьте адрес и сеть."
+        )
     return _("Операция отклонена.")
 
 
@@ -119,10 +136,9 @@ def _status_text(status: str) -> str:
 async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
         return {"text": _(_DENY), "can_edit": False}
-    notice = dialog_manager.dialog_data.pop("bo_notice", None)
-    text = _("Binance операции (Owner): вывод, redeem, convert.")
-    if notice:
-        text += "\n" + str(notice)
+    # review TP-6: ``bo_notice`` is gone (every handler reports through the shared notice
+    # helpers); ``compose`` shows a pending notice once, so it never leaks into another window.
+    text = compose(dialog_manager, _("Binance операции (Owner): вывод, redeem, convert."))
     return {"text": text, "can_edit": True}
 
 
@@ -139,16 +155,83 @@ async def allowlist_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dic
         }
         for r in rows
     ]
-    lines = [i["line"] for i in items] or [_("Allowlist пуст.")]
-    return {"text": "\n".join(lines), "can_edit": True, "items": items}
+    # F20 5c: the list lives in the buttons only; the heading never duplicates it.
+    text = (
+        _("Allowlist — вывод возможен только на эти адресы:")
+        if items
+        else _("Allowlist пуст. Добавьте адрес кнопкой ниже — без него вывод недоступен.")
+    )
+    return {"text": compose(dialog_manager, text), "can_edit": True, "items": items}
 
 
-async def on_allowlist_delete(
+async def _entry_uuid(manager: DialogManager) -> UUID | None:
+    """``bo_al_id`` as a UUID (review TP-1). ``Select`` does not check a forged ``item_id``
+    against the rendered list, so a non-UUID id is refused in place (notice + alert) and the
+    window returns to the list; ``None`` tells the caller to stop."""
+    try:
+        return UUID(str(manager.dialog_data.get("bo_al_id") or ""))
+    except ValueError:
+        manager.dialog_data.pop("bo_al_id", None)  # review TP-B: a forged id never lingers
+        await notice_and_alert(manager, _("Контекст операции потерян. Выберите адрес заново."))
+        await manager.switch_to(BinanceOpsSG.allowlist)
+        return None
+
+
+async def on_allowlist_open(
     callback: Any, widget: Any, manager: DialogManager, item_id: str
 ) -> None:
+    """F20 defect 3: a click opens the address card; deletion is a separate deliberate click."""
     if not _allowed(manager):
         return
-    await (await _service(manager)).delete_allowlist(UUID(item_id), actor=actor_id(manager) or 0)
+    manager.dialog_data["bo_al_id"] = item_id
+    if await _entry_uuid(manager) is None:
+        return  # a forged non-UUID item_id: refused in place
+    await manager.switch_to(BinanceOpsSG.allowlist_entry)
+
+
+async def allowlist_entry_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return {"text": _(_DENY), "can_edit": False}
+    entry_id = dialog_manager.dialog_data.get("bo_al_id")
+    row: Any = None
+    if entry_id:
+        try:
+            row = await (await _service(dialog_manager)).get_allowlist_entry(UUID(str(entry_id)))
+        except ValueError:
+            row = None
+    if row is None:
+        return {
+            "text": compose(dialog_manager, _("Адрес не найден в allowlist.")),
+            "can_edit": False,
+        }
+    text = compose(
+        dialog_manager,
+        _("Адрес allowlist:"),
+        f"{html_escape(row.coin)}/{html_escape(row.network)}",
+        html_escape(row.address),
+        _("Memo/tag: {tag}").format(tag=html_escape(row.address_tag or "—")),
+        _("Метка: {label}").format(label=html_escape(row.label or "—")),
+    )
+    return {"text": text, "can_edit": True}
+
+
+async def on_allowlist_entry_delete(callback: Any, widget: Any, manager: DialogManager) -> None:
+    """«Удалить» of the card is the confirmation step of the deletion: a toast, back to the list."""
+    if not _allowed(manager):
+        return
+    entry_id = await _entry_uuid(manager)
+    manager.dialog_data.pop("bo_al_id", None)
+    if entry_id is None:
+        return
+    deleted = await (await _service(manager)).delete_allowlist(
+        entry_id, actor=actor_id(manager) or 0
+    )
+    await notice_and_alert(
+        manager,
+        _("Адрес удалён из allowlist.") if deleted else _("Адрес не найден в allowlist."),
+        alert=not deleted,
+    )
+    await manager.switch_to(BinanceOpsSG.allowlist)
 
 
 async def on_allowlist_add(
@@ -156,38 +239,65 @@ async def on_allowlist_add(
 ) -> None:
     if not _allowed(manager):
         return
+    refusal: str | None = None
     parts = value.split()
     if len(parts) < 4:
-        manager.dialog_data["bo_notice"] = _("Формат: COIN NETWORK ADDRESS LABEL [TAG]")
-        await manager.switch_to(BinanceOpsSG.allowlist)
-        return
-    coin, network, address, label = parts[:4]
-    tag = parts[4] if len(parts) > 4 else None
-    try:
-        await (await _service(manager)).add_allowlist(
-            coin=coin,
-            network=network,
-            address=address,
-            address_tag=tag,
-            label=label,
-            actor=actor_id(manager) or 0,
-        )
-    except DomainError as exc:
-        manager.dialog_data["bo_notice"] = _err_text(exc)
+        refusal = _("Формат: COIN NETWORK ADDRESS LABEL [TAG]")
+    else:
+        coin, network, address, label = parts[:4]
+        tag = parts[4] if len(parts) > 4 else None
+        try:
+            await (await _service(manager)).add_allowlist(
+                coin=coin,
+                network=network,
+                address=address,
+                address_tag=tag,
+                label=label,
+                actor=actor_id(manager) or 0,
+            )
+        except DomainError as exc:
+            refusal = _err_text(exc)
+    if refusal:
+        # F20 defect 1: the refusal is visible at once (notice in the window + alert) and
+        # the operator stays in the allowlist context.
+        await notice_and_alert(manager, refusal)
+    else:
+        # review TP-2: a text input has no callback to toast - the success is a notice of the
+        # next window (and a toast when the event is a callback).
+        await notice_and_alert(manager, _("Адрес добавлен в allowlist."), alert=False)
     await manager.switch_to(BinanceOpsSG.allowlist)
+
+
+def coin_label(coin: str, network: str) -> str:
+    """Full button name (F20 5c): ``USDT TRX`` for a token, ``XLM`` for a coin of its own chain."""
+    return coin if network == coin else f"{coin} {network}"
 
 
 async def withdraw_coin_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
         return {"text": _(_DENY), "can_edit": False, "items": []}
-    items = [{"id": c, "line": f"{c} ({COIN_NETWORKS[c]})"} for c in sorted(COIN_NETWORKS)]
-    return {"text": _("Монета вывода:"), "can_edit": True, "items": items}
+    # F20 defect 3: only the coins having an allowlist address on the fixed network are
+    # offered (a coin without one was a dead end).
+    rows = await (await _service(dialog_manager)).list_allowlist()
+    pairs = sorted({(r.coin, r.network) for r in rows if COIN_NETWORKS.get(r.coin) == r.network})
+    items = [{"id": coin, "line": coin_label(coin, network)} for coin, network in pairs]
+    text = (
+        _("Монета вывода:")
+        if items
+        else _("Нет адресов в allowlist. Добавьте адрес в allowlist, затем выберите монету.")
+    )
+    # review TP-A: ``compose`` - the refusal of a forged ``bo_wc`` is seen here and consumed,
+    # so it never leaks into the next compose window.
+    return {"text": compose(dialog_manager, text), "can_edit": True, "items": items}
 
 
 async def on_withdraw_coin(
     callback: Any, widget: Any, manager: DialogManager, item_id: str
 ) -> None:
     if not _allowed(manager):
+        return
+    if item_id not in COIN_NETWORKS:  # a forged item_id of a hidden / unknown coin
+        await notice_and_alert(manager, denied_text())
         return
     manager.dialog_data["bo_coin"] = item_id
     manager.dialog_data["bo_network"] = COIN_NETWORKS[item_id]
@@ -224,7 +334,7 @@ async def on_withdraw_address(
 async def amount_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     if not _allowed(dialog_manager):
         return {"text": _(_DENY)}
-    return {"text": _("Введите сумму сообщением:")}
+    return {"text": compose(dialog_manager, _("Введите сумму сообщением:"))}
 
 
 async def on_withdraw_amount(
@@ -237,14 +347,16 @@ async def on_withdraw_amount(
     except InvalidOperation:
         amount = Decimal("NaN")
     if not amount.is_finite() or amount <= 0:
-        manager.dialog_data["bo_notice"] = _("Некорректная сумма.")
-        await manager.switch_to(BinanceOpsSG.menu)
+        # F20 defect 3: the operator stays in the amount context (alert + re-render).
+        await notice_and_alert(manager, _("Некорректная сумма."))
+        await manager.switch_to(BinanceOpsSG.withdraw_amount)
         return
     try:
         amount = quantize_amount(str(manager.dialog_data.get("bo_coin", "")), amount)
     except InvalidOperation:
-        manager.dialog_data["bo_notice"] = _("Некорректная сумма.")
-        await manager.switch_to(BinanceOpsSG.menu)
+        # F20 defect 3: the operator stays in the amount context (alert + re-render).
+        await notice_and_alert(manager, _("Некорректная сумма."))
+        await manager.switch_to(BinanceOpsSG.withdraw_amount)
         return
     manager.dialog_data["bo_amount"] = format(amount, "f")
     manager.dialog_data["bo_op"] = new_operation_id().hex
@@ -602,8 +714,9 @@ async def on_convert_amount(
     except InvalidOperation:
         amount = Decimal("NaN")
     if not amount.is_finite() or amount <= 0:
-        manager.dialog_data["bo_notice"] = _("Некорректная сумма.")
-        await manager.switch_to(BinanceOpsSG.menu)
+        # F20 defect 3: the operator stays in the amount context (alert + re-render).
+        await notice_and_alert(manager, _("Некорректная сумма."))
+        await manager.switch_to(BinanceOpsSG.convert_amount)
         return
     manager.dialog_data["bo_amount"] = str(amount)
     await manager.switch_to(BinanceOpsSG.convert_confirm)
@@ -729,10 +842,10 @@ def binance_ops_dialog() -> Dialog:
             Format("{text}"),
             Select(
                 Format("{item[line]}"),
-                id="bo_al_del",
+                id="bo_al_pick",
                 item_id_getter=lambda i: i["id"],
                 items="items",
-                on_click=on_allowlist_delete,
+                on_click=on_allowlist_open,
                 when="can_edit",
             ),
             SwitchTo(
@@ -745,6 +858,21 @@ def binance_ops_dialog() -> Dialog:
             state=BinanceOpsSG.allowlist,
             parse_mode=ParseMode.HTML,
             getter=allowlist_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Button(
+                Format("{btn_delete}"),
+                id="bo_al_del",
+                on_click=on_allowlist_entry_delete,
+                when="can_edit",
+            ),
+            nav_menu_row(
+                SwitchTo(Format(_("Назад")), id="bo_al_card_back", state=BinanceOpsSG.allowlist)
+            ),
+            state=BinanceOpsSG.allowlist_entry,
+            parse_mode=ParseMode.HTML,
+            getter=allowlist_entry_getter,
         ),
         Window(
             Format(_("Формат: COIN NETWORK ADDRESS LABEL [TAG]")),

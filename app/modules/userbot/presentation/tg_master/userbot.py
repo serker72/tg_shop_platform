@@ -300,17 +300,7 @@ async def tenants_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
     return {
         "text": compose(dialog_manager, _("Выберите магазин:")),
         "items": items,
-        "can_platform": snapshot.is_superuser,
     }
-
-
-async def on_platform_start(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
-    from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
-
-    if not snapshot_of(manager).is_superuser:
-        await callback.answer(_("Недостаточно прав для этого действия."), show_alert=True)
-        return
-    await manager.start(UserbotPlatformSG.menu)
 
 
 async def on_tenant(
@@ -1177,12 +1167,6 @@ def userbot_dialog() -> Dialog:
                 item_id_getter=lambda item: item[0],
                 items="items",
                 on_click=on_tenant,
-            ),
-            Button(
-                Format(_("Платформенные ключи Telegram")),
-                id="ub_platform",
-                on_click=on_platform_start,
-                when="can_platform",
             ),
             Cancel(Format(_("Назад"))),
             state=UserbotSG.tenants,

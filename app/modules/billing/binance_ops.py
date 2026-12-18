@@ -12,6 +12,7 @@ additionally enforces the withdrawal allowlist and network minimums.
 
 from __future__ import annotations
 
+import re
 from contextlib import suppress
 from datetime import datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.billing.models import BinanceOperation, WithdrawAddress
 from app.modules.billing.providers.base import ProviderError
 from app.modules.billing.providers.binance import (
+    COIN_NETWORKS,
     MEMO_REQUIRED_COINS,
     NETWORK_DECIMALS,
     WITHDRAW_STATUS_MAP,
@@ -35,6 +37,53 @@ from app.modules.logging.events import AuditEvent
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 
 _log = structlog.get_logger(__name__)
+
+
+#: Network / coin aliases typed by the operator (F20 defect 2), resolved BEFORE the
+#: ``COIN_NETWORKS`` check; the provider map stays the single source of supported pairs.
+NETWORK_ALIASES: Final[dict[str, str]] = {
+    "TRC20": "TRX",
+    "STELLAR": "XLM",
+    "ERC20": "ETH",
+    "BEP20": "BSC",
+}
+COIN_ALIASES: Final[dict[str, str]] = {"STELLAR": "XLM", "TETHER": "USDT"}
+#: Address shape per fixed network: a coarse guard against an address of ANOTHER chain
+#: (the O.3 dead end: a TRON address stored as XLM), not a checksum validation. The
+#: address is never upper-cased (base58 / EVM hex are case-sensitive).
+ADDRESS_PATTERNS: Final[dict[str, str]] = {
+    "TRX": r"^T[1-9A-HJ-NP-Za-km-z]{33}$",
+    "XLM": r"^G[A-Z2-7]{55}$",
+    "ETH": r"^0x[0-9a-fA-F]{40}$",
+    "BTC": r"^(?:[13][1-9A-HJ-NP-Za-km-z]{25,34}|bc1[a-zA-HJ-NP-Z0-9]{25,62})$",
+    "ZEC": r"^(?:t1[1-9A-HJ-NP-Za-km-z]{33}|zs1[a-zA-Z0-9]{20,60}|u1[a-zA-Z0-9]{20,60})$",
+    "ADA": r"^(?:addr1[a-z0-9]{20,60}|DdzFF[A-HJ-NP-Za-km-z1-9]{20,60})$",
+}
+
+
+def normalize_allowlist(coin: str, network: str) -> tuple[str, str]:
+    """F20 defect 2: canonical ``(coin, network)`` (aliases TRC20 -> TRX, Stellar -> XLM)
+    or a ``ValidationError`` with a stable code: ``unsupported_coin`` / ``network_mismatch``
+    (the network must be the one offered for the coin in ``COIN_NETWORKS``)."""
+    coin = COIN_ALIASES.get(coin.strip().upper(), coin.strip().upper())
+    network = NETWORK_ALIASES.get(network.strip().upper(), network.strip().upper())
+    if coin not in COIN_NETWORKS:
+        raise ValidationError(f"Unsupported coin: {coin}", code="unsupported_coin")
+    if network != COIN_NETWORKS[coin]:
+        raise ValidationError(
+            f"Network {network} is not offered for {coin}", code="network_mismatch"
+        )
+    return coin, network
+
+
+def validate_address(network: str, address: str) -> str:
+    """F20 defect 2: the address must have the shape of the fixed network
+    (``address_format``); the stripped address is returned with its case preserved."""
+    address = address.strip()
+    pattern = ADDRESS_PATTERNS.get(network)
+    if pattern is None or re.match(pattern, address) is None:
+        raise ValidationError(f"Address does not match the {network} format", code="address_format")
+    return address
 
 
 def new_operation_id() -> UUID:
@@ -131,9 +180,10 @@ class BinanceOpsService:
         label: str,
         actor: int,
     ) -> WithdrawAddress:
-        coin, network, address = coin.strip().upper(), network.strip().upper(), address.strip()
-        if not coin or not network or not address:
+        if not coin.strip() or not network.strip() or not address.strip():
             raise ValidationError("coin/network/address are required", code="invalid_address")
+        coin, network = normalize_allowlist(coin, network)
+        address = validate_address(network, address)
         row = WithdrawAddress(
             coin=coin,
             network=network,

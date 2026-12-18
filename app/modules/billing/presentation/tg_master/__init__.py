@@ -16,15 +16,17 @@ __all__ = ["BillingSG", "billing_dialog"]
 
 
 async def _open_btcpay(manager: DialogManager, tenant_id: UUID) -> None:
-    """BTCPay settings of the shop (``accounting.manage`` is re-checked in every window)."""
-    await manager.start(BillingSG.menu, data={"tenant_id": str(tenant_id)})
+    """Payment systems of the shop (``accounting.manage`` is re-checked in every window):
+    the provider choice first, then the provider parameters (F20 5b). The action id stays
+    ``t_btcpay`` as an alias (stable callback_data of the shop card)."""
+    await manager.start(BillingSG.providers, data={"tenant_id": str(tenant_id)})
 
 
 # The shop-card button of the module (BF2 P3): registered when the package is imported.
 register_tenant_card_action(
     TenantCardAction(
         id="t_btcpay",
-        label=lambda: "💳 BTCPay",
+        label=lambda: "💳 Платежные системы",
         order=20,
         permission=ACCOUNTING_MANAGE,
         open=_open_btcpay,

@@ -34,6 +34,12 @@ from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 
 pytestmark = [pytest.mark.integration, pytest.mark.req("R-III.2", "S-III.2")]
 
+#: Real-shape addresses (F20 defect 2: ``add_allowlist`` validates coin / network / address).
+BTC_ADDR_1 = "1" + "A" * 33
+BTC_ADDR_2 = "1" + "B" * 33
+XLM_ADDR = "G" + "A" * 55
+TRX_ADDR = "T" + "a" * 33
+
 
 class FakeOps:
     def __init__(self) -> None:
@@ -95,7 +101,7 @@ async def _seed_platform(maker: async_sessionmaker[AsyncSession]) -> None:
         await session.commit()
 
 
-async def _allowlist(session: AsyncSession, *, address: str = "ADDR-1") -> WithdrawAddress:
+async def _allowlist(session: AsyncSession, *, address: str = BTC_ADDR_1) -> WithdrawAddress:
     return await BinanceOpsService(session).add_allowlist(
         coin="BTC", network="BTC", address=address, address_tag=None, label="cold", actor=777
     )
@@ -134,7 +140,8 @@ async def test_non_owner_rejected_on_every_action(
     await platform_ops.on_convert_usdt(None, None, manager)
     await platform_ops.on_convert_usdc(None, None, manager)
     await platform_ops.on_allowlist_add(cast(Message, None), None, manager, "BTC BTC ADDR label")
-    await platform_ops.on_allowlist_delete(None, None, manager, str(uuid4()))
+    await platform_ops.on_allowlist_open(None, None, manager, str(uuid4()))
+    await platform_ops.on_allowlist_entry_delete(None, None, manager)
     assert fake.apply_calls == fake.redeem_calls == fake.quote_calls == 0
     async with maker() as session:
         assert await session.scalar(select(WithdrawAddress.id)) is None
@@ -171,7 +178,7 @@ async def test_withdraw_below_minimum_rejected(
                 operation_id=uuid4(),
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.0001"),
                 actor=777,
                 provider=fake,
@@ -192,7 +199,7 @@ async def test_withdraw_success_audit_no_secrets(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -208,7 +215,7 @@ async def test_withdraw_success_audit_no_secrets(
         assert row.actor_id == 777 and row.result == "success"
         assert row.payload is not None
         assert row.payload["coin"] == "BTC" and row.payload["network"] == "BTC"
-        assert row.payload["amount"] == "0.5" and row.payload["address"] == "ADDR-1"
+        assert row.payload["amount"] == "0.5" and row.payload["address"] == BTC_ADDR_1
         assert row.payload["order_id"] == str(op_id) and row.payload["status"] == "SUBMITTED"
         dumped = json.dumps([dict(r.payload or {}) for r in rows])
         assert "PLATFORM-SECRET" not in dumped and "PLATFORM-KEY" not in dumped
@@ -227,7 +234,7 @@ async def test_withdraw_provider_error_audited(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -257,7 +264,7 @@ async def test_parallel_double_submit_single_api_call(
                     operation_id=op_id,
                     coin="BTC",
                     network="BTC",
-                    address="ADDR-1",
+                    address=BTC_ADDR_1,
                     amount=Decimal("0.5"),
                     actor=777,
                     provider=fake,
@@ -374,7 +381,7 @@ async def test_refresh_withdraw_status_completed(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -436,7 +443,7 @@ async def test_withdraw_retry_after_error_found_in_history(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -450,7 +457,7 @@ async def test_withdraw_retry_after_error_found_in_history(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -474,7 +481,7 @@ async def test_withdraw_retry_after_error_not_found_reuses_same_id(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -486,7 +493,7 @@ async def test_withdraw_retry_after_error_not_found_reuses_same_id(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -502,14 +509,14 @@ async def test_xlm_without_memo_rejected_and_audited(
     async with maker() as session:
         service = BinanceOpsService(session)
         await service.add_allowlist(
-            coin="XLM", network="XLM", address="XADDR", address_tag=None, label="x", actor=777
+            coin="XLM", network="XLM", address=XLM_ADDR, address_tag=None, label="x", actor=777
         )
         with pytest.raises(DomainError) as exc:
             await service.withdraw(
                 operation_id=uuid4(),
                 coin="XLM",
                 network="XLM",
-                address="XADDR",
+                address=XLM_ADDR,
                 amount=Decimal("10"),
                 actor=777,
                 provider=fake,
@@ -599,7 +606,7 @@ async def test_status_button_refreshes_withdraw(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -633,7 +640,7 @@ async def test_allowlist_label_html_escaped(
 ) -> None:
     async with maker() as session:
         await BinanceOpsService(session).add_allowlist(
-            coin="BTC", network="BTC", address="A1", address_tag=None, label="<b>x", actor=777
+            coin="BTC", network="BTC", address=BTC_ADDR_1, address_tag=None, label="<b>x", actor=777
         )
         manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
         monkeypatch.setattr(
@@ -645,8 +652,9 @@ async def test_allowlist_label_html_escaped(
 
         monkeypatch.setattr(platform_ops, "resolve", _resolve)
         data = await platform_ops.allowlist_getter(manager)
-        assert "<b>" not in data["text"]
-        assert "&lt;b&gt;" in data["text"]
+        lines = "\n".join(i["line"] for i in data["items"])  # F20 5c: the list is the buttons
+        assert "<b>" not in lines and "<b>" not in data["text"]
+        assert "&lt;b&gt;" in lines
 
 
 async def test_refresh_status_none_is_safe(
@@ -661,7 +669,7 @@ async def test_refresh_status_none_is_safe(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -735,7 +743,7 @@ async def _seed_error_withdraw(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -760,7 +768,7 @@ async def test_parallel_retry_single_apply(
                     operation_id=op_id,
                     coin="BTC",
                     network="BTC",
-                    address="ADDR-1",
+                    address=BTC_ADDR_1,
                     amount=Decimal("0.5"),
                     actor=777,
                     provider=fake,
@@ -796,7 +804,7 @@ async def test_retrying_lease_fresh_blocks_stale_reclaims(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -816,7 +824,7 @@ async def test_retrying_lease_fresh_blocks_stale_reclaims(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -843,7 +851,7 @@ async def test_retry_revalidates_allowlist(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -871,7 +879,7 @@ async def test_unreconciled_guard_logs_warning(
                     operation_id=uuid4(),
                     coin="BTC",
                     network="BTC",
-                    address="ADDR-1",
+                    address=BTC_ADDR_1,
                     amount=Decimal("0.5"),
                     actor=777,
                     provider=fake,
@@ -881,7 +889,7 @@ async def test_unreconciled_guard_logs_warning(
     assert events and events[0]["order_id"] == str(op_id)
     assert events[0]["coin"] == "BTC"
     assert events[0]["network"] == "BTC"
-    assert events[0]["address"] == "ADDR-1"
+    assert events[0]["address"] == BTC_ADDR_1
 
 
 async def test_new_uuid_guard_reconciles_previous_error(
@@ -900,7 +908,7 @@ async def test_new_uuid_guard_reconciles_previous_error(
                 operation_id=new_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -921,7 +929,7 @@ async def test_new_uuid_guard_reconciles_previous_error(
             operation_id=new_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -935,7 +943,7 @@ async def test_new_uuid_guard_reconciles_previous_error(
             operation_id=another_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -960,7 +968,7 @@ async def test_new_uuid_guard_reconciles_previous_error(
                 operation_id=third_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1104,7 +1112,7 @@ async def test_withdraw_quantized_before_register(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.123456789"),
             actor=777,
             provider=fake,
@@ -1130,7 +1138,7 @@ async def test_refresh_rejected_audited_as_error(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1160,7 +1168,7 @@ async def test_new_uuid_blocked_while_created_in_flight(
             BinanceOperation(
                 id=uuid4(),
                 op_type="withdraw",
-                params={"coin": "BTC", "network": "BTC", "address": "ADDR-1", "amount": "0.5"},
+                params={"coin": "BTC", "network": "BTC", "address": BTC_ADDR_1, "amount": "0.5"},
                 status="CREATED",
                 actor_id="777",
             )
@@ -1173,7 +1181,7 @@ async def test_new_uuid_blocked_while_created_in_flight(
                 operation_id=new_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1208,7 +1216,7 @@ async def test_new_uuid_blocked_while_fresh_retrying(
                 operation_id=new_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1241,7 +1249,7 @@ async def test_stale_retrying_retired_allows_new_uuid(
             operation_id=new_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1265,7 +1273,12 @@ async def test_retry_tag_mismatch_refused(
         service = BinanceOpsService(session)
         await service.delete_allowlist(row.id, actor=777)
         await service.add_allowlist(
-            coin="BTC", network="BTC", address="ADDR-1", address_tag="NEWMEMO", label="x", actor=777
+            coin="BTC",
+            network="BTC",
+            address=BTC_ADDR_1,
+            address_tag="NEWMEMO",
+            label="x",
+            actor=777,
         )
     calls_before = fake.apply_calls
     async with maker() as session:
@@ -1274,7 +1287,7 @@ async def test_retry_tag_mismatch_refused(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1309,7 +1322,7 @@ async def test_retry_invalid_amount_released_and_audited(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1545,7 +1558,7 @@ async def test_history_garbage_status_is_unknown(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1613,7 +1626,7 @@ async def test_stale_worker_retry_finish_is_fenced(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=_StaleFound(),
@@ -1640,7 +1653,7 @@ async def test_stale_worker_retry_finish_is_fenced(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=_StaleError(),
@@ -1688,7 +1701,7 @@ async def test_stale_worker_release_in_error_is_fenced(
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=_StaleRelease(),
@@ -1720,7 +1733,7 @@ async def test_ui_reclaim_stale_retrying_restores_stored_params(
     async with maker() as session:
         entry = await session.scalar(select(WithdrawAddress))
         assert entry is not None
-        other = await _allowlist(session, address="ADDR-2")
+        other = await _allowlist(session, address=BTC_ADDR_2)
         platform_service = BinancePlatformService(session)
         manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
         monkeypatch.setattr(
@@ -1860,7 +1873,7 @@ async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[Async
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1878,19 +1891,19 @@ async def test_guard_marker_skips_repeat_history(maker: async_sessionmaker[Async
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
         )
     assert fake.history_calls == 1  # marked ERROR: no repeat history call
     async with maker() as session:
-        await _allowlist(session, address="ADDR-2")
+        await _allowlist(session, address=BTC_ADDR_2)
         await BinanceOpsService(session).withdraw(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-2",
+            address=BTC_ADDR_2,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1916,7 +1929,7 @@ async def test_reclaim_clears_empty_marker(maker: async_sessionmaker[AsyncSessio
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1935,7 +1948,7 @@ async def test_reclaim_clears_empty_marker(maker: async_sessionmaker[AsyncSessio
                 operation_id=op_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -1951,7 +1964,7 @@ async def test_reclaim_clears_empty_marker(maker: async_sessionmaker[AsyncSessio
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -1990,7 +2003,7 @@ async def test_stale_worker_cannot_clobber_fresh_claim(
             operation_id=op_id,
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=_W1Stale(),
@@ -2028,7 +2041,7 @@ async def test_guard_marker_write_is_fenced(maker: async_sessionmaker[AsyncSessi
                 operation_id=new_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=_ReclaimDuringHistory(),
@@ -2070,7 +2083,7 @@ async def test_retire_noop_blocks_new_uuid(maker: async_sessionmaker[AsyncSessio
                 operation_id=new_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=_RefreshDuringHistory(),
@@ -2099,7 +2112,7 @@ async def test_immature_marker_reconciles_again(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -2167,7 +2180,7 @@ async def test_marker_maturity_frozen_at_check(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -2188,7 +2201,7 @@ async def test_marker_maturity_frozen_at_check(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -2202,7 +2215,7 @@ async def test_marker_maturity_frozen_at_check(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -2225,7 +2238,7 @@ async def test_hisrec_lag_hole_reconciles_before_second_payout(
             operation_id=uuid4(),
             coin="BTC",
             network="BTC",
-            address="ADDR-1",
+            address=BTC_ADDR_1,
             amount=Decimal("0.5"),
             actor=777,
             provider=fake,
@@ -2245,7 +2258,7 @@ async def test_hisrec_lag_hole_reconciles_before_second_payout(
                 operation_id=second_id,
                 coin="BTC",
                 network="BTC",
-                address="ADDR-1",
+                address=BTC_ADDR_1,
                 amount=Decimal("0.5"),
                 actor=777,
                 provider=fake,
@@ -2255,3 +2268,90 @@ async def test_hisrec_lag_hole_reconciles_before_second_payout(
         prev = await session.get(BinanceOperation, op_id)
         assert prev is not None and prev.status == "COMPLETED"
     assert fake.history_calls == calls_before + 1
+
+
+# --- F20 (task-02): allowlist validation, visible refusals, address card, coin filter ---------
+
+
+async def test_f20_allowlist_add_validates_coin_network_and_address(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """R8 (S5): aliases normalise to the canonical pair; a wrong network, an unsupported coin and
+    a foreign-chain address (the O.3 dead end: a TRON address typed as XLM) are refused BEFORE any
+    row; the stored pair is the canonical one."""
+    base: dict[str, Any] = {"address_tag": None, "label": "x", "actor": 777}
+    async with maker() as session:
+        service = BinanceOpsService(session)
+        with pytest.raises(ValidationError) as wrong_network:
+            await service.add_allowlist(coin="XLM", network="TRX", address=XLM_ADDR, **base)
+        assert wrong_network.value.code == "network_mismatch"
+        with pytest.raises(ValidationError) as unknown_coin:
+            await service.add_allowlist(coin="DOGE", network="DOGE", address=BTC_ADDR_1, **base)
+        assert unknown_coin.value.code == "unsupported_coin"
+        with pytest.raises(ValidationError) as foreign_chain:
+            await service.add_allowlist(coin="XLM", network="XLM", address=BTC_ADDR_1, **base)
+        assert foreign_chain.value.code == "address_format"
+        with pytest.raises(ValidationError) as tron_as_xlm:
+            await service.add_allowlist(coin="XLM", network="XLM", address=TRX_ADDR, **base)
+        assert tron_as_xlm.value.code == "address_format"
+        assert await session.scalar(select(WithdrawAddress.id)) is None
+        row = await service.add_allowlist(coin="usdt", network="TRC20", address=TRX_ADDR, **base)
+        assert (row.coin, row.network, row.address) == ("USDT", "TRX", TRX_ADDR)
+    async with maker() as session:
+        stored = (await session.scalars(select(WithdrawAddress))).all()
+        assert [(r.coin, r.network, r.address) for r in stored] == [("USDT", "TRX", TRX_ADDR)]
+
+
+async def test_f20_allowlist_dialog_refusal_stays_in_window(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R7/R9 (S5): a duplicate address is refused with the notice kept in the allowlist window;
+    a click opens the address card and «Удалить» of the card deletes it; the withdraw coin list
+    offers only the coins having an address (full names); a bad amount stays in its window."""
+    async with maker() as session:
+        row = await _allowlist(session)
+        row_id = row.id  # captured before the duplicate rollback below
+        manager = SimpleNamespace(dialog_data={}, switch_to=AsyncMock(), start_data={})
+        monkeypatch.setattr(
+            platform_ops, "snapshot_of", lambda m: SimpleNamespace(is_superuser=True)
+        )
+        monkeypatch.setattr(platform_ops, "actor_id", lambda m: 777)
+
+        async def _resolve(m: Any, cls: Any) -> Any:
+            return BinanceOpsService(session)
+
+        monkeypatch.setattr(platform_ops, "resolve", _resolve)
+        await platform_ops.on_allowlist_add(
+            cast(Message, None), None, manager, f"BTC BTC {BTC_ADDR_1} dup"
+        )
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.allowlist)
+        data = await platform_ops.allowlist_getter(manager)
+        assert "Адрес уже в allowlist." in data["text"]
+        assert BTC_ADDR_1 not in data["text"]  # the list lives in the buttons only
+        await platform_ops.on_allowlist_add(cast(Message, None), None, manager, "BTC BTC")
+        data = await platform_ops.allowlist_getter(manager)
+        assert "Формат: COIN NETWORK ADDRESS LABEL [TAG]" in data["text"]
+        # TP-2: the success of a text input is a notice of the list window
+        await platform_ops.on_allowlist_add(
+            cast(Message, None), None, manager, f"BTC BTC {BTC_ADDR_2} second"
+        )
+        data = await platform_ops.allowlist_getter(manager)
+        assert "Адрес добавлен в allowlist." in data["text"]
+        # the address card: a click opens it, «Удалить» is a separate deliberate step
+        await platform_ops.on_allowlist_open(None, None, manager, str(row_id))
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.allowlist_entry)
+        assert await session.scalar(select(WithdrawAddress.id)) is not None
+        card = await platform_ops.allowlist_entry_getter(manager)
+        assert BTC_ADDR_1 in card["text"] and card["can_edit"] is True
+        # withdraw: only the coins with an allowlist address, full names
+        data = await platform_ops.withdraw_coin_getter(manager)
+        assert [i["id"] for i in data["items"]] == ["BTC"]
+        assert data["items"][0]["line"] == "BTC"
+        await platform_ops.on_withdraw_coin(None, None, manager, "BTC")
+        await platform_ops.on_withdraw_amount(cast(Message, None), None, manager, "abc")
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.withdraw_amount)
+        await platform_ops.on_allowlist_entry_delete(None, None, manager)
+        manager.switch_to.assert_awaited_with(BinanceOpsSG.allowlist)
+    async with maker() as session:
+        remaining = (await session.scalars(select(WithdrawAddress.address))).all()
+        assert remaining == [BTC_ADDR_2]  # only the card-deleted first address is gone

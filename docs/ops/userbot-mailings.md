@@ -59,7 +59,7 @@ user-аккаунта прямо не запрещена ToS, но спам/фlo
    Telegram-side `log_out` (best effort), затем `revoke_session`: tombstone,
    задания PAUSED, прокси → QUARANTINE (без автоактивации).
 
-Платформенные `api_id`/`api_hash` (только суперадмин): «Внешние группы» →
+Платформенные `api_id`/`api_hash` (только суперадмин): «Настройки» →
 «Платформенные ключи Telegram»; api_hash вводится сообщением (удаляется),
 хранится шифрованным. Смена ключей — без audit-записи, единообразно с
 Binance-ключами (`PlatformPaymentSettings.upsert`); аудит есть только у смены

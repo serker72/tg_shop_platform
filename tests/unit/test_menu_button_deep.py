@@ -167,11 +167,9 @@ async def test_deep_binance_ops_withdraw_confirm_resets(monkeypatch: pytest.Monk
     await _patch_platform_menu(monkeypatch)
     env = Env(SUPER)
     await env.start()
-    await env.press("Настройки")
-    await env.press(".*Binance.*", regex=True)
-    await env.press("Операции")
+    await env.press("Операции")  # IA menu A (F20): top-level superuser section
     await env.press("Вывод")
-    await env.press(f".*{coin} \\(.*", regex=True)
+    await env.press(f"{coin} {COIN_NETWORKS[coin]}")  # full name, allowlist-filtered
     await env.press(".*addr1.*", regex=True)
     await env.send("1")  # BinanceOpsSG.withdraw_confirm
     assert "В меню" in env.buttons()

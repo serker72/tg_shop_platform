@@ -23,6 +23,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 from app.entrypoints.master_bot.texts import Texts
 from app.modules.billing.presentation.tg_master import BillingSG, billing_dialog
+from app.modules.billing.presentation.tg_master.states import BinanceOpsSG
 from app.modules.bot_manager.presentation.tg_master import bots_dialog
 from app.modules.bot_manager.presentation.tg_master.proxies import proxies_dialog
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG, ProxiesSG
@@ -78,9 +79,14 @@ SECTION_PERMISSIONS: Final[dict[str, tuple[str, ...]]] = {
     "logs": (LOGS_VIEW,),
     "proxies": (PROXIES_MANAGE,),
     "userbot": (SETTINGS_MANAGE,),
+    # IA menu A (F20, 17.12): Owner-only operations (withdraw / redeem / convert /
+    # allowlist) is a separate top-level superuser section; no permission slug.
+    "ops": (),
 }
 MENU_PERMISSIONS: Final = frozenset(s for slugs in SECTION_PERMISSIONS.values() for s in slugs)
 _SHOP_SECTIONS: Final = frozenset({"shops"})
+#: Sections gated by ``is_superuser`` only (the server-side gate of the Binance dialogs).
+_SUPERUSER_SECTIONS: Final = frozenset({"ops"})
 #: Sections that already have a dialog (the rest answer "in progress").
 _SECTION_DIALOGS: Final[dict[str, State]] = {
     "shops": TenantsSG.list,
@@ -90,6 +96,7 @@ _SECTION_DIALOGS: Final[dict[str, State]] = {
     "logs": LogsSG.list,
     "proxies": ProxiesSG.types,
     "userbot": UserbotSG.tenants,
+    "ops": BinanceOpsSG.menu,
 }
 
 
@@ -100,6 +107,9 @@ class MainMenu(StatesGroup):
 def visible_sections(snapshot: PermissionSnapshot) -> dict[str, bool]:
     result = {}
     for section, slugs in SECTION_PERMISSIONS.items():
+        if section in _SUPERUSER_SECTIONS:
+            result[section] = bool(snapshot.is_superuser)
+            continue
         allowed = any(snapshot.decide(slug).allowed for slug in slugs)
         if section in _SHOP_SECTIONS and snapshot.tenants:
             allowed = True
@@ -121,6 +131,7 @@ async def main_menu_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict
         btn_logs=Texts.btn_logs(),
         btn_proxies=_("Прокси"),
         btn_userbot=_("Внешние группы"),
+        btn_ops=_("Операции"),
         btn_timezone=_("Мой часовой пояс"),
         can_timezone=has_panel_access(snapshot),
     )

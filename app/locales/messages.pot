@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-18 21:38+0300\n"
+"POT-Creation-Date: 2026-12-18 21:59+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -59,7 +59,10 @@ msgstr ""
 msgid "Allowlist"
 msgstr ""
 
-msgid "Allowlist пуст."
+msgid "Allowlist пуст. Добавьте адрес кнопкой ниже — без него вывод недоступен."
+msgstr ""
+
+msgid "Allowlist — вывод возможен только на эти адресы:"
 msgstr ""
 
 msgid "BTCPay не настроен. Заполните URL, Store ID и API-ключ."
@@ -119,6 +122,10 @@ msgid "Memo (обязательно): {memo}\n"
 msgstr ""
 
 msgid "Memo/tag адреса изменился с момента операции. Создайте новую операцию."
+msgstr ""
+
+#, python-brace-format
+msgid "Memo/tag: {tag}"
 msgstr ""
 
 msgid "Redeem"
@@ -237,13 +244,27 @@ msgid ""
 "сессия."
 msgstr ""
 
+msgid "Адрес allowlist:"
+msgstr ""
+
 msgid "Адрес вывода (только allowlist):"
+msgstr ""
+
+msgid "Адрес добавлен в allowlist."
 msgstr ""
 
 msgid "Адрес не входит в allowlist."
 msgstr ""
 
 msgid "Адрес не найден в allowlist."
+msgstr ""
+
+msgid ""
+"Адрес не соответствует формату сети (TRON — T…, Stellar — G…, EVM — 0x…)."
+" Проверьте адрес и сеть."
+msgstr ""
+
+msgid "Адрес удалён из allowlist."
 msgstr ""
 
 msgid "Адрес уже в allowlist."
@@ -1000,6 +1021,9 @@ msgstr ""
 msgid "Контекст операции потерян, начните заново."
 msgstr ""
 
+msgid "Контекст операции потерян. Выберите адрес заново."
+msgstr ""
+
 msgid "Копировать в подкатегории"
 msgstr ""
 
@@ -1034,6 +1058,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Курс RUB (за 1 USD): {rate}"
+msgstr ""
+
+msgid "Курс сохранён."
 msgstr ""
 
 msgid "Лог-канал не настроен — сначала задайте chat_id."
@@ -1132,6 +1159,10 @@ msgstr ""
 msgid "Медиа потеряно, загрузите снова."
 msgstr ""
 
+#, python-brace-format
+msgid "Метка: {label}"
+msgstr ""
+
 msgid "Модератор"
 msgstr ""
 
@@ -1153,6 +1184,10 @@ msgid "Мой часовой пояс"
 msgstr ""
 
 msgid "Монета вывода:"
+msgstr ""
+
+#, python-brace-format
+msgid "Монета не поддерживается. Доступны: {coins}."
 msgstr ""
 
 msgid "На карантине"
@@ -1409,6 +1444,11 @@ msgid "Нет"
 msgstr ""
 
 msgid "Нет адресов в allowlist для этой монеты/сети."
+msgstr ""
+
+msgid ""
+"Нет адресов в allowlist. Добавьте адрес в allowlist, затем выберите "
+"монету."
 msgstr ""
 
 msgid "Нет в наличии"
@@ -1730,6 +1770,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Персональные права сотрудника {id}"
+msgstr ""
+
+msgid "Платежные системы магазина (выберите провайдера):"
 msgstr ""
 
 msgid "Платформенные api_id/api_hash не настроены (суперадмин)."
@@ -2249,6 +2292,10 @@ msgid "Сессия недоступна."
 msgstr ""
 
 msgid "Сессия отозвана, прокси в карантине."
+msgstr ""
+
+#, python-brace-format
+msgid "Сеть не соответствует монете. Доступны пары: {pairs}."
 msgstr ""
 
 msgid "Системная роль: набор прав только для просмотра."

@@ -21,13 +21,15 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 from app.modules.billing.presentation.tg_master.states import (
     AdjustmentSG,
-    BinanceOpsSG,
     BinancePlatformSG,
 )
 from app.modules.billing.topup import BinancePlatformService
 from app.modules.iam.presentation.tg_master.common import snapshot_of
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
+    answer_alert,
+    compose,
+    notice_and_alert,
     resolve,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -53,6 +55,8 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     service = await resolve(dialog_manager, BinancePlatformService)
     row = await service.get()
     if row is None:
+        # review TP-C: a refusal of «Включить» (no row) is not re-shown after the keys are saved.
+        dialog_manager.dialog_data.pop("binance_error", None)
         return {
             "text": _("Binance (платформа) не настроен. Заполните API key и API secret."),
             "can_edit": True,
@@ -74,7 +78,9 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     if notice:
         lines.append(str(notice))
     return {
-        "text": "\n".join(lines),
+        # review TP-6: a pending notice of the shared helpers (a success of a text input) is
+        # shown once here and never leaks into a later window of this dialog.
+        "text": compose(dialog_manager, "\n".join(lines)),
         "can_edit": True,
         "toggle": _("Выключить") if row.is_enabled else _("Включить"),
     }
@@ -124,14 +130,16 @@ async def _on_rate(message: Message, manager: DialogManager, currency: str, valu
     except InvalidOperation:
         rate = Decimal("NaN")
     if not rate.is_finite() or rate <= 0:
-        manager.dialog_data["binance_error"] = _(
-            "Некорректный курс: нужно конечное число больше нуля."
-        )
+        # F20 note 4: a refusal is a modal alert, not the last line of the status text.
+        refusal = _("Некорректный курс: нужно конечное число больше нуля.")
+        manager.dialog_data["binance_error"] = refusal
+        await answer_alert(manager, refusal)  # the window text keeps the status-line copy
         await manager.switch_to(BinancePlatformSG.menu)
         return
     service = await resolve(manager, BinancePlatformService)
     await service.set_fiat_rate(currency, rate, actor=actor_id(manager))
     manager.dialog_data.pop("binance_error", None)
+    await notice_and_alert(manager, _("Курс сохранён."), alert=False)  # review TP-2
     await manager.switch_to(BinancePlatformSG.menu)
 
 
@@ -149,12 +157,14 @@ async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
     service = await resolve(manager, BinancePlatformService)
     row = await service.get()
     if row is None or (not row.is_enabled and (not row.api_key or not row.api_secret)):
-        manager.dialog_data["binance_error"] = _(
-            "Binance не настроен: заполните API key и API secret."
-        )
+        # F20 note 4: «Включить» without keys is refused with an alert (F5/F6 convention).
+        refusal = _("Binance не настроен: заполните API key и API secret.")
+        manager.dialog_data["binance_error"] = refusal
+        await answer_alert(manager, refusal)  # the window text keeps the status-line copy
         return
     manager.dialog_data.pop("binance_error", None)
     await service.upsert(is_enabled=not row.is_enabled)
+    await notice_and_alert(manager, _("Готово."), alert=False)
 
 
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
@@ -201,7 +211,7 @@ def binance_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
                 Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
-                Start(Format(_("Операции")), id="bp_ops", state=BinanceOpsSG.menu, when="can_edit"),
+                # IA menu A (F20): «Операции» is a top-level superuser section of the main menu.
                 Start(
                     Format(_("Корректировка баланса")),
                     id="bp_adj",

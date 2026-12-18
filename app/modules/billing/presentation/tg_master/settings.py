@@ -251,8 +251,36 @@ async def on_toggle(callback: Any, widget: Any, manager: DialogManager) -> None:
 
 
 async def _back_to_tenant(callback: Any, widget: Any, manager: DialogManager) -> None:
-    """«Назад» of the billing menu: back to the shop card (the Start caller)."""
+    """«Назад» of the provider list: back to the shop card (the Start caller)."""
     await manager.done()
+
+
+async def providers_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    """F20 5b: the intermediate choice of the payment system, its state on the same line."""
+    labels = {f"prov_{provider}": label for provider, label in _PROVIDER_LABELS.items()}
+    tenant_id = _tenant_id(dialog_manager)
+    if not _allowed(dialog_manager, tenant_id) or tenant_id is None:
+        return {"text": _("Недостаточно прав для этого действия."), "can_edit": False, **labels}
+    service = await resolve(dialog_manager, PaymentSettingsService)
+    lines = [_("Платежные системы магазина (выберите провайдера):")]
+    for provider in _PROVIDERS:
+        row = await service.get(tenant_id, provider)
+        if row is None:
+            state = _("не настроен")
+        else:
+            state = _("включён") if row.is_enabled else _("выключен")
+        lines.append(f"{_PROVIDER_LABELS[provider]}: {state}")
+    return {"text": "\n".join(lines), "can_edit": True, **labels}
+
+
+def _pick_provider(provider: str) -> Any:
+    """Button of the provider list: selects the tab and opens the parameters window."""
+
+    async def on_click(callback: Any, widget: Any, manager: DialogManager) -> None:
+        await _switch_provider(manager, provider)
+        await manager.switch_to(BillingSG.menu)
+
+    return on_click
 
 
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
@@ -269,6 +297,24 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
 def billing_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
     return Dialog(
+        Window(
+            Format("{text}"),
+            Column(
+                *(
+                    Button(
+                        Format(f"{{prov_{provider}}}"),
+                        id=f"b_pick_{provider}",
+                        on_click=_pick_provider(provider),
+                        when="can_edit",
+                    )
+                    for provider in _PROVIDERS
+                )
+            ),
+            nav_menu_row(Button(Format(_("Назад")), id="b_prov_back", on_click=_back_to_tenant)),
+            state=BillingSG.providers,
+            parse_mode=ParseMode.HTML,
+            getter=providers_getter,
+        ),
         Window(
             Format("{text}"),
             Column(
@@ -313,7 +359,8 @@ def billing_dialog() -> Dialog:
                 ),
                 Button(Format("{toggle}"), id="b_toggle", on_click=on_toggle, when="can_edit"),
             ),
-            nav_menu_row(Button(Format(_("Назад")), id="b_back", on_click=_back_to_tenant)),
+            # F20 5b: «Назад» of the parameters -> the provider list, not the shop card.
+            nav_menu_row(SwitchTo(Format(_("Назад")), id="b_back", state=BillingSG.providers)),
             state=BillingSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
