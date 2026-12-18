@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -42,21 +41,6 @@ from app.shared_kernel.domain.storage import (
 from tests.integration.conftest import ALEMBIC_INI, Query
 
 pytestmark = pytest.mark.integration
-
-
-class _Factory:
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-
-    @asynccontextmanager
-    async def _cm(self) -> Any:
-        yield self._session
-
-    def __call__(self) -> Any:
-        return self._cm()
-
-    def begin(self) -> Any:
-        return self._cm()
 
 
 async def _seed_order(
@@ -130,7 +114,7 @@ def _fake_bot() -> Any:
 
 
 async def test_redelivery_batch_limit_knob_limits_pass(
-    session: AsyncSession, settings: Any
+    session_factory: Any, session: AsyncSession, settings: Any
 ) -> None:
     """W5 п.16б: settings.orders.redelivery_batch_limit caps the pass throughput
     (two eligible orders, knob=1 -> exactly one delivered, one untouched)."""
@@ -143,7 +127,7 @@ async def test_redelivery_batch_limit_knob_limits_pass(
         update={"orders": settings.orders.model_copy(update={"redelivery_batch_limit": 1})}
     )
     delivered = await orders_tasks.redeliver_orders(
-        cast(Any, _Factory(session)),
+        cast(Any, session_factory),
         storage=storage,
         settings=knob,
         bot_factory=lambda _t, _p: bot,
@@ -153,18 +137,20 @@ async def test_redelivery_batch_limit_knob_limits_pass(
     assert sorted(attempts) == [0, 1]
 
 
-async def _run(session: AsyncSession, storage: Any, bot: Any) -> int:
+async def _run(session_factory: Any, storage: Any, bot: Any) -> int:
     return await orders_tasks.redeliver_orders(
-        cast(Any, _Factory(session)), storage=storage, bot_factory=lambda _t, _p: bot
+        cast(Any, session_factory), storage=storage, bot_factory=lambda _t, _p: bot
     )
 
 
-async def test_redeliver_delivers_and_marks_delivered_at(session: AsyncSession) -> None:
+async def test_redeliver_delivers_and_marks_delivered_at(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
     bot = _fake_bot()
-    assert await _run(session, storage, bot) == 1
+    assert await _run(session_factory, storage, bot) == 1
     order = await session.get(Order, seed.order_id)
     assert order is not None
     assert order.delivered_at is not None
@@ -174,10 +160,12 @@ async def test_redeliver_delivers_and_marks_delivered_at(session: AsyncSession) 
     assert bot.session.close.await_count == 1
 
 
-async def test_grace_window_excludes_fresh_orders(session: AsyncSession) -> None:
+async def test_grace_window_excludes_fresh_orders(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session, age_seconds=60)
     bot = _fake_bot()
-    assert await _run(session, AsyncMock(), bot) == 0
+    assert await _run(session_factory, AsyncMock(), bot) == 0
     order = await session.get(Order, seed.order_id)
     assert order is not None
     assert order.delivered_at is None
@@ -185,19 +173,23 @@ async def test_grace_window_excludes_fresh_orders(session: AsyncSession) -> None
     bot.send_photo.assert_not_awaited()
 
 
-async def test_attempt_cap_excludes_exhausted_orders(session: AsyncSession) -> None:
+async def test_attempt_cap_excludes_exhausted_orders(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session, attempts=orders_tasks.REDELIVERY_MAX_ATTEMPTS)
-    assert await _run(session, AsyncMock(), _fake_bot()) == 0
+    assert await _run(session_factory, AsyncMock(), _fake_bot()) == 0
     order = await session.get(Order, seed.order_id)
     assert order is not None
     assert order.delivered_at is None
     assert order.delivery_attempts == orders_tasks.REDELIVERY_MAX_ATTEMPTS
 
 
-async def test_already_delivered_orders_are_not_scanned(session: AsyncSession) -> None:
+async def test_already_delivered_orders_are_not_scanned(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session, delivered=True)
     bot = _fake_bot()
-    assert await _run(session, AsyncMock(), bot) == 0
+    assert await _run(session_factory, AsyncMock(), bot) == 0
     bot.send_photo.assert_not_awaited()
     order = await session.get(Order, seed.order_id)
     assert order is not None
@@ -205,6 +197,7 @@ async def test_already_delivered_orders_are_not_scanned(session: AsyncSession) -
 
 
 async def test_permanent_file_failure_marks_delivered_with_error_log(
+    session_factory: Any,
     session: AsyncSession,
 ) -> None:
     """fix-1: a missing object skips the file; no transient left -> delivered + error log."""
@@ -213,7 +206,7 @@ async def test_permanent_file_failure_marks_delivered_with_error_log(
     storage.get.side_effect = StorageObjectNotFoundError("gone")
     bot = _fake_bot()
     with capture_logs() as logs:
-        assert await _run(session, storage, bot) == 1
+        assert await _run(session_factory, storage, bot) == 1
     order = await session.get(Order, seed.order_id)
     assert order is not None
     assert order.delivered_at is not None
@@ -223,14 +216,16 @@ async def test_permanent_file_failure_marks_delivered_with_error_log(
     assert errors and errors[0]["order_id"] == str(seed.order_id)
 
 
-async def test_cap_reached_logs_error_with_order_id(session: AsyncSession) -> None:
+async def test_cap_reached_logs_error_with_order_id(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session, attempts=orders_tasks.REDELIVERY_MAX_ATTEMPTS - 1)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
     bot = _fake_bot()
     bot.send_photo.side_effect = TelegramAPIError(Mock(), "telegram down")
     with capture_logs() as logs:
-        assert await _run(session, storage, bot) == 0
+        assert await _run(session_factory, storage, bot) == 0
     errors = [entry for entry in logs if entry["event"] == "order_redelivery_attempts_exhausted"]
     assert errors and errors[0]["order_id"] == str(seed.order_id)
     order = await session.get(Order, seed.order_id)
@@ -248,7 +243,7 @@ async def test_scan_statement_uses_partial_index_predicate(session: AsyncSession
 
 
 async def test_retry_after_over_threshold_fails_without_sleep(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """fix-1: a big RetryAfter is a pass failure, never a sleep (mailings policy)."""
     seed = await _seed_order(session)
@@ -262,7 +257,7 @@ async def test_retry_after_over_threshold_fails_without_sleep(
         message="flood",
         retry_after=orders_tasks.REDELIVERY_RETRY_AFTER_MAX_SECONDS + 10,
     )
-    assert await _run(session, storage, bot) == 0
+    assert await _run(session_factory, storage, bot) == 0
     sleep.assert_not_awaited()
     assert bot.send_photo.await_count == 1
     order = await session.get(Order, seed.order_id)
@@ -272,7 +267,7 @@ async def test_retry_after_over_threshold_fails_without_sleep(
 
 
 async def test_retry_after_within_threshold_sleeps_and_retries(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed_order(session)
     storage = AsyncMock()
@@ -284,7 +279,7 @@ async def test_retry_after_within_threshold_sleeps_and_retries(
         TelegramRetryAfter(method=SendMessage(chat_id=1, text="x"), message="flood", retry_after=1),
         SimpleNamespace(photo=[SimpleNamespace(file_id="F")]),
     ]
-    assert await _run(session, storage, bot) == 1
+    assert await _run(session_factory, storage, bot) == 1
     sleep.assert_awaited_once_with(1)
     order = await session.get(Order, seed.order_id)
     assert order is not None
@@ -293,6 +288,7 @@ async def test_retry_after_within_threshold_sleeps_and_retries(
 
 
 async def test_transient_storage_unavailable_does_not_burn_attempt(
+    session_factory: Any,
     session: AsyncSession,
 ) -> None:
     """fix-1: no Telegram send happened -> attempts stay 0, the order stays in the scan."""
@@ -300,7 +296,7 @@ async def test_transient_storage_unavailable_does_not_burn_attempt(
     storage = AsyncMock()
     storage.get.side_effect = StorageUnavailableError("down")
     bot = _fake_bot()
-    assert await _run(session, storage, bot) == 0
+    assert await _run(session_factory, storage, bot) == 0
     bot.send_photo.assert_not_awaited()
     order = await session.get(Order, seed.order_id)
     assert order is not None
@@ -312,31 +308,36 @@ async def test_transient_storage_unavailable_does_not_burn_attempt(
     assert seed.order_id in [row.id for row in rows]
 
 
-async def test_inactive_bot_skips_without_burn_then_reactivates(session: AsyncSession) -> None:
+async def test_inactive_bot_skips_without_burn_then_reactivates(
+    session_factory: Any, session: AsyncSession
+) -> None:
     seed = await _seed_order(session, bot_active=False)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
     bot = _fake_bot()
-    assert await _run(session, storage, bot) == 0
+    assert await _run(session_factory, storage, bot) == 0
     order = await session.get(Order, seed.order_id)
     assert order is not None
     assert order.delivery_attempts == 0
     assert order.delivered_at is None
     seed.bot.is_active = True
     await session.flush()
-    assert await _run(session, storage, bot) == 1
-    order = await session.get(Order, seed.order_id)
+    assert await _run(session_factory, storage, bot) == 1
+    # TP-W2: the task commits through its own session - reload the identity-mapped row.
+    order = await session.get(Order, seed.order_id, populate_existing=True)
     assert order is not None
     assert order.delivery_attempts == 1
     assert order.delivered_at is not None
 
 
-async def test_already_delivered_deliver_order_returns_false(session: AsyncSession) -> None:
+async def test_already_delivered_deliver_order_returns_false(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """fix-1: the done-metric is not inflated by an already-delivered row."""
     seed = await _seed_order(session, delivered=True)
     storage = AsyncMock()
     result = await orders_tasks.deliver_order(
-        cast(Any, _Factory(session)),
+        cast(Any, session_factory),
         seed.order_id,
         storage=storage,
         bot_factory=lambda _t, _p: _fake_bot(),
@@ -385,14 +386,16 @@ async def test_concurrent_deliver_order_increments_atomically(clean_db: AsyncEng
     assert order.delivered_at is not None
 
 
-async def test_skip_marker_lets_tail_advance(session: AsyncSession, redis_client: Any) -> None:
+async def test_skip_marker_lets_tail_advance(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     """fix-2: a stuck head (inactive bots) is marked and never starves the tail."""
     skipped = [await _seed_order(session, bot_active=False, age_seconds=700 + i) for i in range(6)]
     tail = await _seed_order(session, age_seconds=600)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
     bot = _fake_bot()
-    factory = cast(Any, _Factory(session))
+    factory = cast(Any, session_factory)
     # pass 1: the batch fills with the 6 unmarked head orders -> all skip + mark
     assert (
         await orders_tasks.redeliver_orders(
@@ -418,14 +421,14 @@ async def test_skip_marker_lets_tail_advance(session: AsyncSession, redis_client
 
 
 async def test_zero_send_transient_gets_skip_marker(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """fix-2: a transient abort before the first send is deprioritized like a skip."""
     seed = await _seed_order(session)
     storage = AsyncMock()
     storage.get.side_effect = StorageUnavailableError("down")
     await orders_tasks.redeliver_orders(
-        cast(Any, _Factory(session)),
+        cast(Any, session_factory),
         storage=storage,
         bot_factory=lambda _t, _p: _fake_bot(),
         redis=redis_client,

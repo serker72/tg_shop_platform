@@ -7,7 +7,6 @@ runs on the real test Redis (DB15), including the fail-closed path.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -64,21 +63,6 @@ class FakeProvider:
         )
 
 
-class _Factory:
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-
-    @asynccontextmanager
-    async def _cm(self) -> Any:
-        yield self._session
-
-    def __call__(self) -> Any:
-        return self._cm()
-
-    def begin(self) -> Any:
-        return self._cm()
-
-
 async def _seed(
     session: AsyncSession,
     *,
@@ -110,9 +94,10 @@ async def _seed(
     return SimpleNamespace(tenant_id=tenant.id, customer_id=customer.id)
 
 
-def _dispatcher(session: AsyncSession, redis: Any = None) -> Dispatcher:
+def _dispatcher(session_factory: Any, redis: Any = None) -> Dispatcher:
+    """Routers wired to the real factory: ``()`` and ``begin()`` are both real (F15, TP-2)."""
     dispatcher = Dispatcher(disable_fsm=True)
-    factory = cast(Any, _Factory(session))
+    factory = cast(Any, session_factory)
     dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
     dispatcher.include_router(build_catalog_router(factory, None, redis=redis))
     return dispatcher
@@ -152,11 +137,11 @@ def _only(bot: Any, cls: type) -> list[Any]:
 
 
 async def test_gateway_choice_then_cryptobot_payment(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("btcpay", "cryptobot"))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
 
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
@@ -185,11 +170,11 @@ async def test_gateway_choice_then_cryptobot_payment(
 
 
 async def test_single_gateway_skips_choice(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Выберите сумму пополнения" in edits[-1].text
@@ -201,11 +186,11 @@ async def test_single_gateway_skips_choice(
 
 
 async def test_forged_disabled_gateway_rejected(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("btcpay", "cryptobot"), disabled=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, "sf:topupgw:cryptobot", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Недоступно."
@@ -214,11 +199,11 @@ async def test_forged_disabled_gateway_rejected(
 
 
 async def test_unknown_provider_callback_ignored(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:binance:100", seed.tenant_id)
     await _feed(dispatcher, bot, "sf:topupgw:binance", seed.tenant_id)
     assert await session.scalar(select(Payment.id)) is None
@@ -227,11 +212,11 @@ async def test_unknown_provider_callback_ignored(
 
 
 async def test_manual_input_with_cryptobot_provider(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session, providers=("btcpay", "cryptobot"))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput:cryptobot", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and "Введите сумму" in sends[-1].text
@@ -243,11 +228,11 @@ async def test_manual_input_with_cryptobot_provider(
 
 
 async def test_topupchk_provider_mismatch_not_found(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:cryptobot:100", seed.tenant_id)
     payment = (await session.scalars(select(Payment))).one()
     await _feed(dispatcher, bot, f"sf:topupchk:btcpay:{payment.id.hex}", seed.tenant_id)
@@ -256,11 +241,11 @@ async def test_topupchk_provider_mismatch_not_found(
 
 
 async def test_no_gateway_create_rejected_server_side(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=())
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Выберите сумму пополнения" in edits[-1].text
@@ -271,11 +256,11 @@ async def test_no_gateway_create_rejected_server_side(
 
 
 async def test_inflight_redis_guard_blocks_other_worker(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     key = f"topup:inflight:{BOT_ID}:{seed.customer_id}"
     # another worker replica already holds the guard
     await redis_client.set(key, "1", ex=120)
@@ -291,7 +276,7 @@ async def test_inflight_redis_guard_blocks_other_worker(
 
 
 async def test_inflight_guard_ttl_and_release(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     key = f"topup:inflight:{BOT_ID}:{seed.customer_id}"
@@ -309,7 +294,7 @@ async def test_inflight_guard_ttl_and_release(
     monkeypatch.setattr(
         topup_module, "build_provider", lambda settings, **kw: GuardCheckingProvider()
     )
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:cryptobot:100", seed.tenant_id)
     assert (await session.scalars(select(Payment))).one().provider == "cryptobot"
     # released on completion
@@ -331,11 +316,11 @@ class _BrokenRedis:
 
 
 async def test_inflight_redis_failure_fail_closed(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, providers=("cryptobot",))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, _BrokenRedis()), _bot()
+    dispatcher, bot = _dispatcher(session_factory, _BrokenRedis()), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:cryptobot:100", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and sends[-1].text == "Попробуйте позже."
@@ -343,7 +328,7 @@ async def test_inflight_redis_failure_fail_closed(
 
 
 async def test_inflight_release_keeps_foreign_lock(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     """fix-1 TP1: compare-and-delete never removes a lock re-taken by another worker."""
     seed = await _seed(session, providers=("cryptobot",))
@@ -360,7 +345,7 @@ async def test_inflight_release_keeps_foreign_lock(
     monkeypatch.setattr(
         topup_module, "build_provider", lambda settings, **kw: LockStealingProvider()
     )
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     try:
         await _feed(dispatcher, bot, "sf:topupamt:cryptobot:100", seed.tenant_id)
         assert (await session.scalars(select(Payment))).one().provider == "cryptobot"
@@ -371,12 +356,12 @@ async def test_inflight_release_keeps_foreign_lock(
 
 
 async def test_input_prompt_last_choice_wins(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     """fix-1 TP2: plain SET - switching the provider over a live marker works."""
     seed = await _seed(session, providers=("btcpay", "cryptobot"))
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput:btcpay", seed.tenant_id)
     await _feed(dispatcher, bot, "sf:topupinput:cryptobot", seed.tenant_id)
     key = f"topup:input:{BOT_ID}:{seed.customer_id}"
@@ -389,7 +374,7 @@ async def test_input_prompt_last_choice_wins(
 
 
 async def test_binance_row_shown_after_01b(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """task-01b: binance is supported now - the enabled row gets a button
     (fix-1: the platform fiat rate must be configured for the shop currency)."""
@@ -402,7 +387,7 @@ async def test_binance_row_shown_after_01b(
     )
     await session.flush()
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Выберите способ пополнения" in edits[-1].text
@@ -414,7 +399,7 @@ async def test_binance_row_shown_after_01b(
 
 
 async def test_two_supported_with_binance_shows_choice(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """task-01b: cryptobot+binance = two supported gateways -> choice screen."""
     seed = await _seed(session, providers=("cryptobot",))
@@ -426,7 +411,7 @@ async def test_two_supported_with_binance_shows_choice(
     )
     await session.flush()
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Выберите способ пополнения" in edits[-1].text
@@ -437,12 +422,12 @@ async def test_two_supported_with_binance_shows_choice(
 
 
 async def test_legacy_marker_value_one(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     """Legacy marker value "1" (pre-01a messages) still means btcpay."""
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await redis_client.set(f"topup:input:{BOT_ID}:{seed.customer_id}", "1", ex=300)
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
     payment = (await session.scalars(select(Payment))).one()

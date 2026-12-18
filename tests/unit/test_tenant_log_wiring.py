@@ -1130,7 +1130,9 @@ def test_manual_construction_sites_pass_the_publisher() -> None:
         and isinstance(node.func, ast.Name)
         and node.func.id in {"PurchaseService", "TopupService", "BinanceTopupService"}
     ]
-    assert len(constructions) >= 7
+    # 6 sites: ``topup_txid_prompt`` reads the payment with a plain SELECT (F15 guard: no
+    # service inside a ``session_factory.begin()`` block), so it constructs no service.
+    assert len(constructions) >= 6
     for call in constructions:
         assert "tenant_log" in {kw.arg for kw in call.keywords}, ast.dump(call)[:200]
     assert "tenant_log=tenant_log" in inspect.getsource(register_billing_tasks)

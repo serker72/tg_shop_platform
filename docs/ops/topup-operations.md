@@ -135,3 +135,18 @@ TTL до EXPIRED: CryptoBot **45 мин** (`expires_in=2700`), BTCPay **60 ми�
    от двойного списания защищает БД (FOR UPDATE баланса +
    UNIQUE `(tenant_id, reference)`); для депозитов — Redis owned-лок
    `topup:inflight:*` (SETNX TTL 120 с + compare_and_delete, fail-closed).
+6. **Сессии в handler'ах (правило F15):** handler открывает `session_factory()`
+   **без** `begin()`, если сервис коммитит сам (`TopupService.create_topup`,
+   `confirm_paid`, `mark_final`, `PurchaseService.purchase`, …);
+   `session_factory.begin()` допустим только если код внутри блока никогда не вызывает
+   `commit()`/`rollback()` сам (чтения, upsert через репозиторий с commit на выходе
+   из блока, прямые `execute()`); конструкция `*Service(...)`, коммитящего внутри,
+   запрещена. HTTP-вызов провайдера — вне открытой транзакции: чтения →
+   короткий `begin()` (выход = commit), затем HTTP, затем мутации в
+   `session_factory()` (пример — `topup_check`). Нарушение: второй `commit()`
+   внутри `begin()` даёт `InvalidRequestError` («Can't operate on closed
+   transaction inside context manager») — платёж оставался `PENDING` с
+   `external_id='pending:…'`, пользователь не получал ни ссылку, ни отказ
+   (F15, `_do_topup` / `topup_check`). Статический guard —
+   `tests/unit/test_session_wrapper_guard.py` (allowlist сайтов `begin()`,
+   запрет `*Service(` внутри блока).

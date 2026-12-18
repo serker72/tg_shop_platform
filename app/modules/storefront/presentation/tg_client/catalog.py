@@ -1492,7 +1492,9 @@ def build_catalog_router(
                         await reply.answer(_("Пополнение уже обрабатывается…"))
                         return
                     redis_key = candidate
-                async with session_factory.begin() as session:
+                # F15: plain session - the service owns its short transactions and commits
+                # itself (a begin() wrapper breaks on the second commit).
+                async with session_factory() as session:
                     service = TopupService(
                         session,
                         outbox=_outbox_for(session),
@@ -1506,6 +1508,11 @@ def build_catalog_router(
                 await reply.answer(_("Пополнение сейчас недоступно."))
                 return
             except ProviderError:
+                await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
+                return
+            except Exception:
+                # F15: an unexpected failure must not stay silent (the user waits for a link).
+                _log.exception("topup_create_failed")
                 await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
                 return
             await reply.answer(
@@ -1686,8 +1693,10 @@ def build_catalog_router(
             _IN_FLIGHT.discard(key)
 
     async def topup_txid_prompt(callback: CallbackQuery, **data: Any) -> None:
-        from app.modules.billing.topup import BINANCE_TXID_INPUT_TTL_SECONDS, TopupService
-        from app.modules.logging.audit import SqlAuditLogger
+        from sqlalchemy import select as _select
+
+        from app.modules.billing.models import Payment as _Payment
+        from app.modules.billing.topup import BINANCE_TXID_INPUT_TTL_SECONDS
 
         tenant_id = data.get("tenant_id")
         bot_id = data.get("bot_id")
@@ -1702,13 +1711,14 @@ def build_catalog_router(
             return
         async with session_factory.begin() as session:
             customer = await _topup_customer(session, tenant_id, callback.from_user.id)
-            service = TopupService(
-                session,
-                outbox=_outbox_for(session),
-                audit=SqlAuditLogger(),
-                tenant_log=_tenant_log_for(session),
+            # read-only block: a plain SELECT, no service construction inside begin() (F15 guard)
+            payment = await session.scalar(
+                _select(_Payment).where(
+                    _Payment.tenant_id == tenant_id,
+                    _Payment.id == payment_id,
+                    _Payment.customer_id == customer.id,
+                )
             )
-            payment = await service.get_payment(tenant_id, payment_id, customer.id)
         if payment is None or payment.provider != "binance" or payment.status != "PENDING":
             await callback.answer(_("Недоступно."))
             return
@@ -1928,7 +1938,7 @@ def build_catalog_router(
 
     async def topup_check(callback: CallbackQuery, **data: Any) -> None:
         from app.modules.billing.providers.base import ProviderError
-        from app.modules.billing.topup import PaymentSettingsService, TopupService, build_provider
+        from app.modules.billing.topup import BinanceTopupService, TopupService, build_provider
         from app.modules.logging.audit import SqlAuditLogger
 
         tenant_id = data.get("tenant_id")
@@ -1953,15 +1963,23 @@ def build_catalog_router(
         await callback.answer()
         from sqlalchemy import select as _select
 
+        from app.modules.billing.models import (
+            Payment as _Payment,
+        )
+        from app.modules.billing.models import (
+            PlatformPaymentSettings as _PlatformSettings,
+        )
+        from app.modules.billing.models import (
+            TenantPaymentSettings as _TenantSettings,
+        )
         from app.modules.bot_manager.models import Customer as _Customer
 
+        # F15 (TP-1), stage 1: a short read-only transaction (SELECT only; the exit commits
+        # it). Only scalars and fully loaded settings rows cross into the next stages.
+        status: str | None
+        settings: Any = None
+        platform: Any = None
         async with session_factory.begin() as session:
-            service = TopupService(
-                session,
-                outbox=_outbox_for(session),
-                audit=SqlAuditLogger(),
-                tenant_log=_tenant_log_for(session),
-            )
             customer = await session.scalar(
                 _select(_Customer).where(
                     _Customer.tenant_id == tenant_id,
@@ -1969,58 +1987,83 @@ def build_catalog_router(
                 )
             )
             payment = (
-                await service.get_payment(tenant_id, payment_id, customer.id)
+                await session.scalar(
+                    _select(_Payment).where(
+                        _Payment.tenant_id == tenant_id,
+                        _Payment.id == payment_id,
+                        _Payment.customer_id == customer.id,
+                    )
+                )
                 if customer is not None
                 else None
             )
-            if payment is None or (provider_hint and payment.provider != provider_hint):
-                await callback.message.answer(_("Платёж не найден."))
-                return
-            scoped_customer_id = customer.id if customer is not None else None
-            if (
-                payment is not None
-                and payment.status == "PENDING"
-                and payment.external_id
-                and not payment.external_id.startswith("pending:")
-            ):
-                settings = await PaymentSettingsService(session).get(tenant_id, payment.provider)
-                if settings is not None:
-                    from app.modules.billing.topup import (
-                        BinancePlatformService,
-                        BinanceTopupService,
+            found = payment is not None
+            provider = payment.provider if payment is not None else ""
+            status = payment.status if payment is not None else None
+            external_id = payment.external_id if payment is not None else None
+            invoice_ready = bool(
+                found
+                and status == "PENDING"
+                and external_id is not None
+                and not external_id.startswith("pending:")
+            )
+            if invoice_ready:
+                settings = await session.scalar(
+                    _select(_TenantSettings).where(
+                        _TenantSettings.tenant_id == tenant_id,
+                        _TenantSettings.provider == provider,
                     )
-
-                    try:
-                        platform = (
-                            await BinancePlatformService(session).get()
-                            if payment.provider == "binance"
-                            else None
+                )
+                if settings is not None and provider == "binance":
+                    platform = await session.scalar(
+                        _select(_PlatformSettings).where(_PlatformSettings.provider == "binance")
+                    )
+        if not found or (provider_hint and provider != provider_hint):
+            await callback.message.answer(_("Платёж не найден."))
+            return
+        try:
+            invoice: Any = None
+            if invoice_ready and settings is not None and external_id is not None:
+                # stage 2: the provider HTTP call runs outside any open transaction.
+                try:
+                    invoice = await build_provider(settings, platform=platform).get_invoice(
+                        external_id
+                    )
+                except ProviderError:
+                    invoice = None
+            if invoice is not None and invoice.status in ("PAID", "EXPIRED", "FAILED"):
+                # stage 3: plain session - the service owns its short transactions
+                # (a begin() wrapper breaks on its second commit, F15).
+                async with session_factory() as session:
+                    service = TopupService(
+                        session,
+                        outbox=_outbox_for(session),
+                        audit=SqlAuditLogger(),
+                        tenant_log=_tenant_log_for(session),
+                    )
+                    if invoice.status != "PAID":
+                        await service.mark_final(payment_id, invoice.status, raw=invoice.raw)
+                    elif provider == "binance":
+                        binance = BinanceTopupService(
+                            session,
+                            outbox=_outbox_for(session),
+                            audit=SqlAuditLogger(),
+                            tenant_log=_tenant_log_for(session),
                         )
-                        invoice = await build_provider(settings, platform=platform).get_invoice(
-                            payment.external_id
-                        )
-                    except ProviderError:
-                        invoice = None
-                    if invoice is not None:
-                        if invoice.status == "PAID":
-                            if payment.provider == "binance":
-                                binance = BinanceTopupService(
-                                    session,
-                                    outbox=_outbox_for(session),
-                                    audit=SqlAuditLogger(),
-                                    tenant_log=_tenant_log_for(session),
-                                )
-                                await binance.confirm_deposit(payment.id, record=invoice.raw)
-                            else:
-                                await service.confirm_paid(payment.id, invoice=invoice)
-                        elif invoice.status in ("EXPIRED", "FAILED"):
-                            await service.mark_final(payment.id, invoice.status, raw=invoice.raw)
-                        payment = await service.get_payment(
-                            tenant_id, payment_id, scoped_customer_id
-                        )
-        if payment is not None and payment.status == "PAID":
+                        await binance.confirm_deposit(payment_id, record=invoice.raw)
+                    else:
+                        await service.confirm_paid(payment_id, invoice=invoice)
+                    status = await session.scalar(
+                        _select(_Payment.status).where(_Payment.id == payment_id)
+                    )
+        except Exception:
+            # F15: never silent; the poller stays the source of truth.
+            _log.exception("topup_confirm_failed")
+            await callback.message.answer(_("Попробуйте позже."))
+            return
+        if status == "PAID":
             await callback.message.answer(_("Баланс пополнен!"))
-        elif payment is not None and payment.status in ("EXPIRED", "FAILED"):
+        elif status in ("EXPIRED", "FAILED"):
             await callback.message.answer(_("Инвойс истёк. Создайте новый."))
         else:
             await callback.message.answer(_("Ожидает оплаты…"))

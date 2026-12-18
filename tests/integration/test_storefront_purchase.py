@@ -11,7 +11,6 @@ profile screen.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -72,21 +71,6 @@ def _clear_caches() -> Any:
     yield
     storefront_catalog._FILE_IDS.clear()
     storefront_catalog._IN_FLIGHT.clear()
-
-
-class _Factory:
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-
-    @asynccontextmanager
-    async def _cm(self) -> Any:
-        yield self._session
-
-    def __call__(self) -> Any:
-        return self._cm()
-
-    def begin(self) -> Any:
-        return self._cm()
 
 
 async def _seed(
@@ -162,9 +146,10 @@ async def _seed(
     )
 
 
-def _dispatcher(session: AsyncSession, storage: Any = None, redis: Any = None) -> Dispatcher:
+def _dispatcher(session_factory: Any, storage: Any = None, redis: Any = None) -> Dispatcher:
+    """Routers wired to the real factory: ``()`` and ``begin()`` are both real (F15, TP-W2)."""
     dispatcher = Dispatcher(disable_fsm=True)
-    factory = cast(Any, _Factory(session))
+    factory = cast(Any, session_factory)
     dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
     dispatcher.include_router(build_catalog_router(factory, None, storage=storage, redis=redis))
     return dispatcher
@@ -207,12 +192,12 @@ def _has_button(markup: Any, text: str) -> bool:
 
 
 async def test_finite_purchase_flow_with_media_delivery(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     seed = await _seed(session, items=3)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
 
     await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
@@ -241,13 +226,13 @@ async def test_finite_purchase_flow_with_media_delivery(
 
 
 async def test_purchase_success_marks_order_delivered(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """task-10 §7: a successful UI delivery sets orders.delivered_at."""
     seed = await _seed(session)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -256,9 +241,11 @@ async def test_purchase_success_marks_order_delivered(
     assert await session.scalar(select(Order.delivered_at)) is not None
 
 
-async def test_insufficient_funds_offers_topup(session: AsyncSession, redis_client: Any) -> None:
+async def test_insufficient_funds_offers_topup(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     seed = await _seed(session, credit="0")
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -268,9 +255,11 @@ async def test_insufficient_funds_offers_topup(session: AsyncSession, redis_clie
     assert await session.scalar(select(func.count()).select_from(Order)) == 0
 
 
-async def test_unlimited_confirms_quantity_one(session: AsyncSession, redis_client: Any) -> None:
+async def test_unlimited_confirms_quantity_one(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     seed = await _seed(session, unlimited=True)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
     edits = _only(bot, EditMessageText)
@@ -284,13 +273,15 @@ async def test_unlimited_confirms_quantity_one(session: AsyncSession, redis_clie
     assert status == "AVAILABLE"
 
 
-async def test_double_press_is_deduped(session: AsyncSession, redis_client: Any) -> None:
+async def test_double_press_is_deduped(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     """Two real sequential confirmations: the one-shot token allows exactly one
     order/debit; the second callback finds no token (fix-wave A1/B1)."""
     seed = await _seed(session)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -301,9 +292,11 @@ async def test_double_press_is_deduped(session: AsyncSession, redis_client: Any)
     assert await session.scalar(select(Balance.amount)) == Decimal("90.00")
 
 
-async def test_token_expiry_rejects_purchase(session: AsyncSession, redis_client: Any) -> None:
+async def test_token_expiry_rejects_purchase(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     key = _confirm_key(BOT_ID, seed.customer_id, seed.placement_id, 1)
@@ -317,12 +310,12 @@ async def test_token_expiry_rejects_purchase(session: AsyncSession, redis_client
 
 
 async def test_price_change_requires_reconfirmation(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """Token carries the confirmed total; a price edit between screens rolls the
     purchase back and offers a fresh confirmation (fix-wave B6)."""
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     product = await session.get(Product, seed.product_id)
@@ -343,12 +336,12 @@ async def test_price_change_requires_reconfirmation(
 
 
 async def test_delivery_storage_failure_keeps_payment_and_warns(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     storage = AsyncMock()
     storage.get.side_effect = StorageObjectNotFoundError("gone")
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -363,12 +356,12 @@ async def test_delivery_storage_failure_keeps_payment_and_warns(
 
 
 async def test_delivery_retry_after_is_slept_and_retried(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     bot.send_photo.side_effect = [
         TelegramRetryAfter(
             method=SendMessage(chat_id=1, text="x"),
@@ -385,37 +378,39 @@ async def test_delivery_retry_after_is_slept_and_retried(
     assert edits and "Покупка выполнена!" in edits[-1].text
 
 
-async def test_forged_quantity_is_rejected(session: AsyncSession, redis_client: Any) -> None:
+async def test_forged_quantity_is_rejected(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
     seed = await _seed(session, items=1)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{seed.placement_id.hex}:99", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Недоступно."
 
 
 async def test_forged_confirm_quantity_over_cap_is_rejected(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """Server-side cap (fix-wave B4): qty=1000 in a forged sf:buyok is refused."""
     seed = await _seed(session, items=1)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{seed.placement_id.hex}:1000", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Недоступно."
     assert await session.scalar(select(func.count()).select_from(Order)) == 0
 
 
-async def test_profile_shows_balance(session: AsyncSession) -> None:
+async def test_profile_shows_balance(session_factory: Any, session: AsyncSession) -> None:
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, PROFILE_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Баланс: 100.00 RUB" in edits[-1].text
 
 
-async def test_topup_remains_stub(session: AsyncSession) -> None:
+async def test_topup_remains_stub(session_factory: Any, session: AsyncSession) -> None:
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Пополнение баланса"
@@ -424,12 +419,12 @@ async def test_topup_remains_stub(session: AsyncSession) -> None:
 
 
 async def test_stale_confirm_cannot_buy_at_new_price(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """fix-wave 2 (TP): SETNX keeps the first token; a second confirm screen with a
     new price must not let the old sf:buyok buy at the new price."""
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     product = await session.get(Product, seed.product_id)
@@ -465,10 +460,10 @@ class _BrokenRedis:
         raise RedisError("redis is down")
 
 
-async def test_redis_failure_is_fail_closed(session: AsyncSession) -> None:
+async def test_redis_failure_is_fail_closed(session_factory: Any, session: AsyncSession) -> None:
     """fix-wave 2: RedisError on the token paths -> clear UX message, no debit."""
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, _BrokenRedis()), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, _BrokenRedis()), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
@@ -481,12 +476,12 @@ async def test_redis_failure_is_fail_closed(session: AsyncSession) -> None:
 
 
 async def test_confirm_rerender_refreshes_matching_token_ttl(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """W5 п.15в: a busy slot with the SAME total gets expire-only TTL refresh;
     a foreign total is never extended or overwritten (task-08 invariant)."""
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
     key = _confirm_key(BOT_ID, seed.customer_id, seed.placement_id, 1)
@@ -507,7 +502,7 @@ async def test_confirm_rerender_refreshes_matching_token_ttl(
 
 
 async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes(
-    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W5 п.17а: cached file_id -> RetryAfter -> sleep -> stale file_id
     (TelegramAPIError) -> pop -> fresh bytes -> success, the cache is updated.
@@ -518,7 +513,7 @@ async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes
     seed = await _seed(session, unlimited=True)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     # first purchase fills the per-bot file_id cache
     await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
@@ -557,7 +552,7 @@ async def test_delivery_retry_after_then_stale_file_id_recovers_with_fresh_bytes
 
 
 async def test_delivery_stale_file_id_exhaustion_warns(
-    session: AsyncSession, redis_client: Any
+    session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
     """W5 п.17а: after tried_fresh is spent, a second TelegramAPIError on fresh
     bytes ends the delivery with the purchase_delivery_failed warning.
@@ -567,7 +562,7 @@ async def test_delivery_stale_file_id_exhaustion_warns(
     seed = await _seed(session, unlimited=True)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -586,12 +581,13 @@ async def test_delivery_stale_file_id_exhaustion_warns(
 
 
 async def test_text_filters_fail_open_on_redis_outage_prompts_fail_closed(
+    session_factory: Any,
     session: AsyncSession,
 ) -> None:
     """W5 п.15б: RedisError in _awaiting_topup/_awaiting_txid -> silent filter
     (warning log, no spam answer); the prompt button stays fail-closed."""
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, _BrokenRedis()), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, _BrokenRedis()), _bot()
     update = Update(
         update_id=3,
         message=Message(
@@ -614,14 +610,14 @@ async def test_text_filters_fail_open_on_redis_outage_prompts_fail_closed(
 
 
 async def test_delivery_loop_exhaustion_after_stale_pop_warns(
-    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W5-fix B3: RetryAfter x2, then TelegramAPIError on the cached file_id at
     the LAST attempt (pop + continue exhausts the loop) must still warn."""
     seed = await _seed(session, unlimited=True)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
     hex_id = seed.placement_id.hex
     await _feed(dispatcher, bot, f"{SF_BUY_PREFIX}{hex_id}", seed.tenant_id)
     await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
@@ -656,7 +652,7 @@ async def test_delivery_loop_exhaustion_after_stale_pop_warns(
 
 
 async def test_unknown_purchase_error_code_uses_unified_text(
-    session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, redis_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """W5-fix B5: an UNKNOWN DomainError code hits the else branch of
     _purchase_failure with the unified comma msgid."""
@@ -664,7 +660,7 @@ async def test_unknown_purchase_error_code_uses_unified_text(
     from app.shared_kernel.domain.exceptions import DomainError
 
     seed = await _seed(session)
-    dispatcher, bot = _dispatcher(session, None, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, None, redis_client), _bot()
     hex_id = seed.placement_id.hex
 
     async def _boom(*_a: Any, **_k: Any) -> Any:

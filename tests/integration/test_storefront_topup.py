@@ -8,7 +8,6 @@ in-flight guard (D21).
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -17,16 +16,22 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+import structlog
 from aiogram import Bot, Dispatcher
 from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from app.modules.billing import topup as topup_module
 from app.modules.billing.models import Balance, Payment
-from app.modules.billing.providers.base import InvoiceData, InvoiceInfo
+from app.modules.billing.providers.base import (
+    InvoiceData,
+    InvoiceInfo,
+    ProviderRejectedError,
+)
 from app.modules.billing.topup import PaymentSettingsService
 from app.modules.bot_manager.models import Customer
 from app.modules.iam.models import Tenant, TenantSettings
@@ -66,21 +71,6 @@ class FakeProvider:
         )
 
 
-class _Factory:
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-
-    @asynccontextmanager
-    async def _cm(self) -> Any:
-        yield self._session
-
-    def __call__(self) -> Any:
-        return self._cm()
-
-    def begin(self) -> Any:
-        return self._cm()
-
-
 async def _seed(session: AsyncSession, *, is_open: bool = True) -> SimpleNamespace:
     tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
     session.add(tenant)
@@ -101,9 +91,10 @@ async def _seed(session: AsyncSession, *, is_open: bool = True) -> SimpleNamespa
     return SimpleNamespace(tenant_id=tenant.id, customer_id=customer.id)
 
 
-def _dispatcher(session: AsyncSession, redis: Any = None) -> Dispatcher:
+def _dispatcher(session_factory: Any, redis: Any = None) -> Dispatcher:
+    """Routers wired to the real factory: ``()`` and ``begin()`` are both real (F15, TP-2)."""
     dispatcher = Dispatcher(disable_fsm=True)
-    factory = cast(Any, _Factory(session))
+    factory = cast(Any, session_factory)
     dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
     dispatcher.include_router(build_catalog_router(factory, None, redis=redis))
     return dispatcher
@@ -143,11 +134,11 @@ def _only(bot: Any, cls: type) -> list[Any]:
 
 
 async def test_topup_flow_invoice_and_status(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
 
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     edits = _only(bot, EditMessageText)
@@ -165,11 +156,13 @@ async def test_topup_flow_invoice_and_status(
     assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
 
 
-async def test_topup_pending_status(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_topup_pending_status(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     seed = await _seed(session)
     fake = FakeProvider("New")
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: fake)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
     payment = (await session.scalars(select(Payment))).one()
     await _feed(dispatcher, bot, f"sf:topupchk:{payment.id.hex}", seed.tenant_id)
@@ -179,11 +172,11 @@ async def test_topup_pending_status(session: AsyncSession, monkeypatch: pytest.M
 
 
 async def test_manual_amount_input(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and "Введите сумму" in sends[-1].text
@@ -195,11 +188,11 @@ async def test_manual_amount_input(
 
 
 async def test_manual_amount_out_of_range(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, "999999", seed.tenant_id)
     sends = _only(bot, SendMessage)
@@ -208,11 +201,11 @@ async def test_manual_amount_out_of_range(
 
 
 async def test_topup_check_foreign_customer_not_found(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
     payment = (await session.scalars(select(Payment))).one()
     # another customer's telegram id checks the same payment uuid
@@ -242,11 +235,11 @@ async def test_topup_check_foreign_customer_not_found(
 
 
 async def test_topup_in_flight_guard(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     storefront_catalog._IN_FLIGHT.add((BOT_ID, USER.id, "topup"))
     try:
         await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
@@ -258,11 +251,11 @@ async def test_topup_in_flight_guard(
 
 
 async def test_topup_closed_store_menu(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session, is_open=False)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, SF_TOPUP_CALLBACK, seed.tenant_id)
     from aiogram.methods import AnswerCallbackQuery
 
@@ -272,11 +265,15 @@ async def test_topup_closed_store_menu(
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-5", "0"])
 async def test_manual_amount_non_finite_or_out_of_range(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any, bad: str
+    session_factory: Any,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    redis_client: Any,
+    bad: str,
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, bad, seed.tenant_id)
     sends = _only(bot, SendMessage)
@@ -285,11 +282,11 @@ async def test_manual_amount_non_finite_or_out_of_range(
 
 
 async def test_manual_input_ttl_expires(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     key = f"topup:input:{BOT_ID}:{seed.customer_id}"
     assert await redis_client.exists(key) == 1
@@ -303,11 +300,11 @@ async def test_manual_input_ttl_expires(
 
 
 async def test_manual_input_cancelled_by_menu(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     key = f"topup:input:{BOT_ID}:{seed.customer_id}"
     assert await redis_client.exists(key) == 1
@@ -320,11 +317,11 @@ async def test_manual_input_cancelled_by_menu(
 
 
 async def test_manual_input_one_shot_getdel(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, redis_client: Any
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, redis_client), _bot()
+    dispatcher, bot = _dispatcher(session_factory, redis_client), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
@@ -356,13 +353,13 @@ class _BrokenGetdel(_BrokenRedis):
 
 
 async def test_redis_failure_on_prompt_is_fail_closed(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from aiogram.methods import AnswerCallbackQuery
 
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, _BrokenRedis()), _bot()
+    dispatcher, bot = _dispatcher(session_factory, _BrokenRedis()), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     answers = _only(bot, AnswerCallbackQuery)
     assert answers and answers[-1].text == "Попробуйте позже."
@@ -371,13 +368,145 @@ async def test_redis_failure_on_prompt_is_fail_closed(
 
 
 async def test_redis_failure_on_amount_is_fail_closed(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed = await _seed(session)
     monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
-    dispatcher, bot = _dispatcher(session, _BrokenGetdel()), _bot()
+    dispatcher, bot = _dispatcher(session_factory, _BrokenGetdel()), _bot()
     await _feed(dispatcher, bot, "sf:topupinput", seed.tenant_id)
     await _feed_text(dispatcher, bot, "100", seed.tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and sends[-1].text == "Попробуйте позже."
     assert await session.scalar(select(Payment.id)) is None
+
+
+class _RejectingProvider(FakeProvider):
+    async def create_invoice(
+        self, amount: Decimal, currency: str, *, payment_id: str
+    ) -> InvoiceData:
+        raise ProviderRejectedError("BTCPay HTTP 400")
+
+
+async def test_topup_create_under_real_begin_wrapper(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F15 regression: ``_do_topup`` under a real ``session_factory.begin()``."""
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and "https://pay/checkout" in sends[-1].text
+    payment = (await session.scalars(select(Payment))).one()
+    assert payment.checkout_url == "https://pay/checkout"
+    assert not payment.external_id.startswith("pending:")
+
+
+async def test_topup_provider_rejection_under_real_begin_wrapper(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F15 regression: a provider refusal is stored as FAILED and reported to the user."""
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: _RejectingProvider())
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and "Не удалось создать инвойс" in sends[-1].text
+    payment = (await session.scalars(select(Payment))).one()
+    assert payment.status == "FAILED"
+    assert payment.raw_payload is not None
+    assert "BTCPay HTTP 400" in payment.raw_payload["error"]
+
+
+async def test_topup_check_paid_under_real_begin_wrapper(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F15 regression: «Проверить оплату» credits the balance under a real ``begin()``."""
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: FakeProvider())
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    payment = (await session.scalars(select(Payment))).one()
+    await _feed(dispatcher, bot, f"sf:topupchk:{payment.id.hex}", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and "Баланс пополнен" in sends[-1].text
+    assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+
+
+class _BoomCreateProvider(FakeProvider):
+    """Fails outside the ``ProviderError`` contract on invoice creation (F15, TP-3.1)."""
+
+    async def create_invoice(
+        self, amount: Decimal, currency: str, *, payment_id: str
+    ) -> InvoiceData:
+        raise RuntimeError("boom-create")
+
+
+class _BoomCheckProvider(FakeProvider):
+    """Invoice creation works, the status check fails outside ``ProviderError`` (TP-3.3)."""
+
+    async def get_invoice(self, external_id: str) -> InvoiceInfo:
+        raise RuntimeError("boom-check")
+
+
+async def test_topup_unexpected_provider_failure_is_reported(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TP-3.1: a non-provider exception is logged with its stack and answered, not silent."""
+    seed = await _seed(session)
+    monkeypatch.setattr(
+        topup_module, "build_provider", lambda settings, **kw: _BoomCreateProvider()
+    )
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    with capture_logs() as logs:
+        monkeypatch.setattr(storefront_catalog, "_log", structlog.get_logger("test.topup"))
+        await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and sends[-1].text == "Не удалось создать инвойс, попробуйте позже."
+    assert [
+        entry for entry in logs if entry["event"] == "topup_create_failed" and entry["exc_info"]
+    ]
+    payment = (await session.scalars(select(Payment))).one()
+    assert payment.status == "PENDING" and payment.checkout_url is None
+    assert payment.external_id.startswith("pending:")
+
+
+async def test_topup_check_expired_invoice_is_finalized(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TP-3.2 (strict factory): ``mark_final`` persists EXPIRED, nothing is credited."""
+    seed = await _seed(session)
+    monkeypatch.setattr(
+        topup_module, "build_provider", lambda settings, **kw: FakeProvider("Expired")
+    )
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    payment = (await session.scalars(select(Payment))).one()
+    await _feed(dispatcher, bot, f"sf:topupchk:{payment.id.hex}", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and sends[-1].text == "Инвойс истёк. Создайте новый."
+    status = await session.scalar(select(Payment.status).where(Payment.id == payment.id))
+    assert status == "EXPIRED"
+    assert await session.scalar(select(Balance.amount)) is None
+
+
+async def test_topup_check_unexpected_failure_is_reported(
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TP-3.3: a non-provider failure of the status check is logged with its stack and answered."""
+    seed = await _seed(session)
+    monkeypatch.setattr(topup_module, "build_provider", lambda settings, **kw: _BoomCheckProvider())
+    dispatcher, bot = _dispatcher(session_factory), _bot()
+    await _feed(dispatcher, bot, "sf:topupamt:100", seed.tenant_id)
+    payment = (await session.scalars(select(Payment))).one()
+    with capture_logs() as logs:
+        monkeypatch.setattr(storefront_catalog, "_log", structlog.get_logger("test.topup"))
+        await _feed(dispatcher, bot, f"sf:topupchk:{payment.id.hex}", seed.tenant_id)
+    sends = _only(bot, SendMessage)
+    assert sends and sends[-1].text == "Попробуйте позже."
+    assert [
+        entry for entry in logs if entry["event"] == "topup_confirm_failed" and entry["exc_info"]
+    ]
+    assert await session.scalar(select(Balance.amount)) is None
+    status = await session.scalar(select(Payment.status).where(Payment.id == payment.id))
+    assert status == "PENDING"

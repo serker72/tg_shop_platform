@@ -206,7 +206,13 @@ class BotRunner:
                 except Exception as exc:
                     if self._metrics is not None:
                         self._metrics.app_errors_total.labels(component="bot_worker").inc()
-                    log.error("bot update handler failed: %s", type(exc).__name__)
+                    # F16: type + message (capped) + stack; the bare name is not diagnosable.
+                    log.error(
+                        "bot update handler failed: %s: %s",
+                        type(exc).__name__,
+                        str(exc)[:500],
+                        exc_info=True,
+                    )
 
     async def _report_proxy_failure(self, proxy_id: UUID, exc: Exception) -> None:
         if self._stop.is_set() or not self._can_poll():

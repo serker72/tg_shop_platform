@@ -6,7 +6,6 @@ tenant isolation, forged callbacks and the buy/top-up stubs.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -152,27 +151,11 @@ async def _seed(
     )
 
 
-class _Factory:
-    """session_factory double joined into the test's outer transaction (read-only)."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-
-    @asynccontextmanager
-    async def _cm(self) -> Any:
-        yield self._session
-
-    def __call__(self) -> Any:
-        return self._cm()
-
-    def begin(self) -> Any:
-        return self._cm()
-
-
-def _dispatcher(session: AsyncSession, storage: Any = None) -> Dispatcher:
+def _dispatcher(session_factory: Any, storage: Any = None) -> Dispatcher:
+    """Routers wired to the real factory: ``()`` and ``begin()`` are both real (F15, TP-W2)."""
     dispatcher = Dispatcher(disable_fsm=True)
     dispatcher.include_router(
-        build_catalog_router(cast(Any, _Factory(session)), None, storage=storage)
+        build_catalog_router(cast(Any, session_factory), None, storage=storage)
     )
     return dispatcher
 
@@ -244,12 +227,12 @@ def _button_texts(markup: Any) -> list[str]:
     return [button.text for row in markup.inline_keyboard for button in row]
 
 
-async def test_navigation_sections_to_card(session: AsyncSession) -> None:
+async def test_navigation_sections_to_card(session_factory: Any, session: AsyncSession) -> None:
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id, override=Decimal("5.00"))
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
 
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     sends = _only(bot, SendMessage)
@@ -284,12 +267,14 @@ async def test_navigation_sections_to_card(session: AsyncSession) -> None:
     storage.get.assert_awaited_once_with("catalog/cards/photo.jpg")
 
 
-async def test_card_photo_file_id_cached_per_bot(session: AsyncSession) -> None:
+async def test_card_photo_file_id_cached_per_bot(
+    session_factory: Any, session: AsyncSession
+) -> None:
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     data = f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
@@ -298,10 +283,12 @@ async def test_card_photo_file_id_cached_per_bot(session: AsyncSession) -> None:
     assert bot.send_photo.await_args.args[1] == "FILE-1"
 
 
-async def test_back_from_card_replaces_photo_message(session: AsyncSession) -> None:
+async def test_back_from_card_replaces_photo_message(
+    session_factory: Any, session: AsyncSession
+) -> None:
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     data = f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
     await _feed(dispatcher, bot, _callback_update(data, photo=True), tenant_id)
     methods = _methods(bot)
@@ -311,7 +298,9 @@ async def test_back_from_card_replaces_photo_message(session: AsyncSession) -> N
     assert not any(isinstance(m, EditMessageText) for m in methods)
 
 
-async def test_inactive_deleted_and_unpublished_are_hidden(session: AsyncSession) -> None:
+async def test_inactive_deleted_and_unpublished_are_hidden(
+    session_factory: Any, session: AsyncSession
+) -> None:
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id, items=0)
     session.add_all(
@@ -351,7 +340,7 @@ async def test_inactive_deleted_and_unpublished_are_hidden(session: AsyncSession
     await session.flush()
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
 
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     sends = _only(bot, SendMessage)
@@ -370,7 +359,9 @@ async def test_inactive_deleted_and_unpublished_are_hidden(session: AsyncSession
     assert not _has_button(bot.send_photo.await_args.kwargs["reply_markup"], "Купить")
 
 
-async def test_placement_sort_order_then_created_at_order(session: AsyncSession) -> None:
+async def test_placement_sort_order_then_created_at_order(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """BF1 (D5): lower ``sort_order`` goes first whatever the placement age; equal sort
     orders keep ``created_at`` (older first)."""
     tenant_id = await _shop(session)
@@ -400,7 +391,7 @@ async def test_placement_sort_order_then_created_at_order(session: AsyncSession)
     await session.flush()
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
 
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     await _feed(
@@ -414,12 +405,14 @@ async def test_placement_sort_order_then_created_at_order(session: AsyncSession)
 
 
 @pytest.mark.parametrize(("items", "present"), [(0, False), (1, True)])
-async def test_unlimited_availability(session: AsyncSession, items: int, present: bool) -> None:
+async def test_unlimited_availability(
+    session_factory: Any, session: AsyncSession, items: int, present: bool
+) -> None:
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id, is_unlimited=True, items=items)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
@@ -434,10 +427,10 @@ async def test_unlimited_availability(session: AsyncSession, items: int, present
 
 
 @pytest.mark.parametrize("closed", ["store", "tenant"])
-async def test_storefront_gate(session: AsyncSession, closed: str) -> None:
+async def test_storefront_gate(session_factory: Any, session: AsyncSession, closed: str) -> None:
     tenant_id = await _shop(session, is_open=closed != "store", active=closed != "tenant")
     await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     sends = _only(bot, SendMessage)
     assert sends and sends[0].text == "Магазин закрыт."
@@ -446,12 +439,14 @@ async def test_storefront_gate(session: AsyncSession, closed: str) -> None:
     assert answers and answers[-1].text == "Недоступно."
 
 
-async def test_foreign_tenant_and_forged_callbacks(session: AsyncSession) -> None:
+async def test_foreign_tenant_and_forged_callbacks(
+    session_factory: Any, session: AsyncSession
+) -> None:
     first = await _shop(session)
     second = await _shop(session)
     await _seed(session, first)
     foreign = await _seed(session, second)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
 
     # a foreign section id never opens for the caller's tenant
     data = f"{SF_SECTION_PREFIX}{foreign.section.id.hex}:1"
@@ -468,19 +463,21 @@ async def test_foreign_tenant_and_forged_callbacks(session: AsyncSession) -> Non
     assert edits and "Каталог" in edits[-1].text  # clamped to the only page
 
 
-async def test_group_chat_is_ignored(session: AsyncSession) -> None:
+async def test_group_chat_is_ignored(session_factory: Any, session: AsyncSession) -> None:
     tenant_id = await _shop(session)
     await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, _command_update(chat=GROUP), tenant_id)
     assert bot.await_args_list == []
 
 
-async def test_buy_opens_quantity_and_topup_menu(session: AsyncSession) -> None:
+async def test_buy_opens_quantity_and_topup_menu(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """task-08 replaced the buy stub; task-09 replaced the top-up stub with a menu."""
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_BUY_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
@@ -493,12 +490,14 @@ async def test_buy_opens_quantity_and_topup_menu(session: AsyncSession) -> None:
     assert edits and "Выберите сумму пополнения" in edits[-1].text
 
 
-async def test_client_language_and_shop_default(session: AsyncSession) -> None:
+async def test_client_language_and_shop_default(
+    session_factory: Any, session: AsyncSession
+) -> None:
     tenant_id = await _shop(session, language="en")
     section = Section(tenant_id=tenant_id, name_i18n={"en": "Books", "ru": "Книги"})
     session.add(section)
     await session.flush()
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     # client locale from the middleware kwargs wins
     await _feed(dispatcher, bot, _command_update(), tenant_id, client_locale="en")
     sends = _only(bot, SendMessage)
@@ -509,24 +508,28 @@ async def test_client_language_and_shop_default(session: AsyncSession) -> None:
     assert _has_button(sends[-1].reply_markup, "Книги")
 
 
-async def test_menu_catalog_button_opens_sections(session: AsyncSession) -> None:
+async def test_menu_catalog_button_opens_sections(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """The welcome-menu «Каталог» button leads to the storefront sections screen."""
     tenant_id = await _shop(session)
     await _seed(session, tenant_id)
     data = _button_data(welcome_keyboard(), "Каталог")
     assert data == SF_SECTIONS_CALLBACK
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Каталог" in edits[-1].text
     assert _has_button(edits[-1].reply_markup, "Книги")
 
 
-async def test_start_greeting_catalog_button_navigation(session: AsyncSession) -> None:
+async def test_start_greeting_catalog_button_navigation(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """End-to-end: /start greeting offers «Каталог»; clicking it opens the sections."""
     tenant_id = await _shop(session)
     await _seed(session, tenant_id)
-    factory = cast(Any, _Factory(session))
+    factory = cast(Any, session_factory)
     dispatcher = Dispatcher(disable_fsm=True)
     dispatcher.include_router(build_client_router(factory, None, default_timezone="UTC"))
     dispatcher.include_router(build_catalog_router(factory, None, storage=None))
@@ -543,13 +546,15 @@ async def test_start_greeting_catalog_button_navigation(session: AsyncSession) -
     assert edits and _has_button(edits[-1].reply_markup, "Книги")
 
 
-async def test_storage_error_falls_back_to_text(session: AsyncSession) -> None:
+async def test_storage_error_falls_back_to_text(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """F10: StorageError from storage.get -> text card, the handler never crashes."""
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
     storage = AsyncMock()
     storage.get.side_effect = StorageObjectNotFoundError("gone")
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
@@ -559,7 +564,9 @@ async def test_storage_error_falls_back_to_text(session: AsyncSession) -> None:
     assert "Доступно: 1" in edits[-1].text
 
 
-async def test_stale_file_id_is_retried_with_bytes(session: AsyncSession) -> None:
+async def test_stale_file_id_is_retried_with_bytes(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """F3: a stale cached file_id is dropped and the send retried once with bytes."""
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id)
@@ -567,7 +574,7 @@ async def test_stale_file_id_is_retried_with_bytes(session: AsyncSession) -> Non
     storefront_catalog._FILE_IDS[(BOT_ID, key)] = "STALE"
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     bot.send_photo.side_effect = [
         TelegramBadRequest(SendMessage(chat_id=1, text="x"), "Bad Request: wrong file identifier"),
         SimpleNamespace(photo=[SimpleNamespace(file_id="FILE-NEW")], message_id=78),
@@ -581,29 +588,31 @@ async def test_stale_file_id_is_retried_with_bytes(session: AsyncSession) -> Non
     assert storefront_catalog._FILE_IDS[(BOT_ID, key)] == "FILE-NEW"
 
 
-async def test_non_numeric_page_is_clamped(session: AsyncSession) -> None:
+async def test_non_numeric_page_is_clamped(session_factory: Any, session: AsyncSession) -> None:
     tenant_id = await _shop(session)
     await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(dispatcher, bot, _callback_update("sf:sec:abc"), tenant_id)
     edits = _only(bot, EditMessageText)
     assert edits and "Каталог" in edits[-1].text
 
 
-async def test_long_description_fits_caption_and_text(session: AsyncSession) -> None:
+async def test_long_description_fits_caption_and_text(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """F1/F2: a 5000-char description never cuts price/stock nor exceeds TG limits."""
     tenant_id = await _shop(session)
     seed = await _seed(session, tenant_id, description="Я" * 5000)
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     data = f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
     caption = bot.send_photo.await_args.kwargs["caption"]
     assert len(caption) <= 1024
     assert "Цена: 10.00 RUB" in caption and "Доступно: 1" in caption and "…" in caption
     # text fallback (no storage) fits the 4096-char message limit as well
-    dispatcher2, bot2 = _dispatcher(session), _bot()
+    dispatcher2, bot2 = _dispatcher(session_factory), _bot()
     await _feed(dispatcher2, bot2, _callback_update(data), tenant_id)
     text = _only(bot2, EditMessageText)[-1].text
     assert len(text) <= 4096
@@ -611,7 +620,7 @@ async def test_long_description_fits_caption_and_text(session: AsyncSession) -> 
 
 
 async def test_file_id_cache_evicts_fifo(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session_factory: Any, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(storefront_catalog, "_FILE_IDS_MAX", 1)
     tenant_id = await _shop(session)
@@ -619,7 +628,7 @@ async def test_file_id_cache_evicts_fifo(
     second = await _seed(session, tenant_id, media_key="catalog/cards/b.jpg")
     storage = AsyncMock()
     storage.get.return_value = b"image-bytes"
-    dispatcher, bot = _dispatcher(session, storage), _bot()
+    dispatcher, bot = _dispatcher(session_factory, storage), _bot()
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_PRODUCT_PREFIX}{first.placement.id.hex}"), tenant_id
     )
@@ -633,11 +642,13 @@ async def test_file_id_cache_evicts_fifo(
     assert (BOT_ID, "catalog/cards/b.jpg") in storefront_catalog._FILE_IDS
 
 
-async def test_buy_and_topup_stubs_respect_the_gate(session: AsyncSession) -> None:
+async def test_buy_and_topup_stubs_respect_the_gate(
+    session_factory: Any, session: AsyncSession
+) -> None:
     """F5: the stubs answer «Недоступно.» in a closed store, like every other screen."""
     tenant_id = await _shop(session, is_open=False)
     seed = await _seed(session, tenant_id)
-    dispatcher, bot = _dispatcher(session), _bot()
+    dispatcher, bot = _dispatcher(session_factory), _bot()
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_BUY_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
