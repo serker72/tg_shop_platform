@@ -8,7 +8,7 @@ status ``QUEUED`` and the ``bot.mailings`` command in the shared outbox
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
@@ -100,6 +100,22 @@ def button_snapshot(button: MailingButton) -> dict[str, Any]:
         "button_type": button.button_type,
         "target_value": button.target_value,
     }
+
+
+#: F19 (R28): a template deleted after the draft was saved drops out of delivery, but its
+#: snapshot entry stays as a tombstone with this key so the launch warning, the creator
+#: report and the Master Bot card can show the count (no schema change: JSONB only).
+SNAPSHOT_DROPPED_KEY: Final = "dropped"
+
+
+def is_dropped_button(entry: Mapping[str, Any]) -> bool:
+    """``True`` for a launch-time tombstone (template deleted) - never delivered."""
+    return entry.get(SNAPSHOT_DROPPED_KEY) is True
+
+
+def dropped_button_count(snapshot: Sequence[Mapping[str, Any]]) -> int:
+    """Number of tombstones in a ``buttons_snapshot`` (F19 report / card line)."""
+    return sum(1 for entry in snapshot if is_dropped_button(entry))
 
 
 def validate_button_target_format(button_type: str, target_value: str) -> str:
@@ -545,8 +561,30 @@ class MailingService:
             await self.repo.count_for_tenant(tenant_id),
         )
 
+    async def count_invalid_buttons(self, mailing: Mailing) -> int:
+        """Live count of snapshot catalog buttons whose target is unavailable NOW (F19 card).
+
+        The delivery-time counter lives only in the creator report; the Master Bot card
+        re-runs the same scoped check against the current catalog rows.
+        """
+        count = 0
+        for entry in mailing.buttons_snapshot:
+            if is_dropped_button(entry):
+                continue
+            button_type = str(entry.get("button_type", ""))
+            if button_type in CATALOG_BUTTON_TYPES and not await catalog_button_target_exists(
+                self.session, mailing.tenant_id, button_type, str(entry.get("target_value", ""))
+            ):
+                count += 1
+        return count
+
     async def launch(self, actor: int, mailing_id: UUID) -> Mailing:
-        """Atomically: snapshot + total_recipients + QUEUED + outbox command; idempotent."""
+        """Atomically: snapshot + total_recipients + QUEUED + outbox command; idempotent.
+
+        F19 (R28): templates deleted (or recreated with another id) after the draft was
+        saved become tombstones in ``buttons_snapshot`` + a ``mailing_buttons_dropped``
+        warning (after the commit) instead of disappearing silently.
+        """
         mailing = await self.repo.get(mailing_id, for_update=True)
         if mailing is None:
             raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
@@ -558,12 +596,20 @@ class MailingService:
             raise DomainError(
                 "Transactional outbox is unavailable", code="transactional_outbox_required"
             )
+        dropped: list[dict[str, Any]] = []
         async with self._transaction():
-            # Refresh the snapshot from the CURRENT templates; deleted ones drop out.
+            # Refresh the snapshot from the CURRENT templates; deleted ones become
+            # tombstones (kept for the report, never delivered - F19 R28).
             ids = [UUID(entry["id"]) for entry in mailing.buttons_snapshot]
             current = {b.id: b for b in await self.repo.buttons_by_ids(mailing.tenant_id, ids)}
+            dropped = [
+                entry for entry in mailing.buttons_snapshot if UUID(entry["id"]) not in current
+            ]
             mailing.buttons_snapshot = [
-                button_snapshot(current[bid]) for bid in ids if bid in current
+                button_snapshot(current[UUID(entry["id"])])
+                if UUID(entry["id"]) in current
+                else {**entry, SNAPSHOT_DROPPED_KEY: True}
+                for entry in mailing.buttons_snapshot
             ]
             mailing.total_recipients = await self.repo.freeze_recipients(
                 mailing.id, mailing.tenant_id
@@ -578,7 +624,18 @@ class MailingService:
                 mailing_id=str(mailing.id),
                 total_recipients=mailing.total_recipients,
             )
-            return mailing
+        # TP-3: emitted only after the launch transaction committed - a rollback never
+        # leaves a false "buttons dropped" warning behind.
+        if dropped:
+            _log.warning(
+                "mailing_buttons_dropped",
+                mailing_id=str(mailing.id),
+                tenant_id=str(mailing.tenant_id),
+                count=len(dropped),
+                button_ids=[str(entry["id"]) for entry in dropped],
+                labels=[str(entry.get("label", "")) for entry in dropped],
+            )
+        return mailing
 
 
 __all__ = [
@@ -586,8 +643,11 @@ __all__ = [
     "MEDIA_MAX_BYTES",
     "PHOTO_MAX_BYTES",
     "MailingService",
+    "SNAPSHOT_DROPPED_KEY",
     "button_snapshot",
     "catalog_button_target_exists",
+    "dropped_button_count",
+    "is_dropped_button",
     "resolve_catalog_button_name",
     "validate_button_target",
     "validate_button_target_format",

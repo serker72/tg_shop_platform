@@ -10,6 +10,11 @@ clamped server-side - ``when``-style hiding alone is never trusted. The card pho
 is fetched from StorageService once and then sent by the per-bot cached file_id
 (the mailings pattern). ``sf:buy:``/``sf:topup`` are stub extension points for
 task-08 (purchase) / task-09 (balance top-up): no money moves here.
+
+Mailing entries (task-10, F19 R29) use their own ``sf:mc:``/``sf:ms:``/``sf:mp:``
+callbacks: the storefront screen is sent as a NEW message with «Назад» = ``sf:mb``
+(the screen is removed, the untouched mailing stays); ``sf:c:``/``sf:sub:`` keep
+editing the clicked message in place (older delivered mailings).
 """
 
 from __future__ import annotations
@@ -61,7 +66,10 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_BUY_PREFIX,
     SF_BUY_QTY_PREFIX,
     SF_CATEGORY_PREFIX,
+    SF_MAILING_BACK_CALLBACK,
+    SF_MAILING_CATEGORY_PREFIX,
     SF_MAILING_PRODUCT_PREFIX,
+    SF_MAILING_SUBCATEGORY_PREFIX,
     SF_PRODUCT_PREFIX,
     SF_SECTION_PREFIX,
     SF_SECTIONS_CALLBACK,
@@ -392,12 +400,43 @@ async def _render(callback: CallbackQuery, text: str, markup: InlineKeyboardMark
     message = callback.message
     if not isinstance(message, Message):
         return
-    if message.photo or message.video or message.document or message.animation:
+    if _has_media(message):
         with suppress(TelegramAPIError):
             await message.delete()
         await message.answer(text, reply_markup=markup)
         return
     await _edit_screen(message, text, markup)
+
+
+def _has_media(message: Message) -> bool:
+    """A media message (card photo etc.) has no text to edit - it is replaced instead."""
+    return bool(message.photo or message.video or message.document or message.animation)
+
+
+def _is_mailing_entry_screen(message: Message) -> bool:
+    """F19 (R29): a storefront screen opened from a mailing carries its own «Назад» row.
+
+    A mailing button is generated with the page marker ``:0`` (``sf:mc:<hex>:0`` /
+    ``sf:ms:<hex>:0``), while every screen rendered by the client bot carries pages >= 1
+    (server-clamped) or the constant ``sf:mb`` - so the mailing message itself is NEVER
+    recognised as an entry screen, whatever the button texts are (no text check). The
+    check needs no server state and tells the mailing button press (-> NEW message) from
+    pagination / F7 re-entry on the entry screen (-> edit in place).
+    """
+    markup = message.reply_markup
+    if not isinstance(markup, InlineKeyboardMarkup) or not markup.inline_keyboard:
+        return False
+    last_row = markup.inline_keyboard[-1]
+    if len(last_row) != 1:
+        return False
+    data = last_row[0].callback_data or ""
+    if data == SF_MAILING_BACK_CALLBACK:
+        return True
+    for prefix in (SF_MAILING_CATEGORY_PREFIX, SF_MAILING_SUBCATEGORY_PREFIX):
+        if data.startswith(prefix):
+            parsed = _parse_id_page(data, prefix)
+            return parsed is not None and parsed[1] >= 1
+    return False
 
 
 def build_catalog_router(
@@ -438,6 +477,47 @@ def build_catalog_router(
                     item_suffix=item_suffix,
                 ),
             )
+
+    async def _show_mailing_list(
+        callback: CallbackQuery,
+        locale: str,
+        result: CatalogPage | None,
+        *,
+        title: str,
+        item_prefix: str,
+        pager_prefix: str,
+        item_suffix: str = ":1",
+    ) -> None:
+        """F19 (R29): a list opened from a mailing button - the mailing is never edited.
+
+        The first entry is sent as a NEW message with «Назад» = ``sf:mb``. Pagination
+        and F7 re-entry happen on that very screen (it carries the ``sf:mb`` row) and
+        edit it in place, so no duplicate screens pile up. A photo card (media) met on
+        that path is replaced with a new message instead - a media message has no text
+        to edit.
+        """
+        message = callback.message
+        with _locale_ctx(i18n, locale):
+            if result is None or not isinstance(message, Message):
+                await _answer(callback, _("Недоступно."))
+                return
+            await _answer(callback)
+            markup = _list_markup(
+                result,
+                item_prefix=item_prefix,
+                pager_prefix=pager_prefix,
+                back_data=SF_MAILING_BACK_CALLBACK,
+                item_suffix=item_suffix,
+            )
+            if _is_mailing_entry_screen(message):
+                if not _has_media(message):
+                    await _edit_screen(message, _list_text(title, result), markup)
+                    return
+                # F7 «Назад» from a photo card (the ``_render`` pattern): replace the
+                # media screen with a new message; it carries ``sf:mb`` again.
+                with suppress(TelegramAPIError):
+                    await message.delete()
+            await message.answer(_list_text(title, result), reply_markup=markup)
 
     async def _sections(tenant_id: UUID, locale: str, page: int) -> CatalogPage | None:
         async with session_factory() as session:
@@ -694,7 +774,11 @@ def build_catalog_router(
         card: ProductCard,
         text: str,
         markup: InlineKeyboardMarkup,
+        *,
+        delete_source: bool = True,
     ) -> None:
+        """Photo card (or text fallback); ``delete_source=False`` keeps the clicked message
+        (F19 R29: a mailing entry card is a NEW message, the mailing is never deleted)."""
         message = callback.message
         if not isinstance(message, Message):
             return
@@ -741,10 +825,14 @@ def build_catalog_router(
                         while len(_FILE_IDS) >= _FILE_IDS_MAX:
                             _FILE_IDS.pop(next(iter(_FILE_IDS)))
                         _FILE_IDS[(bot_id, key)] = sent.photo[-1].file_id
-                    with suppress(TelegramAPIError):
-                        await message.delete()
+                    if delete_source:
+                        with suppress(TelegramAPIError):
+                            await message.delete()
                     return
-        await _render(callback, text, markup)
+        if delete_source:
+            await _render(callback, text, markup)
+        else:
+            await message.answer(text, reply_markup=markup)
 
     async def open_card(
         callback: CallbackQuery,
@@ -796,7 +884,11 @@ def build_catalog_router(
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
     ) -> None:
-        """task-10 p.2: ``sf:mp:<product_hex>`` mailing entry - first live placement wins."""
+        """task-10 p.2: ``sf:mp:<product_hex>`` mailing entry - first live placement wins.
+
+        F19 R29: the card is a NEW message; «Назад» = ``sf:mb`` goes back to the mailing
+        (a mailing entry has no browsing parent, never a stale ``cur:products``).
+        """
         if event_chat is None or event_chat.type != "private":
             return
         locale = _resolve_locale(
@@ -814,20 +906,127 @@ def build_catalog_router(
                 await _answer(callback, _("Недоступно."))
                 return
             await _answer(callback)
-            # fix-1: a mailing entry has no browsing parent - «Назад» goes to the
-            # card's OWN subcategory page 1, never to a stale cur:products.
-            back = await _nav_update(
+            await _send_card(
+                callback,
+                bot,
+                bot_id,
+                card,
+                _card_text(card),
+                _card_markup(card, back_data=SF_MAILING_BACK_CALLBACK),
+                delete_source=False,
+            )
+
+    async def open_mailing_categories(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """F19 (R29): ``sf:mc:<category_hex>:<page>`` - subcategories of a mailing category.
+
+        Mailing buttons carry the ``:0`` marker (first page, server-clamped to 1); pages
+        >= 1 come from the pager / F7 re-entry on the entry screen.
+        """
+        if event_chat is None or event_chat.type != "private":
+            return
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        parsed = _parse_id_page(callback.data or "", SF_MAILING_CATEGORY_PREFIX)
+        result = None
+        if parsed is not None:
+            category_id, page = parsed
+            async with session_factory() as session:
+                result = await StorefrontService(session).list_subcategories(
+                    tenant_id, category_id, locale, page=page
+                )
+        if result is not None and parsed is not None:
+            # F7: the mailing entry is the root of its own path - the «Назад» of the
+            # products level opened from this list re-enters through sf:mc (last-path-wins).
+            await _nav_update(
                 bot_id,
                 tenant_id,
                 callback.from_user.id,
-                level="card",
-                current=None,
-                parent=None,
-                fallback=f"{SF_SUBCATEGORY_PREFIX}{card.subcategory_id.hex}:1",
+                level="subcategories",
+                current=f"{SF_MAILING_CATEGORY_PREFIX}{parsed[0].hex}:{result.page}",
             )
-            await _send_card(
-                callback, bot, bot_id, card, _card_text(card), _card_markup(card, back_data=back)
+        await _show_mailing_list(
+            callback,
+            locale,
+            result,
+            title=_("Подкатегории"),
+            item_prefix=SF_SUBCATEGORY_PREFIX,
+            pager_prefix=(
+                f"{SF_MAILING_CATEGORY_PREFIX}{parsed[0].hex}:"
+                if parsed
+                else SF_MAILING_CATEGORY_PREFIX
+            ),
+        )
+
+    async def open_mailing_subcategories(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        event_chat: Chat | None = None,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        """F19 (R29): ``sf:ms:<subcategory_hex>:<page>`` - products of a mailing subcategory.
+
+        Mailing buttons carry the ``:0`` marker (first page, server-clamped to 1); pages
+        >= 1 come from the pager / F7 re-entry on the entry screen.
+        """
+        if event_chat is None or event_chat.type != "private":
+            return
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        parsed = _parse_id_page(callback.data or "", SF_MAILING_SUBCATEGORY_PREFIX)
+        result = None
+        if parsed is not None:
+            subcategory_id, page = parsed
+            async with session_factory() as session:
+                result = await StorefrontService(session).list_products(
+                    tenant_id, subcategory_id, locale, page=page
+                )
+        if result is not None and parsed is not None:
+            # F7: the entry is the root of its own path (a product card opened from this
+            # list keeps its own subcategory page as the back target).
+            await _nav_update(
+                bot_id,
+                tenant_id,
+                callback.from_user.id,
+                level="products",
+                current=f"{SF_MAILING_SUBCATEGORY_PREFIX}{parsed[0].hex}:{result.page}",
             )
+        await _show_mailing_list(
+            callback,
+            locale,
+            result,
+            title=_("Товары"),
+            item_prefix=SF_PRODUCT_PREFIX,
+            pager_prefix=(
+                f"{SF_MAILING_SUBCATEGORY_PREFIX}{parsed[0].hex}:"
+                if parsed
+                else SF_MAILING_SUBCATEGORY_PREFIX
+            ),
+            item_suffix="",
+        )
+
+    async def mailing_back(callback: CallbackQuery, event_chat: Chat | None = None) -> None:
+        """F19 (R29): ``sf:mb`` - «Назад» of a mailing-entry screen.
+
+        Telegram cannot scroll to an arbitrary message: the entry screen is removed so
+        the untouched mailing message is the last one in the chat again.
+        """
+        message = callback.message
+        await _answer(callback)
+        if event_chat is None or event_chat.type != "private" or not isinstance(message, Message):
+            return
+        with suppress(TelegramAPIError):
+            await message.delete()
 
     async def buy_start(
         callback: CallbackQuery,
@@ -2285,6 +2484,14 @@ def build_catalog_router(
     router.callback_query.register(open_card, F.data.startswith(SF_PRODUCT_PREFIX))
     router.callback_query.register(
         open_mailing_product, F.data.startswith(SF_MAILING_PRODUCT_PREFIX)
+    )
+    # F19 R29: mailing-only entries -> NEW message; «Назад» -> sf:mb (back to the mailing).
+    router.callback_query.register(mailing_back, F.data == SF_MAILING_BACK_CALLBACK)
+    router.callback_query.register(
+        open_mailing_categories, F.data.startswith(SF_MAILING_CATEGORY_PREFIX)
+    )
+    router.callback_query.register(
+        open_mailing_subcategories, F.data.startswith(SF_MAILING_SUBCATEGORY_PREFIX)
     )
     router.callback_query.register(open_products, F.data.startswith(SF_SUBCATEGORY_PREFIX))
     router.callback_query.register(open_categories, F.data.startswith(SF_SECTION_PREFIX))

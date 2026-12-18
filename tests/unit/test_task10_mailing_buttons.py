@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from aiogram.types import Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy.dialects import postgresql
 from structlog.testing import capture_logs
 
 from app.entrypoints.bot_worker import mailings as worker
 from app.modules.mailings import service as svc
 from app.modules.orders import tasks as orders_tasks
+from app.modules.storefront.presentation.tg_client.catalog import (
+    _is_mailing_entry_screen,
+)
 from app.shared_kernel.domain.exceptions import ValidationError
 
 pytestmark = pytest.mark.req("R-III.1")
@@ -130,7 +135,11 @@ async def test_keyboard_builds_catalog_callbacks_within_64_bytes() -> None:
         for button in row
         if button.callback_data
     ]
-    assert datas == [f"sf:c:{cid.hex}:1", f"sf:sub:{sid.hex}:1", f"sf:mp:{pid.hex}"]
+    # F19 R29: mailing-only prefixes with the ``:0`` page marker (sf:c:/sf:sub: would
+    # edit the mailing in place); 40 / 40 / 38 bytes.
+    assert datas == [f"sf:mc:{cid.hex}:0", f"sf:ms:{sid.hex}:0", f"sf:mp:{pid.hex}"]
+    assert [len(data.encode()) for data in datas] == [40, 40, 38]
+    assert all(not data.startswith(("sf:c:", "sf:sub:")) for data in datas)
     assert all(len(data.encode()) <= 64 for data in datas)
     assert keyboard.inline_keyboard[0][0].url == "https://x"
 
@@ -294,3 +303,136 @@ async def test_keyboard_all_targets_invalid_returns_none() -> None:
     keyboard, skipped = await worker.mailing_keyboard(snapshot, target_exists=exists)
     assert keyboard is None
     assert skipped == 2
+
+
+async def test_keyboard_never_delivers_launch_tombstones() -> None:
+    """F19 R28: a template deleted before launch stays in the snapshot as a tombstone."""
+    tombstone = {
+        "id": str(uuid4()),
+        "label": "gone",
+        "button_type": "product",
+        "target_value": str(uuid4()),
+        "dropped": True,
+    }
+    live = {"label": "ok", "button_type": "link", "target_value": "https://x"}
+
+    async def exists(_t: str, _v: str) -> bool:
+        raise AssertionError("a tombstone must not be revalidated")
+
+    with capture_logs() as logs:
+        keyboard, skipped = await worker.mailing_keyboard([tombstone, live], target_exists=exists)
+    assert skipped == 0  # neither delivered nor counted as invalid
+    assert keyboard is not None
+    assert len(keyboard.inline_keyboard) == 1
+    assert not [entry for entry in logs if entry["event"] == "mailing_button_skipped"]
+
+
+def test_report_text_lists_dropped_then_invalid_buttons() -> None:
+    """F19 R28: the creator report gets the «Пропущено удалённых кнопок» line (launch,
+    before the delivery-time «невалидных» line); both only when the counter is non-zero."""
+    import gettext as gettext_module
+
+    mailing = cast(
+        Any,
+        SimpleNamespace(
+            status="COMPLETED", sent_count=3, blocked_count=0, failed_count=1, total_recipients=4
+        ),
+    )
+    translation = gettext_module.NullTranslations()
+    text = worker._report_text(translation, mailing, skipped_buttons=2, dropped_buttons=1)
+    assert text == (
+        "Рассылка завершена (COMPLETED): отправлено 3, заблокировано 0, ошибок 1 из 4. "
+        "Пропущено удалённых кнопок: 1. Пропущено невалидных кнопок: 2."
+    )
+    assert "Пропущено" not in worker._report_text(translation, mailing)
+
+
+def test_obsolete_stub_texts_are_gone() -> None:
+    """F19 R27: no «доступно позже» / «заглушка» promises in the app sources."""
+    app_dir = Path(__file__).resolve().parents[2] / "app"
+    offenders = [
+        f"{path.relative_to(app_dir)}: {needle}"
+        for path in sorted(app_dir.rglob("*.py"))
+        for needle in ("доступно позже", "заглушка, доступно в следующих версиях")
+        if needle in path.read_text(encoding="utf-8")
+    ]
+    assert not offenders
+
+
+def test_button_row_label_has_no_stub_suffix() -> None:
+    from app.modules.mailings.presentation.tg_master.buttons import _row_label
+
+    assert _row_label("Акции", "category") == "Акции · Категория"
+    assert _row_label("Сайт", "link") == "Сайт · Ссылка"
+
+
+async def test_count_invalid_buttons_skips_tombstones(fake_repo: type[_FakeScopedRepo]) -> None:
+    """TP-5: a tombstone is not revalidated; only live catalog buttons with an unavailable
+    target count (the Master Bot card line)."""
+    tenant_id = uuid4()
+    fake_repo.rows = []  # nothing live in the catalog
+    service = svc.MailingService(
+        AsyncMock(), permissions=AsyncMock(), publisher=AsyncMock(), storage=AsyncMock()
+    )
+    mailing = SimpleNamespace(
+        tenant_id=tenant_id,
+        buttons_snapshot=[
+            {
+                "id": str(uuid4()),
+                "label": "gone",
+                "button_type": "product",
+                "target_value": str(uuid4()),
+                "dropped": True,
+            },
+            {
+                "id": str(uuid4()),
+                "label": "p",
+                "button_type": "product",
+                "target_value": str(uuid4()),
+            },
+            {"id": str(uuid4()), "label": "c", "button_type": "category", "target_value": "42"},
+            {"id": str(uuid4()), "label": "l", "button_type": "link", "target_value": "https://x"},
+        ],
+    )
+    assert await service.count_invalid_buttons(cast(Any, mailing)) == 2
+
+
+def _one_button_screen(data: str, text: str) -> Message:
+    return Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=1, type="private"),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=data)]]
+        ),
+    )
+
+
+def test_mailing_entry_screen_detection_pin() -> None:
+    """TP-4: mailing buttons (``:0`` marker) are NEVER entry screens - even a single button
+    labelled «Назад» in the last row; rendered screens (pages >= 1 / ``sf:mb``) are, with
+    no text check at all."""
+    hex32 = uuid4().hex
+    assert not _is_mailing_entry_screen(_one_button_screen(f"sf:mc:{hex32}:0", "Назад"))
+    assert not _is_mailing_entry_screen(_one_button_screen(f"sf:ms:{hex32}:0", "Назад"))
+    assert not _is_mailing_entry_screen(_one_button_screen("sf:mp:" + hex32, "Назад"))
+    assert not _is_mailing_entry_screen(_one_button_screen(f"sf:mc:{hex32}:x", "Назад"))
+    assert not _is_mailing_entry_screen(_one_button_screen("sf:c:" + hex32 + ":1", "Назад"))
+    assert _is_mailing_entry_screen(_one_button_screen(f"sf:mc:{hex32}:1", "Назад"))
+    assert _is_mailing_entry_screen(_one_button_screen(f"sf:ms:{hex32}:12", "Whatever"))
+    assert _is_mailing_entry_screen(_one_button_screen("sf:mb", "Whatever"))
+    two_rows = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=1, type="private"),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="A", callback_data="sf:mb")],
+                [
+                    InlineKeyboardButton(text="B", callback_data="sf:x"),
+                    InlineKeyboardButton(text="C", callback_data="sf:mb"),
+                ],
+            ]
+        ),
+    )
+    assert not _is_mailing_entry_screen(two_rows)  # the back row must be a single button

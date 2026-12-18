@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-18 21:59+0300\n"
+"POT-Creation-Date: 2026-12-18 22:10+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,9 +16,6 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.18.0\n"
-
-msgid " · доступно позже"
-msgstr ""
 
 #, python-brace-format
 msgid ", топик #{thread}"
@@ -1643,7 +1640,7 @@ msgstr ""
 msgid "Отправлено: {n}"
 msgstr ""
 
-msgid "Отправьте ID цели (заглушка, доступно в следующих версиях):"
+msgid "Отправьте ID цели:"
 msgstr ""
 
 msgid ""
@@ -2113,6 +2110,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Пропущено невалидных кнопок: {count}."
+msgstr ""
+
+#, python-brace-format
+msgid "Пропущено удалённых кнопок: {count}."
 msgstr ""
 
 msgid "Профиль"

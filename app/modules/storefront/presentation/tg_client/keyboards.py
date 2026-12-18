@@ -21,7 +21,10 @@ __all__ = [
     "SF_BUY_PREFIX",
     "SF_BUY_QTY_PREFIX",
     "SF_CATEGORY_PREFIX",
+    "SF_MAILING_BACK_CALLBACK",
+    "SF_MAILING_CATEGORY_PREFIX",
     "SF_MAILING_PRODUCT_PREFIX",
+    "SF_MAILING_SUBCATEGORY_PREFIX",
     "SF_PRODUCT_PREFIX",
     "SF_SECTIONS_CALLBACK",
     "SF_SECTIONS_PAGE_PREFIX",
@@ -69,6 +72,14 @@ SF_PRODUCT_PREFIX: Final = "sf:p:"
 #: Callback-data prefix of the mailing product entry (``sf:mp:<product_hex>``, task-10):
 #: resolves the FIRST live placement at press time (sort_order, created_at, id).
 SF_MAILING_PRODUCT_PREFIX: Final = "sf:mp:"
+#: Callback-data prefix of a mailing category entry (``sf:mc:<category_hex>:<page>``, F19 R29):
+#: the storefront screen is sent as a NEW message; the mailing is never edited.
+SF_MAILING_CATEGORY_PREFIX: Final = "sf:mc:"
+#: Callback-data prefix of a mailing subcategory entry (``sf:ms:<sub_hex>:<page>``, F19 R29).
+SF_MAILING_SUBCATEGORY_PREFIX: Final = "sf:ms:"
+#: Callback data of «Назад» on a screen opened from a mailing (F19 R29): the screen
+#: message is removed, the untouched mailing message becomes the last one again.
+SF_MAILING_BACK_CALLBACK: Final = "sf:mb"
 #: Callback-data prefix of the buy entry (``sf:buy:<placement_hex>``) - task-08.
 SF_BUY_PREFIX: Final = "sf:buy:"
 #: Callback-data prefix of the quantity choice (``sf:buyq:<placement_hex>:<qty>``).

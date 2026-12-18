@@ -21,11 +21,12 @@ from uuid import uuid4
 
 import pytest
 from aiogram import Dispatcher
-from aiogram.methods import EditMessageText
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from faststream.rabbit import ExchangeType, RabbitExchange
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from app.core.config import Settings
 from app.core.observability.broker import build_rabbit_broker
@@ -73,6 +74,16 @@ async def _seed(engine: AsyncEngine) -> SimpleNamespace:
     # W5-fix B7: self-healing for ALL tests of this file - a previously crashed
     # run may have leaked the fixed ACTOR user (unique telegram_user_id).
     async with engine.begin() as connection:
+        # Leaked mailings of that user would block the user delete (FK mailings.created_by).
+        leaked_creator = select(IamUser.id).where(IamUser.telegram_user_id == ACTOR)
+        await connection.execute(
+            delete(MailingDelivery).where(
+                MailingDelivery.mailing_id.in_(
+                    select(Mailing.id).where(Mailing.created_by.in_(leaked_creator))
+                )
+            )
+        )
+        await connection.execute(delete(Mailing).where(Mailing.created_by.in_(leaked_creator)))
         await connection.execute(delete(IamUser).where(IamUser.telegram_user_id == ACTOR))
     async with AsyncSession(engine, expire_on_commit=False) as session:
         tenant = Tenant(name="Shop", slug=f"shop-{uuid4().hex[:8]}")
@@ -260,12 +271,27 @@ async def test_mailing_product_button_via_real_relay_opens_card(
         await dispatcher.feed_update(
             bot_mock, update, bot_id=ns.bot_id, telegram_bot_id=111, tenant_id=ns.tenant_id
         )
-        edits = [
+        # F19 R29: the card is a NEW message; the mailing message is never edited/deleted.
+        touched = [
             call.args[0]
             for call in bot_mock.await_args_list
-            if call.args and isinstance(call.args[0], EditMessageText)
+            if call.args and isinstance(call.args[0], (EditMessageText, DeleteMessage))
         ]
-        assert edits and "Товар" in (edits[-1].text or "")
+        assert not touched
+        sent = [
+            call.args[0]
+            for call in bot_mock.await_args_list
+            if call.args and isinstance(call.args[0], SendMessage)
+        ]
+        assert sent and "Товар" in (sent[-1].text or "")
+        markup = cast(Any, sent[-1].reply_markup)
+        back = [
+            button.callback_data
+            for row in markup.inline_keyboard
+            for button in row
+            if button.text == "Назад"
+        ]
+        assert back == ["sf:mb"]
     finally:
         await _cleanup(engine, ns, mailing_id)
 
@@ -469,3 +495,73 @@ async def test_preview_button_click_via_real_dispatcher_and_dishka(engine: Async
         await _cleanup(engine, ns, uuid4())
         async with engine.begin() as connection:
             await connection.execute(delete(Tenant).where(Tenant.id == foreign_tenant_id))
+
+
+async def test_launch_after_template_delete_marks_tombstone_and_reports(
+    engine: AsyncEngine,
+) -> None:
+    """F19 R28: a button deleted after the draft was saved is reported, not silently lost."""
+    ns = await _seed(engine)
+    outbox = build_outbox_broker(engine)
+    mailing_id = uuid4()
+
+    async def _exists(_t: str, _v: str) -> bool:
+        return True
+
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            category = await session.scalar(
+                select(Category).where(Category.tenant_id == ns.tenant_id)
+            )
+            assert category is not None
+            service = MailingService(
+                session,
+                permissions=AsyncMock(),
+                publisher=MailingPublisher(outbox),
+                storage=AsyncMock(),
+            )
+            button = await service.create_button(
+                ACTOR,
+                ns.tenant_id,
+                label="Кат",
+                button_type="category",
+                target_value=str(category.id),
+            )
+            mailing = await service.create_mailing(
+                ACTOR, ns.tenant_id, text="Привет", bot_id=ns.bot_id, button_ids=[button.id]
+            )
+            mailing_id = mailing.id
+            await service.delete_button(ACTOR, ns.tenant_id, button.id)
+            with capture_logs() as logs:
+                launched = await service.launch(ACTOR, mailing.id)
+            assert launched.status == MAILING_STATUS_QUEUED
+            assert launched.buttons_snapshot[0]["dropped"] is True
+            dropped = [entry for entry in logs if entry["event"] == "mailing_buttons_dropped"]
+            assert len(dropped) == 1
+            assert dropped[0]["count"] == 1
+            assert dropped[0]["button_ids"] == [str(button.id)]
+            # delivery: the tombstone is neither rendered nor counted as invalid
+            keyboard, skipped = await worker.mailing_keyboard(
+                launched.buttons_snapshot, target_exists=_exists, mailing_id=mailing.id
+            )
+            assert keyboard is None
+            assert skipped == 0
+            # the Master Bot card re-validation ignores tombstones
+            assert await service.count_invalid_buttons(launched) == 0
+            # creator report: the dropped count travels as the 6th argument
+            report = AsyncMock()
+            await worker._notify_creator(
+                session,
+                launched,
+                settings=Settings(_env_file=None),
+                report_sender=report,
+                skipped_buttons=0,
+            )
+            assert report.await_args is not None
+            assert report.await_args.args[4:] == (0, 1)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            stored = await session.scalar(select(Mailing).where(Mailing.id == mailing_id))
+            assert stored is not None
+            assert stored.buttons_snapshot[0]["dropped"] is True
+    finally:
+        await _cleanup(engine, ns, mailing_id)

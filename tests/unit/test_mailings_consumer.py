@@ -275,3 +275,77 @@ async def test_keyboard_link_only_and_invalid_catalog_skipped() -> None:
     assert skipped == 1
     assert len(keyboard.inline_keyboard) == 1
     assert keyboard.inline_keyboard[0][0].url == "https://x"
+
+
+def _tombstone_mailing() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid4(),
+        tenant_id=uuid4(),
+        created_by=uuid4(),
+        text="Привет",
+        status="RUNNING",
+        buttons_snapshot=[
+            {
+                "id": str(uuid4()),
+                "label": "gone",
+                "button_type": "link",
+                "target_value": "https://gone",
+                "dropped": True,
+            },
+            {"id": str(uuid4()), "label": "ok", "button_type": "link", "target_value": "https://x"},
+        ],
+    )
+
+
+def _creator_session() -> AsyncMock:
+    session = AsyncMock()
+    session.execute.return_value = Mock(first=Mock(return_value=(4242, "ru")))
+    return session
+
+
+async def test_notify_creator_derives_dropped_buttons_from_the_snapshot() -> None:
+    """TP-2: the 6th report argument is derived from the snapshot tombstones in one place."""
+    report = AsyncMock()
+    await worker._notify_creator(
+        _creator_session(),
+        cast(Any, _tombstone_mailing()),
+        settings=Settings(_env_file=None),
+        report_sender=report,
+        skipped_buttons=2,
+    )
+    assert report.await_args is not None
+    assert report.await_args.args[4:] == (2, 1)
+
+
+async def test_fail_exhausted_report_carries_dropped_buttons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TP-2: the FAILED branch (transient cap) reports the launch-time tombstones too."""
+    owner = uuid4()
+    mailing = _tombstone_mailing()
+    mailing.claim_owner = owner
+    repo = AsyncMock(spec=MailingRepository)
+    repo.get.return_value = mailing
+    repo.finish.return_value = ({"FAILED": 3}, True)
+    monkeypatch.setattr(worker, "MailingRepository", lambda _s: repo)
+    session = _creator_session()
+
+    class _Ctx:
+        async def __aenter__(self) -> Any:
+            return session
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    report = AsyncMock()
+    await worker._fail_exhausted(
+        cast(Any, Mock(return_value=_Ctx())),
+        mailing.id,
+        settings=Settings(_env_file=None),
+        report_sender=report,
+        metrics=None,
+        owner=owner,
+    )
+    assert mailing.status == "FAILED"
+    assert report.await_args is not None
+    assert report.await_args.args[4:] == (0, 1)

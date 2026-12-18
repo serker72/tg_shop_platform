@@ -7,6 +7,11 @@ batches with short transactions (F9) - no DB transaction is held across a networ
 Transient failures (network / Telegram server / storage / Redis / DB) use a bounded
 requeue (attempt counter in headers, cap 3); after the cap the remaining PENDING rows and
 the mailing become FAILED and the creator is notified. An ambiguous outcome is never SENT.
+
+Catalog buttons (task-10, F19 R29) are delivered with the mailing-only ``sf:mc:``/``sf:ms:``/
+``sf:mp:`` callbacks: the client bot renders them as a NEW message, the mailing itself is
+never edited. Templates deleted before launch stay in the snapshot as ``dropped`` tombstones
+(F19 R28): never delivered, reported to the creator as «Пропущено удалённых кнопок».
 """
 
 from __future__ import annotations
@@ -57,7 +62,11 @@ from app.modules.mailings.models import (
 )
 from app.modules.mailings.publisher import MAILING_QUEUE
 from app.modules.mailings.repository import MailingRepository
-from app.modules.mailings.service import catalog_button_target_exists
+from app.modules.mailings.service import (
+    catalog_button_target_exists,
+    dropped_button_count,
+    is_dropped_button,
+)
 from app.shared_kernel.domain.storage import StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
 from app.shared_kernel.infrastructure.tenant_log_events import (
@@ -113,10 +122,15 @@ class _Customer(Protocol):
 #: Per-bot sliding-window limiter of the delivery (R2-a) lives in ``rate_limit.py`` since
 #: tenant-log-streams W3 (``tokens`` for albums); the mailings behaviour is unchanged.
 
-#: task-10 p.2: catalog buttons reuse the storefront ``sf:`` callback contract.
+#: task-10 p.2 + F19 R29: mailing-only ``sf:m*`` callbacks (<= 64 bytes). The storefront
+#: prefixes ``sf:c:``/``sf:sub:`` are NOT used: they edit the clicked message in place and
+#: would overwrite the mailing; ``sf:mp:`` already was mailing-only (task-10). The list
+#: entries carry the page marker ``:0`` (first page, clamped to 1 by the service): a
+#: rendered storefront screen always has pages >= 1, so the client bot can tell the
+#: mailing button press from pagination / F7 re-entry on the entry screen.
 _CATALOG_CALLBACKS: Final[dict[str, str]] = {
-    "category": "sf:c:{hex}:1",
-    "subcategory": "sf:sub:{hex}:1",
+    "category": "sf:mc:{hex}:0",
+    "subcategory": "sf:ms:{hex}:0",
     "product": "sf:mp:{hex}",
 }
 
@@ -129,14 +143,18 @@ async def mailing_keyboard(
 ) -> tuple[InlineKeyboardMarkup | None, int]:
     """Delivery keyboard from the snapshot; returns (markup, skipped_invalid_count).
 
-    ``link`` stays a URL button; catalog types become ``sf:`` callbacks after a live
-    tenant-scoped revalidation (task-10 p.2/p.4). An invalid catalog target is skipped
-    with a warning - the mailing never fails; ``contest`` stays a IV stub dropped
-    silently as before. Every callback_data is <= 64 bytes by construction.
+    ``link`` stays a URL button; catalog types become ``sf:mc:``/``sf:ms:``/``sf:mp:``
+    callbacks after a live tenant-scoped revalidation (task-10 p.2/p.4). An invalid
+    catalog target is skipped with a warning - the mailing never fails; ``contest`` stays
+    a IV stub dropped silently as before. Launch-time tombstones (template deleted, F19
+    R28) are never delivered and are not counted as invalid. Every callback_data is
+    <= 64 bytes by construction.
     """
     rows: list[list[InlineKeyboardButton]] = []
     skipped = 0
     for entry in snapshot:
+        if is_dropped_button(entry):
+            continue
         button_type = str(entry.get("button_type", ""))
         if button_type == "link":
             rows.append([InlineKeyboardButton(text=entry["label"], url=entry["target_value"])])
@@ -187,7 +205,8 @@ def _extract_file_id(message: Message, media_type: str) -> str | None:
 
 
 BotFactory = Callable[[str, str | None], Any]
-#: (settings, creator_tg_id, mailing, locale, skipped_buttons) - extended by task-10 p.4.
+#: (settings, creator_tg_id, mailing, locale, skipped_buttons, dropped_buttons) -
+#: skipped_buttons by task-10 p.4, dropped_buttons by F19 R28.
 ReportSender = Callable[..., Awaitable[None]]
 
 
@@ -288,12 +307,43 @@ async def send_to_customer(
     return None
 
 
+def _report_text(
+    translation: gettext_module.NullTranslations,
+    mailing: Mailing,
+    *,
+    skipped_buttons: int = 0,
+    dropped_buttons: int = 0,
+) -> str:
+    """Creator report: counters + optional lines for dropped (launch, F19) and invalid
+    (delivery, task-10) buttons - both lines only when the counter is non-zero."""
+    text = translation.gettext(
+        "Рассылка завершена ({status}): отправлено {sent}, заблокировано {blocked}, "
+        "ошибок {failed} из {total}."
+    ).format(
+        status=mailing.status,
+        sent=mailing.sent_count,
+        blocked=mailing.blocked_count,
+        failed=mailing.failed_count,
+        total=mailing.total_recipients,
+    )
+    if dropped_buttons:
+        text += " " + translation.gettext("Пропущено удалённых кнопок: {count}.").format(
+            count=dropped_buttons
+        )
+    if skipped_buttons:
+        text += " " + translation.gettext("Пропущено невалидных кнопок: {count}.").format(
+            count=skipped_buttons
+        )
+    return text
+
+
 async def _send_report(
     settings: Settings,
     telegram_user_id: int,
     mailing: Mailing,
     locale: str,
     skipped_buttons: int = 0,
+    dropped_buttons: int = 0,
 ) -> None:
     """T4-a / R6-a: direct send via a dedicated Master Bot session, creator locale."""
     token = settings.telegram.master_bot_token
@@ -309,20 +359,9 @@ async def _send_report(
     translation = gettext_module.translation(
         I18N_DOMAIN, str(LOCALES_DIR), languages=[locale, DEFAULT_LOCALE], fallback=True
     )
-    text = translation.gettext(
-        "Рассылка завершена ({status}): отправлено {sent}, заблокировано {blocked}, "
-        "ошибок {failed} из {total}."
-    ).format(
-        status=mailing.status,
-        sent=mailing.sent_count,
-        blocked=mailing.blocked_count,
-        failed=mailing.failed_count,
-        total=mailing.total_recipients,
+    text = _report_text(
+        translation, mailing, skipped_buttons=skipped_buttons, dropped_buttons=dropped_buttons
     )
-    if skipped_buttons:
-        text += " " + translation.gettext("Пропущено невалидных кнопок: {count}.").format(
-            count=skipped_buttons
-        )
     bot = Bot(token.get_secret_value(), session=build_bot_session(proxy_url))
     try:
         await bot.send_message(telegram_user_id, text)
@@ -337,7 +376,12 @@ async def _notify_creator(
     settings: Settings,
     report_sender: ReportSender | None,
     skipped_buttons: int = 0,
+    dropped_buttons: int | None = None,
 ) -> None:
+    """Creator report (COMPLETED and FAILED alike); ``dropped_buttons`` defaults to the
+    launch-time tombstones of the snapshot (F19 R28) - derived here, in one place."""
+    if dropped_buttons is None:
+        dropped_buttons = dropped_button_count(mailing.buttons_snapshot)
     row = (
         await session.execute(
             select(User.telegram_user_id, TenantSettings.default_language_code)
@@ -350,7 +394,7 @@ async def _notify_creator(
     creator_tg_id, locale = row[0], row[1] or DEFAULT_LOCALE
     try:
         await (report_sender or _send_report)(
-            settings, creator_tg_id, mailing, locale, skipped_buttons
+            settings, creator_tg_id, mailing, locale, skipped_buttons, dropped_buttons
         )
     except Exception as exc:
         _log.warning("mailing_report_failed", mailing_id=str(mailing.id), error=type(exc).__name__)

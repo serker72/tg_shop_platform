@@ -87,6 +87,7 @@ def _service(
     tenant_id: UUID, *, buttons: Any = (), bots: Any = (), mailings: Any = ()
 ) -> AsyncMock:
     service = AsyncMock()
+    service.count_invalid_buttons = AsyncMock(return_value=0)  # F19 R28: nothing invalid
     buttons = list(buttons)
     mailings = list(mailings)
 
@@ -243,11 +244,11 @@ async def test_buttons_link_validation_stub_and_delete() -> None:
     await env.press("➕ Добавить кнопку")
     await env.send("Каталог")
     await env.press("Категория")
-    assert "заглушка" in env.text()
+    assert "Отправьте ID цели:" in env.text()
     await env.send("42")
-    assert any("Каталог · Категория · доступно позже" in b for b in env.buttons())
+    assert any("Каталог · Категория" in b for b in env.buttons())
     # Card -> delete with confirmation.
-    await env.press("Каталог · Категория · доступно позже")
+    await env.press("Каталог · Категория")
     assert "Кнопка рассылки" in env.text()
     assert "Цель: 42" in env.text()
     await env.press("🗑 Удалить")
@@ -261,7 +262,7 @@ async def _reach_preview(env: Env, *, text: str = "Привет") -> Any:
     await env.send(text)
     await env.press("Без медиа")
     await env.press("Shop · link")
-    await env.press("Каталог · category · доступно позже")
+    await env.press("Каталог · category")
     await env.press("Далее")
     await env.press("Sender @sender_bot")
     return env.client.bot
@@ -516,7 +517,7 @@ async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     await env.press("Без медиа")
-    await env.press("Конкурс · contest · доступно позже")
+    await env.press("Конкурс · contest")
     await env.press("Далее")
     await env.press("Sender @sender_bot")
     before = env.text()
@@ -882,7 +883,7 @@ async def test_button_edit_empty_input_keeps_current_values() -> None:
     service = _service(tenant.id, buttons=[stub])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки рассылок")
-    await env.press("Каталог · Категория · доступно позже")
+    await env.press("Каталог · Категория")
     await env.press("✏️ Редактировать")
     await env.send("   ")  # empty label -> keeps «Каталог»
     await env.press("Категория")
@@ -1663,3 +1664,48 @@ async def test_media_refusal_shows_the_reason_text_and_logs_the_reason(
     assert event["reason"] == "too_large_for_bot_api"
     assert bot.deleted == [911]  # the refused media is removed from the chat
     assert bot.replies == [text]  # and answered with one reply quoting it
+
+
+async def test_report_card_lists_dropped_and_invalid_buttons() -> None:
+    """F19 R28 (TP-5): tombstones -> «Пропущено удалённых кнопок»; the «невалидных» line is
+    a live re-validation shown for a non-DRAFT mailing only; nothing when both are 0."""
+    tenant = _tenant("Shop", "shop")
+    tombstone = {
+        "id": str(uuid4()),
+        "label": "Каталог",
+        "button_type": "category",
+        "target_value": "42",
+        "dropped": True,
+    }
+    live = {
+        "id": str(uuid4()),
+        "label": "Товар",
+        "button_type": "product",
+        "target_value": str(uuid4()),
+    }
+
+    draft = _mailing(tenant.id, status="DRAFT", buttons_snapshot=[tombstone, live])
+    service = _service(tenant.id, mailings=[draft])
+    service.count_invalid_buttons = AsyncMock(return_value=1)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено удалённых кнопок: 1." in env.text()
+    assert "Пропущено невалидных кнопок" not in env.text()  # DRAFT: no delivery-time line
+    service.count_invalid_buttons.assert_not_awaited()
+
+    done = _mailing(tenant.id, status="COMPLETED", buttons_snapshot=[tombstone, live])
+    service = _service(tenant.id, mailings=[done])
+    service.count_invalid_buttons = AsyncMock(return_value=1)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено удалённых кнопок: 1." in env.text()
+    assert "Пропущено невалидных кнопок: 1." in env.text()
+
+    clean = _mailing(tenant.id, status="COMPLETED")
+    service = _service(tenant.id, mailings=[clean])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено" not in env.text()

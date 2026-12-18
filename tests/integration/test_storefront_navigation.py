@@ -17,8 +17,17 @@ from uuid import uuid4
 
 import pytest
 from aiogram import Dispatcher
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageText, SendMessage
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    PhotoSize,
+    Update,
+    User,
+)
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +36,7 @@ from app.modules.catalog.models import (
     Category,
     CategorySubcategory,
     Product,
+    ProductItem,
     ProductPlacement,
     Section,
     Subcategory,
@@ -34,8 +44,12 @@ from app.modules.catalog.models import (
 from app.modules.iam.models import Tenant, TenantSettings
 from app.modules.storefront.presentation.tg_client.catalog import build_catalog_router
 from app.modules.storefront.presentation.tg_client.keyboards import (
+    SF_BUY_PREFIX,
     SF_CATEGORY_PREFIX,
+    SF_MAILING_BACK_CALLBACK,
+    SF_MAILING_CATEGORY_PREFIX,
     SF_MAILING_PRODUCT_PREFIX,
+    SF_MAILING_SUBCATEGORY_PREFIX,
     SF_PRODUCT_PREFIX,
     SF_SECTION_PREFIX,
     SF_SECTIONS_CALLBACK,
@@ -129,17 +143,22 @@ async def _seed(session: AsyncSession) -> SimpleNamespace:
     )
 
 
-def _dispatcher(session_factory: Any, redis: Any = None) -> Dispatcher:
+def _dispatcher(session_factory: Any, redis: Any = None, storage: Any = None) -> Dispatcher:
     """Routers wired to the real factory: ``()`` and ``begin()`` are both real (F15, TP-W2)."""
     dispatcher = Dispatcher(disable_fsm=True)
-    dispatcher.include_router(build_catalog_router(cast(Any, session_factory), None, redis=redis))
+    dispatcher.include_router(
+        build_catalog_router(cast(Any, session_factory), None, redis=redis, storage=storage)
+    )
     return dispatcher
 
 
-async def _feed(dispatcher: Dispatcher, bot: Any, data: str, tenant_id: Any) -> None:
-    message = Message(
-        message_id=1, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="экран"
-    )
+async def _feed(
+    dispatcher: Dispatcher, bot: Any, data: str, tenant_id: Any, message: Message | None = None
+) -> None:
+    if message is None:
+        message = Message(
+            message_id=1, date=datetime.now(UTC), chat=PRIVATE, from_user=USER, text="экран"
+        )
     update = Update(
         update_id=1,
         callback_query=CallbackQuery(
@@ -349,10 +368,11 @@ async def test_mailing_entry_without_live_placement_is_unavailable(
     assert answers and answers[-1].text == "Недоступно."
 
 
-async def test_mailing_entry_back_goes_to_own_subcategory_page1(
+async def test_mailing_product_entry_is_new_message_with_back_to_mailing(
     session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
-    """fix-1 Must: sf:mp back never reads a stale cur:products of another path."""
+    """F19 R29: ``sf:mp`` sends the card as a NEW message; «Назад» -> ``sf:mb`` (never a
+    stale ``cur:products`` of another browsing path)."""
     seed = await _seed(session)
     dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
     tid = seed.tenant_id
@@ -361,10 +381,13 @@ async def test_mailing_entry_back_goes_to_own_subcategory_page1(
     await _feed(dispatcher, bot, f"{SF_SECTION_PREFIX}{seed.section.id.hex}:1", tid)
     await _feed(dispatcher, bot, f"{SF_CATEGORY_PREFIX}{seed.category.id.hex}:1", tid)
     await _feed(dispatcher, bot, f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:2", tid)
-    # enter the card via the mailing button: back = OWN subcategory, page 1
+    bot.reset_mock()
     await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{seed.placement.product_id.hex}", tid)
-    markup = _only(bot, EditMessageText)[-1].reply_markup
-    assert _button_data(markup, "Назад") == f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
+    assert not _only(bot, EditMessageText)
+    assert not _only(bot, DeleteMessage)
+    sent = _only(bot, SendMessage)
+    assert sent and "Товар 8" in sent[-1].text
+    assert _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
 
 
 async def test_mailing_entry_closed_store_is_unavailable(
@@ -381,40 +404,185 @@ async def test_mailing_entry_closed_store_is_unavailable(
     assert answers and answers[-1].text == "Недоступно."
 
 
+def _mailing_message(*buttons: InlineKeyboardButton) -> Message:
+    """A delivered mailing: user-labelled buttons only, no «Назад» row."""
+    return Message(
+        message_id=77,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        text="Acceptance III buttons",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button] for button in buttons]),
+    )
+
+
+def _screen(message_id: int, markup: Any) -> Message:
+    return Message(
+        message_id=message_id,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        text="экран",
+        reply_markup=markup,
+    )
+
+
+async def _nav_cur(redis: Any, customer_id: Any, level: str) -> str | None:
+    raw = await redis.hget(f"sf:nav:{BOT_ID}:{customer_id}", f"cur:{level}")
+    return raw.decode() if isinstance(raw, bytes) else raw
+
+
+async def test_mailing_category_entry_is_new_message_and_back_returns_to_mailing(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """F19 R29 / S10: «Категория» of a mailing -> a NEW message; the mailing is never edited;
+    deeper levels edit the entry screen; «Назад» -> ``sf:mb`` removes only that screen."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
+    tid = seed.tenant_id
+    # the mailing button carries the ``:0`` marker; F7/pager write pages >= 1
+    entry = f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:0"
+    back = f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:1"
+    mailing = _mailing_message(
+        InlineKeyboardButton(text="Категория", callback_data=entry),
+        InlineKeyboardButton(
+            text="Товар",
+            callback_data=f"{SF_MAILING_PRODUCT_PREFIX}{seed.placement.product_id.hex}",
+        ),
+    )
+    await _feed(dispatcher, bot, entry, tid, message=mailing)
+    assert not _only(bot, EditMessageText)
+    assert not _only(bot, DeleteMessage)
+    sent = _only(bot, SendMessage)
+    assert sent and "Подкатегории" in sent[-1].text
+    markup = sent[-1].reply_markup
+    assert _has_button(markup, "Подкат 0")
+    assert _button_data(markup, "Назад") == SF_MAILING_BACK_CALLBACK
+    # F7: the mailing entry is the root of its own path
+    assert await _nav_cur(redis_client, seed.customer_id, "subcategories") == back
+
+    # a subcategory pressed on the entry screen edits THAT screen in place
+    bot.reset_mock()
+    await _feed(
+        dispatcher,
+        bot,
+        f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:2",
+        tid,
+        message=_screen(78, markup),
+    )
+    assert not _only(bot, SendMessage)
+    edits = _only(bot, EditMessageText)
+    assert edits and _has_button(edits[-1].reply_markup, "Товар 8")
+    assert _button_data(edits[-1].reply_markup, "Назад") == back
+
+    # «Назад» of the products level re-enters sf:mc on the entry screen -> edited in place
+    bot.reset_mock()
+    await _feed(dispatcher, bot, back, tid, message=_screen(78, edits[-1].reply_markup))
+    assert not _only(bot, SendMessage)
+    edits = _only(bot, EditMessageText)
+    assert edits and "Подкатегории" in (edits[-1].text or "")
+    assert _button_data(edits[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
+
+    # sf:mb removes the entry screen only; the mailing message (77) is never touched
+    bot.reset_mock()
+    await _feed(
+        dispatcher, bot, SF_MAILING_BACK_CALLBACK, tid, message=_screen(78, edits[-1].reply_markup)
+    )
+    assert not _only(bot, EditMessageText)
+    assert not _only(bot, SendMessage)
+    assert [m.message_id for m in _only(bot, DeleteMessage)] == [78]
+
+
+async def test_mailing_subcategory_entry_is_new_message(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """F19 R29: ``sf:ms`` -> products list as a NEW message, back -> ``sf:mb``, cur:products."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
+    tid = seed.tenant_id
+    entry = f"{SF_MAILING_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:0"
+    back = f"{SF_MAILING_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
+    await _feed(
+        dispatcher,
+        bot,
+        entry,
+        tid,
+        message=_mailing_message(InlineKeyboardButton(text="Подкат", callback_data=entry)),
+    )
+    assert not _only(bot, EditMessageText)
+    assert not _only(bot, DeleteMessage)
+    sent = _only(bot, SendMessage)
+    assert sent and "Товары" in sent[-1].text
+    assert _has_button(sent[-1].reply_markup, "Товар 0")
+    assert _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
+    assert await _nav_cur(redis_client, seed.customer_id, "products") == back
+
+
+async def test_mailing_entry_without_redis_is_new_message_with_back_to_mailing(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F19 R29 fallback: without Redis the entry is still a NEW message with «Назад» -> sf:mb."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory, None), AsyncMock()
+    entry = f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:0"
+    await _feed(
+        dispatcher,
+        bot,
+        entry,
+        seed.tenant_id,
+        message=_mailing_message(InlineKeyboardButton(text="Категория", callback_data=entry)),
+    )
+    assert not _only(bot, EditMessageText)
+    sent = _only(bot, SendMessage)
+    assert sent and _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
+
+
 async def test_mailing_entry_sort_order_ties_resolve_by_created_at(
     session_factory: Any, session: AsyncSession, redis_client: Any
 ) -> None:
-    """Should: equal sort_order -> the earlier created_at placement wins."""
+    """Should: equal sort_order -> the earlier created_at placement wins (via «Купить»)."""
     base = await _tenant(session)
     product = await _product(session, base.tenant_id)
+    # one available unit -> the card offers «Купить» (the placement id travels in sf:buy)
+    session.add(
+        ProductItem(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            media_type="photo",
+            media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+            is_published=True,
+            status="AVAILABLE",
+        )
+    )
+    await session.flush()
     sub_a = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "A"})
     sub_b = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "B"})
     session.add_all([sub_a, sub_b])
     await session.flush()
     now = datetime.now(UTC)
-    session.add(
-        ProductPlacement(
-            tenant_id=base.tenant_id,
-            product_id=product.id,
-            subcategory_id=sub_a.id,
-            sort_order=0,
-            created_at=now - timedelta(hours=1),
-        )
+    placement_a = ProductPlacement(
+        tenant_id=base.tenant_id,
+        product_id=product.id,
+        subcategory_id=sub_a.id,
+        sort_order=0,
+        created_at=now - timedelta(hours=1),
     )
-    session.add(
-        ProductPlacement(
-            tenant_id=base.tenant_id,
-            product_id=product.id,
-            subcategory_id=sub_b.id,
-            sort_order=0,
-            created_at=now - timedelta(hours=2),
-        )
+    placement_b = ProductPlacement(
+        tenant_id=base.tenant_id,
+        product_id=product.id,
+        subcategory_id=sub_b.id,
+        sort_order=0,
+        created_at=now - timedelta(hours=2),
     )
+    session.add_all([placement_a, placement_b])
     await session.flush()
     dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
     await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{product.id.hex}", base.tenant_id)
-    markup = _only(bot, EditMessageText)[-1].reply_markup
-    assert _button_data(markup, "Назад") == f"{SF_SUBCATEGORY_PREFIX}{sub_b.id.hex}:1"
+    sent = _only(bot, SendMessage)
+    assert sent
+    markup = sent[-1].reply_markup
+    assert _button_data(markup, "Купить") == f"{SF_BUY_PREFIX}{placement_b.id.hex}"
+    assert _button_data(markup, "Назад") == SF_MAILING_BACK_CALLBACK
 
 
 def _edits_of(bot: Any) -> list[Any]:
@@ -619,3 +787,113 @@ async def test_topup_gateway_window_from_photo_card(
     assert _button_data(sends[-1].reply_markup, "Назад") == f"sf:p:{hex_id}"
     assert not _edits_of(bot)
     assert [m for m in methods if isinstance(m, DeleteMessage)]  # the card is replaced
+
+
+async def test_mailing_entry_screen_pagination_edits_in_place(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """TP-4/TP-5: pager pages (>= 1) on the entry screen edit it in place (``:0`` is the
+    mailing button only); F7 then remembers page 2 as the re-entry target."""
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
+    tid = seed.tenant_id
+    entry = f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:0"
+    await _feed(
+        dispatcher,
+        bot,
+        entry,
+        tid,
+        message=_mailing_message(InlineKeyboardButton(text="Категория", callback_data=entry)),
+    )
+    markup = _only(bot, SendMessage)[-1].reply_markup
+    bot.reset_mock()
+    await _feed(
+        dispatcher,
+        bot,
+        f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:2",
+        tid,
+        message=_screen(78, markup),
+    )
+    assert not _only(bot, SendMessage)
+    assert not _only(bot, DeleteMessage)
+    edits = _only(bot, EditMessageText)
+    assert edits and _has_button(edits[-1].reply_markup, "Подкат 8")
+    assert _button_data(edits[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
+    assert (
+        await _nav_cur(redis_client, seed.customer_id, "subcategories")
+        == f"{SF_MAILING_CATEGORY_PREFIX}{seed.category.id.hex}:2"
+    )
+
+
+async def test_mailing_products_back_from_photo_card_replaces_media_screen(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """TP-1: F7 «Назад» from a photo card in the ``sf:ms`` contour - a media message has
+    no text to edit: the card is deleted and the product list is sent as a NEW message
+    (with ``sf:mb``); the mailing message stays untouched."""
+    base = await _tenant(session)
+    product = await _product(session, base.tenant_id)
+    subcategory = Subcategory(tenant_id=base.tenant_id, name_i18n={"ru": "Подкат"})
+    session.add(subcategory)
+    await session.flush()
+    placement = ProductPlacement(
+        tenant_id=base.tenant_id, product_id=product.id, subcategory_id=subcategory.id
+    )
+    session.add(placement)
+    photo_key = f"catalog/items/{uuid4().hex}.jpg"
+    product.media = {"card_photo": photo_key}  # the card photo source (get_card)
+    session.add(
+        ProductItem(
+            tenant_id=base.tenant_id,
+            product_id=product.id,
+            media_type="photo",
+            media={"files": [{"key": photo_key, "kind": "photo"}], "card_photo": photo_key},
+            is_published=True,
+            status="AVAILABLE",
+        )
+    )
+    await session.flush()
+    storage = AsyncMock()
+    storage.get.return_value = b"jpg"
+    dispatcher, bot = _dispatcher(session_factory, redis_client, storage=storage), AsyncMock()
+    tid = base.tenant_id
+    entry = f"{SF_MAILING_SUBCATEGORY_PREFIX}{subcategory.id.hex}:0"
+    await _feed(
+        dispatcher,
+        bot,
+        entry,
+        tid,
+        message=_mailing_message(InlineKeyboardButton(text="Подкат", callback_data=entry)),
+    )
+    list_markup = _only(bot, SendMessage)[-1].reply_markup
+    # a product pressed on the entry screen: the photo card replaces the list screen (78)
+    bot.reset_mock()
+    await _feed(
+        dispatcher,
+        bot,
+        f"{SF_PRODUCT_PREFIX}{placement.id.hex}",
+        tid,
+        message=_screen(78, list_markup),
+    )
+    photo = bot.send_photo.await_args
+    assert photo is not None
+    assert [m.message_id for m in _only(bot, DeleteMessage)] == [78]
+    card_markup = photo.kwargs["reply_markup"]
+    back = f"{SF_MAILING_SUBCATEGORY_PREFIX}{subcategory.id.hex}:1"
+    assert _button_data(card_markup, "Назад") == back
+    photo_message = Message(
+        message_id=79,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        photo=[PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)],
+        reply_markup=card_markup,
+    )
+    # «Назад» on the photo card: no edit_text on media -> delete + the list as a NEW message
+    bot.reset_mock()
+    await _feed(dispatcher, bot, back, tid, message=photo_message)
+    assert not _only(bot, EditMessageText)
+    assert [m.message_id for m in _only(bot, DeleteMessage)] == [79]
+    sent = _only(bot, SendMessage)
+    assert sent and "Товары" in sent[-1].text
+    assert _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK

@@ -1,8 +1,10 @@
 """Tenant-scoped mailing button templates (task 13b).
 
 Every getter/handler re-checks ``mailings.manage`` and the tenant scope on the server
-(the service does it); ``when`` is render-only. Only ``link`` buttons are delivered in
-milestone II - the other types are created as stubs marked "available later".
+(the service does it); ``when`` is render-only. ``link`` buttons open a URL; the catalog
+types (``category``/``subcategory``/``product``) are delivered as storefront entry buttons
+(task-10) and are revalidated against live catalog entities at creation and delivery;
+``contest`` stays a milestone IV stub.
 """
 
 from __future__ import annotations
@@ -82,8 +84,7 @@ def _type_label(button_type: str) -> str:
 
 
 def _row_label(label: str, button_type: str) -> str:
-    base = f"{label} · {_type_label(button_type)}"
-    return base if button_type == BUTTON_TYPE_LINK else base + _(" · доступно позже")
+    return f"{label} · {_type_label(button_type)}"
 
 
 async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -293,7 +294,7 @@ async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     link = data.get("draft_type") == BUTTON_TYPE_LINK
     prompt = _("Отправьте ссылку (http/https):")
     if not link:
-        prompt = _("Отправьте ID цели (заглушка, доступно в следующих версиях):")
+        prompt = _("Отправьте ID цели:")
     if edit:
         prompt = (
             _("Текущая цель: {target}").format(target=data.get("draft_target", ""))

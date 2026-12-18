@@ -47,6 +47,7 @@ from app.modules.mailings.service import (
     MEDIA_MAX_BYTES,
     PHOTO_MAX_BYTES,
     MailingService,
+    dropped_button_count,
     resolve_catalog_button_name,
 )
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, StorageError
@@ -352,6 +353,14 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             "can_delete": False,
             "can_edit": False,
         }
+    # F19 R28: launch-time tombstones (deleted templates) + a live re-validation of the
+    # delivered catalog buttons (the same scoped check as at delivery time).
+    dropped = dropped_button_count(mailing.buttons_snapshot)
+    invalid = (
+        await service.count_invalid_buttons(mailing)
+        if mailing.status != MAILING_STATUS_DRAFT
+        else 0
+    )
     return {
         "text": compose_heading(
             manager,
@@ -362,6 +371,16 @@ async def report_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             _("Отправлено: {n}").format(n=mailing.sent_count),
             _("Заблокировано: {n}").format(n=mailing.blocked_count),
             _("Ошибок: {n}").format(n=mailing.failed_count),
+            *(
+                (_("Пропущено удалённых кнопок: {count}.").format(count=dropped),)
+                if dropped
+                else ()
+            ),
+            *(
+                (_("Пропущено невалидных кнопок: {count}.").format(count=invalid),)
+                if invalid
+                else ()
+            ),
         ),
         "can_launch": mailing.status == MAILING_STATUS_DRAFT,
         "can_delete": mailing.status == MAILING_STATUS_DRAFT,
@@ -635,9 +654,7 @@ async def buttons_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
         "items": [
             (
                 b.id.hex,
-                ("✅ " if b.id.hex in selected else "")
-                + f"{b.label} · {b.button_type}"
-                + ("" if b.button_type == BUTTON_TYPE_LINK else _(" · доступно позже")),
+                ("✅ " if b.id.hex in selected else "") + f"{b.label} · {b.button_type}",
             )
             for b in templates
         ],
