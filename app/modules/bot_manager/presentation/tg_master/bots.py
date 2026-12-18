@@ -35,7 +35,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     compose_heading,
     notice_and_alert,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
@@ -330,7 +329,7 @@ async def _submit_token(message: Message, manager: DialogManager, *, replace: bo
         # Delete before network or database I/O; do not persist a token we could not remove.
         await message.delete()
     except TelegramAPIError:
-        set_notice(
+        await notice_and_alert(
             manager, _("Не удалось удалить сообщение. Удалите его вручную и повторите ввод.")
         )
         return
@@ -346,7 +345,7 @@ async def _submit_token(message: Message, manager: DialogManager, *, replace: bo
         else:
             bot = await service.add_bot(tenant, token, actor)
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     manager.dialog_data.pop("pending_bot", None)
     manager.dialog_data["bot_id"] = bot.id.hex
@@ -359,7 +358,7 @@ async def _token_received(message: Message, manager: DialogManager, *, replace: 
         await _submit_token(message, manager, replace=replace)
     except Exception:
         structlog.get_logger(__name__).warning("bot_token_input_failed")
-        set_notice(manager, _("Операция недоступна."))
+        await notice_and_alert(manager, _("Операция недоступна."))
 
 
 async def token_received(message: Message, widget: MessageInput, manager: DialogManager) -> None:

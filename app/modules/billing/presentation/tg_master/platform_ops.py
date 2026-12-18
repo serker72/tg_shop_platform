@@ -720,7 +720,7 @@ def binance_ops_dialog() -> Dialog:
                     Format(_("Allowlist")), id="bo_a", state=BinanceOpsSG.allowlist, when="can_edit"
                 ),
             ),
-            nav_menu_row(Cancel(Format(_("Закрыть")))),
+            nav_menu_row(Cancel(Format(_("Назад")))),
             state=BinanceOpsSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

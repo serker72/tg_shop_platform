@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -20,8 +21,8 @@ from aiogram import Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.methods import AnswerCallbackQuery, TelegramMethod
-from aiogram.types import InlineKeyboardButton, Message
+from aiogram.methods import AnswerCallbackQuery, SendMessage, TelegramMethod
+from aiogram.types import Chat, InlineKeyboardButton, Message
 from aiogram_dialog import setup_dialogs
 from aiogram_dialog.test_tools import BotClient, MockMessageManager
 from aiogram_dialog.test_tools.bot_client import FakeBot
@@ -67,10 +68,22 @@ class PopupRecorderBot(FakeBot):
     def __init__(self) -> None:
         self.toasts: list[str] = []
         self.popups: list[tuple[str, bool]] = []
+        #: F6/BF3: replies to the user's text inputs - ``(text, message_id of the input)`` of
+        #: every ``SendMessage`` (``None`` - the message was not a reply).
+        self.replies: list[tuple[str, int | None]] = []
 
     async def __call__(
         self, method: TelegramMethod[Any], request_timeout: int | None = None
     ) -> Any:
+        if isinstance(method, SendMessage):  # ``Message.reply`` / ``answer`` of a text input
+            replied = method.reply_parameters.message_id if method.reply_parameters else None
+            self.replies.append((str(method.text or ""), replied))
+            return Message.model_construct(
+                message_id=1_000_000 + len(self.replies),
+                date=datetime.now(UTC),
+                chat=Chat(id=int(method.chat_id), type="private"),
+                text=str(method.text or ""),
+            )
         if isinstance(method, AnswerCallbackQuery):
             text = str(method.text or "")
             self.toasts.append(text)
@@ -450,7 +463,8 @@ class Env:
         dispatcher.include_router(build_menu_router())
         self.messages = CheckedMessageManager()  # type: ignore[no-untyped-call]
         setup_dialogs(dispatcher, message_manager=self.messages)
-        self.client = BotClient(dispatcher, user_id=ACTOR, chat_id=ACTOR, bot=bot)
+        self.bot = bot if isinstance(bot, PopupRecorderBot) else PopupRecorderBot()
+        self.client = BotClient(dispatcher, user_id=ACTOR, chat_id=ACTOR, bot=bot or self.bot)
 
     # --- fake behaviour ----------------------------------------------------------------
 

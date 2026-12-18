@@ -32,13 +32,14 @@ async def test_forged_card_button_of_a_deleted_shop_alerts() -> None:
     assert "Нет доступа." in env.text()
 
 
-async def test_text_input_has_no_popup_and_buttons_toast() -> None:
+async def test_text_input_success_sends_nothing_and_buttons_toast() -> None:
     shop = cast(Any, _tenant("Shop A", "shop-a"))
     env, bot, control = await _open_card(shop)
     await env.press(f"{shop.name} ({shop.slug})")
     await env.press("Переименовать")
     await env.send("Shop B")
-    assert shop.name == "Shop B" and bot.popups == []  # TextInput: the notice is the only channel
+    assert shop.name == "Shop B" and bot.popups == []  # a valid text input: no popup, no reply
+    assert bot.replies == []
     await env.press("Настройки магазина")
     await env.press(r".*Магазин открыт", regex=True)  # a Select row: mutate -> a toast
     assert bot.popups == [("Готово.", False)] and "Готово." in env.text()

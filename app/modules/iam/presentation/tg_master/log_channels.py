@@ -41,7 +41,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.config import Settings
 from app.core.i18n import gettext as _
 from app.modules.iam.chat_ids import parse_chat_id, parse_thread_id
-from app.modules.iam.log_channel_service import TenantLogChannelService
+from app.modules.iam.log_channel_service import UNSET, TenantLogChannelService, UnsetTopic
 from app.modules.iam.models import LOG_STREAMS, Tenant, TenantLogChannel
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master.common import load_tenant, snapshot_of
@@ -61,7 +61,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     popup_of_mutate,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 from app.shared_kernel.timezones import format_dt
@@ -139,7 +138,7 @@ async def _channel(manager: DialogManager, tenant: Tenant, stream: str) -> Tenan
     try:
         return await (await _service(manager)).get_channel(actor_id(manager), tenant.id, stream)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return None
 
 
@@ -265,11 +264,19 @@ async def stream_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
 
 async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     prompts = {
-        LogChannelsSG.chat_input: _(
-            "Введите chat_id группы или канала числом, например -1001234567890. Сервис-бот логов "
-            "должен быть участником чата. При смене chat_id топик сбрасывается — задайте его "
-            "заново при необходимости. chat_id нельзя очистить — поток отключается кнопкой "
-            "«Выключить»."
+        LogChannelsSG.chat_input: "\n".join(
+            (
+                _(
+                    "Введите <b>chat_id</b> группы или канала числом, например "
+                    "<code>-1001234567890</code>."
+                ),
+                _("Сервис-бот логов должен быть участником чата."),
+                _(
+                    "При смене <b>chat_id</b> топик сбрасывается — задайте его заново при "
+                    "необходимости."
+                ),
+                _("<b>chat_id</b> нельзя очистить — поток отключается кнопкой «Выключить»."),
+            )
         ),
         LogChannelsSG.thread_input: _(
             "Введите id темы форума положительным числом или «-», чтобы убрать топик. "
@@ -277,7 +284,11 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
         ),
     }
     state = dialog_manager.current_context().state
-    return {"text": compose(dialog_manager, prompts.get(state, "")), **nav_texts()}
+    body = prompts.get(state, "")
+    notice = dialog_manager.dialog_data.pop(NOTICE_KEY, "") or ""
+    if notice and state == LogChannelsSG.chat_input:  # rendered as HTML: escape the dynamic part
+        notice = escape(notice)
+    return {"text": f"{notice}\n\n{body}" if notice else body, **nav_texts()}
 
 
 # --- callback popups (F5-A) -------------------------------------------------------------
@@ -330,9 +341,16 @@ async def on_thread_input(callback: CallbackQuery, button: Button, manager: Dial
 
 
 async def _save(
-    manager: DialogManager, tenant: Tenant, stream: str, *, chat_id: int, thread_id: int | None
+    manager: DialogManager,
+    tenant: Tenant,
+    stream: str,
+    *,
+    chat_id: int,
+    thread_id: int | None | UnsetTopic = UNSET,
 ) -> bool:
-    """``set_channel`` keeps both fields (the service switches the stream on)."""
+    """``set_channel`` with the given chat id (the service switches the stream on).
+    ``thread_id``: ``UNSET`` (default) - the topic is not given (kept for the same chat, dropped
+    for a new one), ``None`` - reset, a number - a new topic."""
     actor = actor_id(manager)
     outcome = await mutate(
         manager,
@@ -381,15 +399,14 @@ async def on_thread_clear(callback: CallbackQuery, button: Button, manager: Dial
 
 
 async def on_chat_id(message: Message, widget: Any, manager: DialogManager, value: int) -> None:
-    """New chat id: the topic of the old chat is dropped (a topic id belongs to its chat - in a new
-    chat it would be a permanent «message thread not found» for the consumer), the user sets a new
-    topic if needed; ``set_channel`` switches the stream on."""
+    """New chat id: ``set_channel`` keeps the topic while the chat id is the same and drops it
+    when the chat changes (a topic id belongs to its chat - F26); the stream is switched on."""
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        set_notice(manager, refusal or denied_text())
+        await notice_and_alert(manager, refusal or denied_text())
         return
-    if await _save(manager, tenant, stream, chat_id=value, thread_id=None):
+    if await _save(manager, tenant, stream, chat_id=value):  # the topic: UNSET - kept (F26)
         await manager.switch_to(LogChannelsSG.stream)
 
 
@@ -400,12 +417,12 @@ async def on_thread_id(
     tenant, refusal = await _scope(manager)
     stream = _stream(manager)
     if tenant is None or not stream:
-        set_notice(manager, refusal or denied_text())
+        await notice_and_alert(manager, refusal or denied_text())
         return
     channel = await _channel(manager, tenant, stream)
     if channel is None:
         if not manager.dialog_data.get(NOTICE_KEY):  # a refusal of the service is kept as is
-            set_notice(manager, error_text("log_channel_not_found"))
+            await notice_and_alert(manager, error_text("log_channel_not_found"))
         return
     if await _save(manager, tenant, stream, chat_id=channel.chat_id, thread_id=value):
         await manager.switch_to(LogChannelsSG.stream)
@@ -415,7 +432,7 @@ async def on_invalid_chat_id(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
     if isinstance(error, ChatIdClearNotAllowed):
-        set_notice(
+        await notice_and_alert(
             manager,
             _(
                 "chat_id нельзя очистить — чтобы остановить поток, "
@@ -423,13 +440,15 @@ async def on_invalid_chat_id(
             ),
         )
         return
-    set_notice(manager, _("Некорректный chat_id: введите целое число, например -1001234567890."))
+    await notice_and_alert(
+        manager, _("Некорректный chat_id: введите целое число, например -1001234567890.")
+    )
 
 
 async def on_invalid_thread_id(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(
+    await notice_and_alert(
         manager,
         _("Некорректный id топика: введите положительное целое число или «-», чтобы убрать топик."),
     )
@@ -700,6 +719,7 @@ def log_channels_dialog() -> Dialog:
             ),
             state=LogChannelsSG.chat_input,
             getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
         ),
         Window(
             text,

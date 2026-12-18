@@ -209,7 +209,7 @@ def binance_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            nav_menu_row(Cancel(Format(_("Закрыть")))),
+            nav_menu_row(Cancel(Format(_("Назад")))),
             state=BinancePlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

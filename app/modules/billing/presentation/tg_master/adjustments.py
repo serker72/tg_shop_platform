@@ -364,7 +364,7 @@ def adjustment_dialog() -> Dialog:
                 on_click=on_tenant_pick,
                 when="can_edit",
             ),
-            nav_menu_row(Cancel(Format(_("Закрыть")))),
+            nav_menu_row(Cancel(Format(_("Назад")))),
             state=AdjustmentSG.tenants,
             parse_mode=ParseMode.HTML,
             getter=tenants_getter,

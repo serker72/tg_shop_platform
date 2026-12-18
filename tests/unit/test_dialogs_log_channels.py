@@ -22,6 +22,8 @@ from aiogram.exceptions import (
     TelegramUnauthorizedError,
 )
 
+from app.core.i18n import gettext as _
+from app.modules.iam.log_channel_service import UNSET, UnsetTopic
 from app.modules.iam.permissions import TENANTS_MANAGE
 from app.modules.iam.presentation.tg_master import log_channels as lc
 from app.modules.iam.presentation.tg_master.log_channels import parse_required_chat_id
@@ -56,11 +58,15 @@ PLAIN = "✅ Клиенты — -1001234567890"
 def _channel(
     stream: str,
     chat_id: int = -1001234567890,
-    thread: int | None = None,
+    thread: int | None | UnsetTopic = None,
     enabled: bool = True,
 ) -> SimpleNamespace:
     return SimpleNamespace(
-        id=uuid4(), stream=stream, chat_id=chat_id, message_thread_id=thread, is_enabled=enabled
+        id=uuid4(),
+        stream=stream,
+        chat_id=chat_id,
+        message_thread_id=None if thread is UNSET else thread,
+        is_enabled=enabled,
     )
 
 
@@ -80,13 +86,21 @@ def _env(
     rows = list(channels or [])
 
     def upsert(
-        actor: int, tenant_id: UUID, stream: str, chat_id: int, thread: int | None = None
+        actor: int,
+        tenant_id: UUID,
+        stream: str,
+        chat_id: int,
+        thread: int | None | UnsetTopic = None,
     ) -> Any:
         row = next((c for c in rows if c.stream == stream), None)
         if row is None:
             row = _channel(stream, chat_id, thread)
             rows.append(row)
         else:
+            if row.chat_id != chat_id:  # a new chat: the topic of the old one is dropped
+                thread = None if thread is UNSET else thread
+            elif thread is UNSET:  # the same chat: the topic is kept (F26)
+                thread = row.message_thread_id
             row.chat_id, row.message_thread_id, row.is_enabled = chat_id, thread, True
         return row
 
@@ -246,10 +260,10 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
 
     # New chat id: the topic of the old chat is dropped (W4-B3), the stream stays on.
     await env.press("Задать chat_id")
-    assert "Введите chat_id" in env.text() and "топик сбрасывается" in env.text()
+    assert env.text() == CHAT_ID_PROMPT  # F25: the 4 lines of the owner, HTML-formatted
     await env.send("-1009876543210")
     assert _writes(fake, "set_channel") == [
-        ["set_channel", ACTOR, shop.id, "clients", -1009876543210, None]
+        ["set_channel", ACTOR, shop.id, "clients", -1009876543210, UNSET]
     ]
     assert "chat_id: -1009876543210" in env.text() and "Топик форума" not in env.text()
     assert "Состояние: ✅ включён" in env.text()
@@ -325,7 +339,7 @@ async def test_unconfigured_stream_chat_id_input_and_forged_toggle() -> None:
     assert "Некорректный chat_id" in env.text()
     assert not _writes(fake, "set_channel")
     await env.send("-1005")
-    assert _writes(fake, "set_channel") == [["set_channel", ACTOR, shop.id, "ops", -1005, None]]
+    assert _writes(fake, "set_channel") == [["set_channel", ACTOR, shop.id, "ops", -1005, UNSET]]
     assert "Состояние: ✅ включён" in env.text() and "chat_id: -1005" in env.text()
 
 
@@ -351,7 +365,9 @@ async def test_service_errors_are_shown_without_crashing() -> None:
     fake.errors["set_channel"] = ValidationError("bad", code="invalid_chat_id")
     await env.press("Задать chat_id")
     await env.send("-1009")
-    assert "Некорректный chat_id" in env.text() and "Введите chat_id" in env.text()
+    assert env.text() == (
+        "Некорректный chat_id: введите целое число, например -1001234567890.\n\n" + CHAT_ID_PROMPT
+    )
     await env.press("Назад")
     assert "Поток «Клиенты»" in env.text()
     fake.errors["set_enabled"] = PermissionDeniedError("no", code="permission_denied")
@@ -997,3 +1013,27 @@ async def test_test_send_alert_keeps_hint_with_long_description(
     assert alert is True and len(text) <= ALERT_LIMIT
     assert text.startswith("Проверьте chat_id, топик и права сервис-бота логов в чате.")
     assert "❌ Не удалось отправить: Bad Request: xxxx" in text
+
+
+CHAT_ID_PROMPT = "\n".join(
+    (
+        _("Введите <b>chat_id</b> группы или канала числом, например <code>-1001234567890</code>."),
+        _("Сервис-бот логов должен быть участником чата."),
+        _("При смене <b>chat_id</b> топик сбрасывается — задайте его заново при необходимости."),
+        _("<b>chat_id</b> нельзя очистить — поток отключается кнопкой «Выключить»."),
+    )
+)
+
+
+async def test_dash_in_the_topic_input_resets_the_topic_with_an_explicit_none() -> None:
+    """TP-1: «-» in the topic input is an explicit reset (``None``, not ``UNSET``)."""
+    shop = _tenant("Shop A", "shop-a")
+    env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
+    await _open_list(env, shop)
+    await env.press(r".*Клиенты.*", regex=True)
+    await env.press("Задать топик")
+    await env.send("-")
+    assert _writes(fake, "set_channel") == [
+        ["set_channel", ACTOR, shop.id, "clients", -1001234567890, None]
+    ]
+    assert rows[0].message_thread_id is None and rows[0].is_enabled is True

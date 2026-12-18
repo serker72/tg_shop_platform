@@ -400,3 +400,53 @@ async def test_log_channel_service_requires_manage_for_every_method(
         kept = await service.get_channel(owner_id, tenant_id, "clients")
         assert kept is not None and kept.chat_id == CHAT_ID and kept.is_enabled is True
         assert await service.get_channel(owner_id, tenant_id, "ops") is None
+
+
+async def test_log_channel_set_channel_keeps_topic_for_the_same_chat(
+    engine: AsyncEngine, clean_db: AsyncEngine, redis_client: Any
+) -> None:
+    """F26 (R5): the same chat id keeps the topic (``None`` - not set), an explicit topic
+    replaces it, a new chat drops the topic of the old one; R5a: the switch audit names the
+    stream."""
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        admin = User(telegram_user_id=next(_IDS), is_superuser=True)
+        session.add(admin)
+        await session.commit()
+        tenant = await _new_tenant(session)
+        service = TenantLogChannelService(
+            session, PermissionService(session, PermissionCache(redis_client))
+        )
+        actor = admin.telegram_user_id
+        await service.set_channel(actor, tenant.id, "catalog", CHAT_ID, 5)
+
+        # The same chat id again (the dialog passes ``None``): the topic survives (F26).
+        channel = await service.set_channel(actor, tenant.id, "catalog", CHAT_ID)
+        assert channel.message_thread_id == 5 and channel.is_enabled is True
+
+        # The same chat id with an explicit new topic.
+        channel = await service.set_channel(actor, tenant.id, "catalog", CHAT_ID, 9)
+        assert channel.message_thread_id == 9
+
+        # The same chat id with an explicit ``None``: the topic is cleared and audited (TP-1).
+        audited = await _audit_count(session, LOG_CHANNEL_SET, actor)
+        channel = await service.set_channel(actor, tenant.id, "catalog", CHAT_ID, None)
+        assert channel.message_thread_id is None
+        assert await _audit_count(session, LOG_CHANNEL_SET, actor) == audited + 1
+
+        # The dialog's «the same chat id again» (``UNSET``): nothing changes, no audit record.
+        channel = await service.set_channel(actor, tenant.id, "catalog", CHAT_ID)
+        assert channel.message_thread_id is None
+        assert await _audit_count(session, LOG_CHANNEL_SET, actor) == audited + 1
+
+        # A new chat drops the topic of the old one.
+        channel = await service.set_channel(actor, tenant.id, "catalog", OTHER_CHAT_ID)
+        assert channel.chat_id == OTHER_CHAT_ID and channel.message_thread_id is None
+
+        await service.set_enabled(actor, tenant.id, "catalog", False)
+        payload = cast(
+            "dict[str, Any]",
+            await session.scalar(
+                select(AuditLog.payload).where(AuditLog.action == LOG_CHANNEL_ENABLED)
+            ),
+        )
+        assert payload["stream"] == "catalog"  # R5a: the switch events name the stream

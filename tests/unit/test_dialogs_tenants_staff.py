@@ -1073,3 +1073,20 @@ async def test_forged_staff_shops_of_global_access_user_show_nothing() -> None:
     assert "Shop A" not in env.text()
     assert ("list_tenants", ACTOR) not in env.tenants.calls
     assert env.access.calls == []
+
+
+async def test_deactivate_confirmation_offers_no_and_returns_to_the_card() -> None:
+    """F27: the confirm window is ``[Да][Нет][В меню]``; «Нет» changes nothing."""
+    shop = _tenant("Shop A", "shop-a")
+    bots = SimpleNamespace(count_for_tenant=AsyncMock(return_value=0), stop_tenant=AsyncMock())
+    env = Env(SUPER, [shop], bot_control_service=bots)
+    await env.start()
+    await env.press("Магазины")
+    await env.press("Shop A (shop-a)")
+    await env.press("Деактивировать")
+    assert "Деактивировать магазин?" in env.text()
+    assert "Нет" in env.buttons() and "Назад" not in env.buttons()
+    await env.press("Нет")
+    assert "Деактивировать" in env.buttons() and "Деактивировать магазин?" not in env.text()
+    assert not [call for call in env.tenants.calls if call[0] == "deactivate"]
+    bots.stop_tenant.assert_not_awaited()

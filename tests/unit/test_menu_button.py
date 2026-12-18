@@ -444,4 +444,4 @@ async def test_menu_button_absent_on_first_level_roots() -> None:
             continue
         await env.press(section)
         assert "В меню" not in env.buttons(), section
-        await env.press("Назад" if "Назад" in env.buttons() else "Закрыть")
+        await env.press("Назад")

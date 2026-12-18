@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-18 21:28+0300\n"
+"POT-Creation-Date: 2026-12-18 21:38+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -39,6 +39,9 @@ msgid "30 д"
 msgstr ""
 
 msgid "7 д"
+msgstr ""
+
+msgid "<b>chat_id</b> нельзя очистить — поток отключается кнопкой «Выключить»."
 msgstr ""
 
 msgid "API key"
@@ -378,6 +381,11 @@ msgid "Ваш заказ доставлен."
 msgstr ""
 
 msgid ""
+"Введите <b>chat_id</b> группы или канала числом, например "
+"<code>-1001234567890</code>."
+msgstr ""
+
+msgid ""
 "Введите ID чата числом, например -1001234567890, или «-», чтобы очистить."
 " Бот магазина должен быть участником этого чата."
 msgstr ""
@@ -390,13 +398,6 @@ msgstr ""
 msgid ""
 "Введите URL CryptoBot (https://pay.crypt.bot/api или https://testnet-"
 "pay.crypt.bot/api):"
-msgstr ""
-
-msgid ""
-"Введите chat_id группы или канала числом, например -1001234567890. "
-"Сервис-бот логов должен быть участником чата. При смене chat_id топик "
-"сбрасывается — задайте его заново при необходимости. chat_id нельзя "
-"очистить — поток отключается кнопкой «Выключить»."
 msgstr ""
 
 msgid ""
@@ -825,9 +826,6 @@ msgstr ""
 msgid "Закреплена: {f}"
 msgstr ""
 
-msgid "Закрыть"
-msgstr ""
-
 msgid "Заполните api_id и api_hash."
 msgstr ""
 
@@ -1126,6 +1124,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Медиа карточки: {flag}"
+msgstr ""
+
+msgid "Медиа не принято: фото, видео, GIF или файл до 20 МБ."
 msgstr ""
 
 msgid "Медиа потеряно, загрузите снова."
@@ -1985,6 +1986,11 @@ msgid ""
 "заблокирован."
 msgstr ""
 
+msgid ""
+"При смене <b>chat_id</b> топик сбрасывается — задайте его заново при "
+"необходимости."
+msgstr ""
+
 msgid "Привязано"
 msgstr ""
 
@@ -2216,6 +2222,9 @@ msgid "Роль: {name}"
 msgstr ""
 
 msgid "Сбросить зависшую блокировку"
+msgstr ""
+
+msgid "Сервис-бот логов должен быть участником чата."
 msgstr ""
 
 msgid "Сессии юзербота:"

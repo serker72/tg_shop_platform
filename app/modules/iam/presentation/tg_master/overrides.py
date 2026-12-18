@@ -58,7 +58,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     nav_texts,
     notice_and_alert,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -516,7 +515,9 @@ async def on_reason(message: Message, widget: Any, manager: DialogManager, value
 async def on_invalid_reason(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, _("Причина: от 1 до {max} символов.").format(max=REASON_MAX_LENGTH))
+    await notice_and_alert(
+        manager, _("Причина: от 1 до {max} символов.").format(max=REASON_MAX_LENGTH)
+    )
 
 
 async def on_skip_reason(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:

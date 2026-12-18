@@ -18,7 +18,7 @@ from typing import Any, Final, Protocol, runtime_checkable
 
 import structlog
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, Message
 from aiogram.utils.markdown import hbold
 from aiogram_dialog import DialogManager
 from dishka.integrations.aiogram import CONTAINER_NAME
@@ -32,14 +32,17 @@ __all__ = [
     "LABEL_LIMIT",
     "NOTICE_KEY",
     "NOTICE_POPUP_KEY",
+    "REPLY_LIMIT",
     "ErrorTexts",
     "Outcome",
     "popup",
     "alert_text",
     "answer_alert",
     "event_of",
+    "message_popup",
     "notice_and_alert",
     "popup_of_mutate",
+    "reply_text",
     "StaleCacheReporting",
     "actor_id",
     "add_notice",
@@ -147,6 +150,8 @@ def add_notice(manager: DialogManager, text: str) -> None:
 
 #: Longest text of a callback popup (Telegram's ``answerCallbackQuery`` limit).
 ALERT_LIMIT: Final = 200
+#: Longest text of a reply message (Telegram's ``sendMessage`` limit).
+REPLY_LIMIT: Final = 4096
 #: ``middleware_data`` key with the id of the callback already answered with a popup in this
 #: update: the first popup wins, a later notice of the same click only updates the window text.
 NOTICE_POPUP_KEY: Final = "notice_popup"
@@ -160,9 +165,16 @@ def alert_text(text: str) -> str:
     return plain if len(plain) <= ALERT_LIMIT else plain[: ALERT_LIMIT - 1] + "…"
 
 
+def reply_text(text: str) -> str:
+    """Text of a reply message to the user's input (F6/BF3): the lines are kept (unlike a
+    callback popup, a message may have several lines), at most :data:`REPLY_LIMIT` characters."""
+    return text if len(text) <= REPLY_LIMIT else text[: REPLY_LIMIT - 1] + "…"
+
+
 def event_of(manager: DialogManager) -> CallbackQuery | None:
     """The callback of the current update, or ``None`` (a text input, a getter, a manager stub
-    without ``event``): only a callback can be answered with a popup."""
+    without ``event``): only a callback is answered with ``answerCallbackQuery``; the message of
+    a text input is answered by :func:`input_popup`."""
     event = getattr(manager, "event", None)
     return event if isinstance(event, CallbackQuery) else None
 
@@ -178,19 +190,65 @@ async def popup(callback: CallbackQuery | None, text: str, *, alert: bool = True
         _log.debug("master_bot_alert_failed", error=str(error))
 
 
+def _popup_key(event: CallbackQuery | Message) -> Any:
+    """Id of the answered event: the callback id, else the id of the user's message."""
+    return getattr(event, "id", None) or getattr(event, "message_id", None) or id(event)
+
+
 async def answer_alert(manager: DialogManager, text: str, *, alert: bool = True) -> None:
-    """``alert`` of the current callback (:func:`event_of`), once per update. The notice in the
-    window stays the primary channel; a non-callback event has nothing to answer."""
-    event = event_of(manager)
-    if event is None:
+    """``alert`` of the current update, once per event (:data:`NOTICE_POPUP_KEY`): a callback
+    (:func:`event_of`) is answered with ``answerCallbackQuery`` (a modal alert / a toast, the
+    BF2 convention), the message of a text input (:func:`input_popup`) with one reply to the
+    user's message (:func:`message_popup`; a modal alert is not available for a message). The
+    notice in the window stays the primary channel; an update that has nothing to answer (a
+    getter, a manager stub) is skipped."""
+    event = getattr(manager, "event", None)
+    if isinstance(event, Message):
+        if not alert:
+            return  # a success sends nothing - and does not spend the one reply of the update
+        await _answer_once(manager, event, text, alert=True)
         return
+    callback = event_of(manager)
+    if callback is not None:
+        await _answer_once(manager, callback, text, alert=alert)
+
+
+async def _answer_once(
+    manager: DialogManager, event: CallbackQuery | Message, text: str, *, alert: bool
+) -> None:
     data = getattr(manager, "middleware_data", None)
-    key = getattr(event, "id", None) or id(event)
+    key = _popup_key(event)
     if isinstance(data, dict):
         if data.get(NOTICE_POPUP_KEY) == key:
             return
         data[NOTICE_POPUP_KEY] = key
-    await popup(event, text, alert=alert)
+    if isinstance(event, Message):
+        await message_popup(event, text, alert=alert)
+    else:
+        await popup(event, text, alert=alert)
+
+
+async def message_popup(event: Message, text: str, *, alert: bool) -> None:
+    """Answer to the user's message (F6/BF3, owner's decision (a)). A modal alert exists for
+    ``answerCallbackQuery`` only (Bot API; aiogram 3.31 ``Message.answer`` has no ``show_alert``),
+    so a REFUSAL of a text input is ONE reply to the user's message (quoted - visibly tied to
+    the input) besides the notice in the window; a success (``alert=False`` - a toast for the
+    buttons) sends nothing. A failed send is logged at debug and never breaks the handler."""
+    if not alert:
+        return
+    try:
+        await event.reply(reply_text(text), allow_sending_without_reply=True)
+    except TelegramAPIError as error:
+        _log.debug("master_bot_alert_failed", error=str(error))
+
+
+async def input_popup(manager: DialogManager, text: str, *, alert: bool) -> None:
+    """Internal building block (not exported): the reply of a text input outcome WITHOUT a
+    notice. The dialogs use :func:`notice_and_alert` / :func:`mutate` (the notice + the reply
+    through :func:`answer_alert`); the tests exercise the message path through it."""
+    event = getattr(manager, "event", None)
+    if isinstance(event, Message):
+        await message_popup(event, text, alert=alert)
 
 
 async def notice_and_alert(

@@ -18,7 +18,7 @@ import pytest
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.state import State
-from aiogram.methods import AnswerCallbackQuery, DeleteMessage
+from aiogram.methods import AnswerCallbackQuery, DeleteMessage, SendMessage
 from aiogram.types import Message, PhotoSize, Update
 from aiogram_dialog import DialogManager
 from aiogram_dialog.test_tools.bot_client import FakeBot
@@ -1468,9 +1468,14 @@ class _MediaBot(FakeBot):
         super().__init__()  # type: ignore[no-untyped-call]
         self.deleted: list[int] = []
         self.fail = fail or set()
+        #: F6/BF3: the replies to the user's text / media inputs (``Message.reply``).
+        self.replies: list[str] = []
 
     async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
         if isinstance(method, AnswerCallbackQuery):
+            return True
+        if isinstance(method, SendMessage):
+            self.replies.append(str(method.text or ""))
             return True
         if isinstance(method, DeleteMessage):
             if method.message_id in self.fail:
@@ -1609,3 +1614,52 @@ async def test_two_photos_in_edit_both_deleted_first_wins(monkeypatch: pytest.Mo
     download.assert_awaited_once()
     assert download.await_args is not None
     assert download.await_args.args[0].message_id == 901
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("text", "unsupported_kind"),
+        ("oversized", "too_large_for_bot_api"),
+        ("no_bot", "telegram_unavailable"),
+    ],
+)
+async def test_download_media_names_the_reason(kind: str, reason: str) -> None:
+    """Error-fix: every refusal of the helper is ``MediaNotAccepted`` with a reason for the log
+    and its own fixed text for the user; nothing is downloaded in these branches."""
+    photo = None
+    if kind == "oversized":
+        photo = [SimpleNamespace(file_id="f", file_size=ui.UI_MEDIA_MAX_BYTES + 1)]
+    elif kind == "no_bot":
+        photo = [SimpleNamespace(file_id="f", file_size=1)]
+    bot = None if kind == "no_bot" else AsyncMock()
+    message = SimpleNamespace(photo=photo, video=None, animation=None, document=None, bot=bot)
+    with pytest.raises(ui.MediaNotAccepted) as rejected:
+        await ui._download_media(cast(Any, message))
+    assert rejected.value.reason == reason and str(rejected.value) == rejected.value.text
+    if bot is not None:
+        bot.get_file.assert_not_awaited()
+
+
+async def test_media_refusal_shows_the_reason_text_and_logs_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Error-fix: the user sees the text of the concrete refusal (not the generic one), the
+    log names its reason; the refused media is still removed from the chat."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    text = "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
+    download = AsyncMock(side_effect=ui.MediaNotAccepted("too_large_for_bot_api", text))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    with capture_logs() as logs:
+        await _send_photo(env, 911)
+    assert text in env.text() and "Медиа не принято" not in env.text()
+    event = next(log for log in logs if log["event"] == "mailing_media_rejected")
+    assert event["reason"] == "too_large_for_bot_api"
+    assert bot.deleted == [911]  # the refused media is removed from the chat
+    assert bot.replies == [text]  # and answered with one reply quoting it

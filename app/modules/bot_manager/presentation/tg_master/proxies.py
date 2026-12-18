@@ -55,7 +55,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     compose_heading,
     notice_and_alert,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
@@ -471,7 +470,7 @@ async def _save_label(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     manager.dialog_data["label"] = value
     if manager.dialog_data.get("purpose") == PROXY_PURPOSE_USERBOT:
@@ -486,7 +485,7 @@ async def _save_capacity(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     await _advance_with_capacity(manager, value)
 
@@ -515,7 +514,9 @@ async def _advance_with_capacity(manager: DialogManager, value: int) -> None:
 async def _bad_capacity(
     message: Message, widget: ManagedTextInput[int], manager: DialogManager, error: ValueError
 ) -> None:
-    set_notice(manager, _("Введите положительное число: только цифры, без пробелов и знаков."))
+    await notice_and_alert(
+        manager, _("Введите положительное число: только цифры, без пробелов и знаков.")
+    )
 
 
 def _looks_like_proxy_or_credential_url(text: str) -> bool:
@@ -558,7 +559,7 @@ async def _bad_label(
             deleted = False
         if not deleted:
             notice += "\n" + _("Не удалось удалить сообщение. Удалите его вручную.")
-    set_notice(manager, notice)
+    await notice_and_alert(manager, notice)
 
 
 async def _receive_url(message: Message, widget: MessageInput, manager: DialogManager) -> None:
@@ -566,7 +567,7 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
         if not await message.delete():
             raise ValueError("Message not deleted")
     except (ClientDecodeError, TelegramAPIError, ValueError):
-        set_notice(
+        await notice_and_alert(
             manager, _("Не удалось удалить сообщение. Удалите его вручную и повторите ввод.")
         )
         return
@@ -587,11 +588,11 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
             ),
         )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     except Exception:
         _log.warning("proxy_url_input_failed")
-        set_notice(manager, _("Не удалось выполнить действие."))
+        await notice_and_alert(manager, _("Не удалось выполнить действие."))
         return
     for key in ("label", "capacity", "purpose"):
         manager.dialog_data.pop(key, None)

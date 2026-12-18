@@ -7,6 +7,12 @@
    ``notice_and_alert`` / ``add_notice_and_alert`` / ``mutate`` (the popup goes with the notice).
 2. ``callback.answer(text)`` is an outcome too: a modal alert (``show_alert=True``). The rare
    information-only toasts are allow-listed in :data:`INFO_TOASTS` (file, function).
+3. F6/BF3 (owner's decision (a)): a REFUSAL on a TEXT input (the ``on_success`` / ``on_type``
+   / ``on_text`` / ``on_error`` handlers of ``TextInput`` / ``MessageInput`` and the local
+   functions they call) goes through ``notice_and_alert`` / ``add_notice_and_alert`` - the
+   notice in the window plus ONE reply to the user's message (a modal alert exists for the
+   callback buttons only). A bare ``set_notice`` / ``add_notice`` there is flagged; the
+   exceptions are allow-listed in :data:`TEXT_INPUT_NOTICE_ALLOW` (file, function -> reason).
 """
 
 import ast
@@ -44,6 +50,10 @@ INFO_TOASTS: set[tuple[str, str]] = {("menu.py", "_section_soon")}
 #: (``answer_alert``), so that a more important warning can win the single popup of the click
 #: (mini-fix W1). The guard requires an ``answer_alert`` call inside the function.
 NOTICE_THEN_ALERT: set[tuple[str, str]] = {("userbot.py", "on_revoke")}
+#: Keywords of ``TextInput`` / ``MessageInput`` whose handlers answer the user's MESSAGE.
+TEXT_INPUT_KEYS: frozenset[str] = frozenset({"on_success", "on_type", "on_text", "on_error"})
+#: (file, function) -> reason: a notice write that stays without its popup in a text input path.
+TEXT_INPUT_NOTICE_ALLOW: dict[tuple[str, str], str] = {}
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -269,3 +279,108 @@ def test_notice_key_value_is_current() -> None:
     from app.shared_kernel.presentation.tg_master.common import NOTICE_KEY
 
     assert NOTICE_KEY == NOTICE_KEY_VALUE
+
+
+# --- F6/BF3: text inputs -------------------------------------------------------------------
+
+
+def _local_closure(functions: dict[str, Function], name: str, seen: set[str]) -> None:
+    if name in seen or name not in functions:
+        return
+    seen.add(name)
+    for node in ast.walk(functions[name]):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            _local_closure(functions, node.func.id, seen)
+
+
+def _text_input_scope(tree: ast.AST, functions: dict[str, Function]) -> set[str]:
+    """Handlers of the text inputs and the local functions they (transitively) call."""
+    handlers = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        if node.func.id not in {"TextInput", "MessageInput"}:
+            continue
+        if (
+            node.func.id == "MessageInput" and node.args
+        ):  # the positional ``MessageInput(handler, …)``
+            first = node.args[0]
+            if isinstance(first, ast.Name):
+                handlers.add(first.id)
+            elif isinstance(first, ast.Attribute):
+                handlers.add(first.attr)
+        for keyword in node.keywords:
+            if keyword.arg in TEXT_INPUT_KEYS and isinstance(keyword.value, ast.Name):
+                handlers.add(keyword.value.id)
+    scope: set[str] = set()
+    for handler in handlers:
+        _local_closure(functions, handler, scope)
+    return scope
+
+
+def test_text_input_paths_pop_up_their_notices() -> None:
+    """A ``set_notice`` / ``add_notice`` in a text input path is silent for the user (the notice
+    renders above the title only): the helpers ``notice_and_alert`` / ``add_notice_and_alert``
+    answer the message too."""
+    offenders = []
+    for path, _source, tree, functions in _sources():
+        by_name = {function.name: function for function in functions}
+        for name in sorted(_text_input_scope(tree, by_name)):
+            for node in ast.walk(by_name[name]):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in NOTICE_WRITES
+                    and (path.name, name) not in TEXT_INPUT_NOTICE_ALLOW
+                ):
+                    offenders.append(
+                        f"{path.name}:{node.lineno} {node.func.id}(...) in text input path {name}"
+                    )
+    assert not offenders, "\n".join(offenders)
+
+
+def test_text_input_allow_list_is_current() -> None:
+    """Every allow-listed (file, function) exists and still writes a bare notice."""
+    stale = []
+    for path, _source, _tree, functions in _sources():
+        by_name = {function.name: function for function in functions}
+        for (fname, function), _reason in TEXT_INPUT_NOTICE_ALLOW.items():
+            if fname != path.name:
+                continue
+            writes = (
+                [
+                    node
+                    for node in ast.walk(by_name[function])
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in NOTICE_WRITES
+                ]
+                if function in by_name
+                else []
+            )
+            if not writes:
+                stale.append(f"{fname}:{function}")
+    assert not stale, stale
+
+
+def test_text_input_scope_detector() -> None:
+    source = (
+        "async def on_x(message, widget, manager, value):\n"
+        "    set_notice(manager, 'x')\n"
+        "    await helper(manager)\n"
+        "def _sync(manager):\n"
+        "    set_notice(manager, 'y')\n"
+        "async def helper(manager):\n"
+        "    return _sync(manager)\n"
+        "async def getter(manager, **kwargs):\n"
+        "    return {}\n"
+        "def build():\n"
+        "    return [TextInput(id='a', on_success=on_x, on_error=on_e), getter]\n"
+        "def build_media():\n"
+        "    return MessageInput(on_media, content_types=['photo'])\n"
+        "async def on_media(message, widget, manager):\n"
+        "    return None\n"
+    )
+    tree = ast.parse(source)
+    by_name = {f.name: f for f in _functions(tree)}
+    assert _text_input_scope(tree, by_name) == {"on_x", "helper", "_sync", "on_media"}

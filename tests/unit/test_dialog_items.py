@@ -1110,3 +1110,27 @@ async def test_shop_settings_hide_pending_count_without_stock_manage() -> None:
     await env.press(f".*{tenant.name}.*", regex=True)
     await env.press("Настройки магазина")
     assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
+
+
+async def test_upload_window_rejection_is_logged_with_its_reason() -> None:
+    """F9: every refusal of ``on_media`` is one ``catalog_item_upload_rejected`` event with the
+    reason, the content type and the announced file size; the window stays open with the notice."""
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    with patch.object(ui, "_log") as log, patch.object(ui, "_album_append") as append:
+        await env.send("просто текст")
+    append.assert_not_called()
+    assert "Нужно фото или видео." in env.text()
+    log.info.assert_called_once()
+    assert log.info.call_args.args[0] == "catalog_item_upload_rejected"
+    kwargs = log.info.call_args.kwargs
+    assert kwargs["reason"] == "unsupported_content_type"
+    assert kwargs["content_type"] == "text" and kwargs["file_size"] is None
+    assert kwargs["tenant_id"] == str(tenant.id)

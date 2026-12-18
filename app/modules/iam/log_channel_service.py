@@ -52,7 +52,9 @@ __all__ = [
     "LOG_CHANNEL_ENTITY",
     "LOG_CHANNEL_NOT_FOUND",
     "LOG_CHANNEL_SET",
+    "UNSET",
     "TenantLogChannelService",
+    "UnsetTopic",
     "channel_snapshot",
     "validate_log_stream",
 ]
@@ -109,6 +111,17 @@ def _thread_id(value: int | None) -> int | None:
         return validate_thread_id(value)
     except ValueError as error:
         raise ValidationError("Invalid message thread id", code=INVALID_THREAD_ID) from error
+
+
+class UnsetTopic:
+    """Type of :data:`UNSET` - the topic is not given at all (not the same as ``None``)."""
+
+    __slots__ = ()
+
+
+#: Sentinel of ``set_channel(message_thread_id=...)``: the topic is not given - the current one
+#: is kept while the chat id is the same; an explicit ``None`` RESETS the topic (F26, TP-1).
+UNSET: Final = UnsetTopic()
 
 
 class _NoChange(Exception):  # noqa: N818 - internal control-flow signal
@@ -168,13 +181,19 @@ class TenantLogChannelService:
         tenant_id: uuid.UUID,
         stream: str,
         chat_id: int,
-        message_thread_id: int | None = None,
+        message_thread_id: int | None | UnsetTopic = UNSET,
     ) -> TenantLogChannel:
-        """Upsert: a new channel is created enabled, an existing one gets the new chat / topic
-        and is switched on (user decision: a consciously configured channel is on)."""
+        """Upsert: a new channel is created enabled, an existing one is switched on (user
+        decision: a consciously configured channel is on). The topic: ``UNSET`` (not given)
+        keeps the current one while ``chat_id`` is the same (F26); an explicit ``None`` resets
+        it; a changed ``chat_id`` drops it (a topic belongs to its chat); a number sets it."""
         stream = validate_log_stream(stream)
         chat_id = _chat_id(chat_id)
-        message_thread_id = _thread_id(message_thread_id)
+        topic: int | None | UnsetTopic = (
+            message_thread_id
+            if isinstance(message_thread_id, UnsetTopic)
+            else _thread_id(message_thread_id)
+        )
         async with self._transaction():
             await self._authorize(actor_telegram_id)
             await self._live_tenant(tenant_id)
@@ -184,15 +203,18 @@ class TenantLogChannelService:
                     tenant_id=tenant_id,
                     stream=stream,
                     chat_id=chat_id,
-                    message_thread_id=message_thread_id,
+                    message_thread_id=None if isinstance(topic, UnsetTopic) else topic,
                     is_enabled=True,
                 )
                 await self._repo.add(channel)
                 before: dict[str, Any] | None = None
             else:
                 before = channel_snapshot(channel)
-                channel.chat_id = chat_id
-                channel.message_thread_id = message_thread_id
+                if channel.chat_id != chat_id:
+                    channel.chat_id = chat_id  # a new chat: the topic of the old one is dropped
+                    channel.message_thread_id = None if isinstance(topic, UnsetTopic) else topic
+                elif not isinstance(topic, UnsetTopic):
+                    channel.message_thread_id = topic  # the same chat: a new topic or a reset
                 channel.is_enabled = True
                 await self._repo.update(channel)
                 if before == channel_snapshot(channel):
@@ -232,6 +254,7 @@ class TenantLogChannelService:
                 tenant_id=tenant_id,
                 before={"is_enabled": before["is_enabled"]},
                 after={"is_enabled": is_enabled},
+                extra={"stream": stream},
             )
         return channel
 
@@ -259,6 +282,7 @@ class TenantLogChannelService:
                 None,
                 LOG_CHANNEL_ENABLED,
                 channel=channel,
+                extra={"stream": stream},
                 tenant_id=tenant_id,
                 before=before,
                 after=channel_snapshot(channel),
@@ -299,10 +323,13 @@ class TenantLogChannelService:
         before: Mapping[str, Any] | None,
         after: Mapping[str, Any] | None,
         reason: str | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
-        """``actor_id=None`` -> system record (``actor_type="system"``); in the caller's tx."""
+        """``actor_id=None`` -> system record (``actor_type="system"``); in the caller's tx.
+        ``extra`` - more top-level payload fields (e.g. ``stream`` of the on/off events)."""
         system = actor_telegram_id is None
         payload: dict[str, Any] = {"before": dict(before or {}), "after": dict(after or {})}
+        payload.update(extra or {})
         if reason is not None:
             payload["reason"] = reason
         await self._audit_logger.record(

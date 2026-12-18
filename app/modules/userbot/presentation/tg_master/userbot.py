@@ -68,6 +68,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     bot_of,
+    confirm_nav_row,
     nav_menu_row,
     nav_texts_getter,
     register_reset_cleanup,
@@ -463,7 +464,7 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
         row = await service.start_onboarding(_tenant(manager), phone, actor_id(manager))  # type: ignore[arg-type]
         await _commit(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.sessions)
         return
     manager.dialog_data["session_id"] = row.id.hex
@@ -476,7 +477,7 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
     phone_hash = hmac.new(secret, phone.encode(), hashlib.sha256).hexdigest()[:16]
     cooldown_key = f"userbot:cooldown:{_tenant(manager)}:{phone_hash}"
     if not await redis.set(cooldown_key, "1", nx=True, ex=60):
-        set_notice(manager, _("Код уже запрошен. Подождите минуту перед повтором."))
+        await notice_and_alert(manager, _("Код уже запрошен. Подождите минуту перед повтором."))
         await manager.switch_to(UserbotSG.code_input)
         return
     creds = await service.get_platform_credentials()
@@ -485,7 +486,9 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
     if creds is None or proxy is None:
         await service.set_last_error(row.id, _tenant(manager), "api_credentials_missing")  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Платформенные api_id/api_hash не настроены (суперадмин)."))
+        await notice_and_alert(
+            manager, _("Платформенные api_id/api_hash не настроены (суперадмин).")
+        )
         await manager.switch_to(UserbotSG.session_card)
         return
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
@@ -499,7 +502,9 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
         await redis.set(cooldown_key, "1", ex=max(60, exc.seconds))
         await service.set_last_error(row.id, _tenant(manager), f"flood_wait:{exc.seconds}")  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Telegram ограничил запросы кода. Подождите и повторите."))
+        await notice_and_alert(
+            manager, _("Telegram ограничил запросы кода. Подождите и повторите.")
+        )
         await manager.switch_to(UserbotSG.session_card)
         return
     except Exception as error:  # noqa: BLE001 - surface type only, never the phone/code
@@ -507,7 +512,7 @@ async def on_phone(message: Message, widget: Any, manager: DialogManager, value:
         _log.warning("userbot_send_code_failed", error_type=type(error).__name__)
         await service.set_last_error(row.id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Не удалось отправить код. Повторите ввод номера."))
+        await notice_and_alert(manager, _("Не удалось отправить код. Повторите ввод номера."))
         await manager.switch_to(UserbotSG.session_card)
         return
     finally:
@@ -531,7 +536,7 @@ async def _finish_sign_in(manager: DialogManager, string_session: str, session_i
     service = await _service(manager)
     await service.complete_login(session_id, _tenant(manager), string_session)  # type: ignore[arg-type]
     await _commit(manager)
-    set_notice(manager, _("Сессия авторизована."))
+    await notice_and_alert(manager, _("Сессия авторизована."), alert=False)
     await manager.switch_to(UserbotSG.session_card)
 
 
@@ -546,12 +551,12 @@ async def on_code(message: Message, widget: Any, manager: DialogManager, value: 
     # G13: ownership BEFORE GETDEL - never consume another tenant's login context.
     own_repo = UserbotRepository(await resolve(manager, AsyncSession))
     if await own_repo.get_session(session_id, _tenant(manager)) is None:
-        set_notice(manager, error_text("userbot_not_found"))
+        await notice_and_alert(manager, error_text("userbot_not_found"))
         await manager.switch_to(UserbotSG.sessions)
         return
     payload = await _login_payload(manager, session_id)
     if payload is None:
-        set_notice(manager, _("Код истёк. Повторите ввод номера."))
+        await notice_and_alert(manager, _("Код истёк. Повторите ввод номера."))
         await manager.switch_to(UserbotSG.session_card)
         return
     service = await _service(manager)
@@ -560,7 +565,7 @@ async def on_code(message: Message, widget: Any, manager: DialogManager, value: 
     row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
     proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
     if creds is None or proxy is None:
-        set_notice(manager, _("Сессия недоступна."))
+        await notice_and_alert(manager, _("Сессия недоступна."))
         await manager.switch_to(UserbotSG.sessions)
         return
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
@@ -583,7 +588,7 @@ async def on_code(message: Message, widget: Any, manager: DialogManager, value: 
         _log.warning("userbot_sign_in_failed", error_type=type(error).__name__)
         await service.set_last_error(session_id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Не удалось авторизоваться. Повторите ввод номера."))
+        await notice_and_alert(manager, _("Не удалось авторизоваться. Повторите ввод номера."))
         await manager.switch_to(UserbotSG.session_card)
     finally:
         try:
@@ -603,12 +608,12 @@ async def on_password(message: Message, widget: Any, manager: DialogManager, val
     # G13: ownership BEFORE GETDEL - never consume another tenant's login context.
     own_repo = UserbotRepository(await resolve(manager, AsyncSession))
     if await own_repo.get_session(session_id, _tenant(manager)) is None:
-        set_notice(manager, error_text("userbot_not_found"))
+        await notice_and_alert(manager, error_text("userbot_not_found"))
         await manager.switch_to(UserbotSG.sessions)
         return
     payload = await _login_payload(manager, session_id)
     if payload is None:
-        set_notice(manager, _("Код истёк. Повторите ввод номера."))
+        await notice_and_alert(manager, _("Код истёк. Повторите ввод номера."))
         await manager.switch_to(UserbotSG.session_card)
         return
     service = await _service(manager)
@@ -617,7 +622,7 @@ async def on_password(message: Message, widget: Any, manager: DialogManager, val
     row = await UserbotRepository(session).get_session(session_id, _tenant(manager))
     proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
     if creds is None or proxy is None:
-        set_notice(manager, _("Сессия недоступна."))
+        await notice_and_alert(manager, _("Сессия недоступна."))
         await manager.switch_to(UserbotSG.sessions)
         return
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, None)
@@ -631,7 +636,7 @@ async def on_password(message: Message, widget: Any, manager: DialogManager, val
         _log.warning("userbot_2fa_failed", error_type=type(error).__name__)
         await service.set_last_error(session_id, _tenant(manager), type(error).__name__)  # type: ignore[arg-type]
         await _commit(manager)
-        set_notice(manager, _("Неверный пароль 2FA. Повторите ввод номера."))
+        await notice_and_alert(manager, _("Неверный пароль 2FA. Повторите ввод номера."))
         await manager.switch_to(UserbotSG.session_card)
     finally:
         try:
@@ -758,9 +763,9 @@ async def on_edit_text(message: Message, widget: Any, manager: DialogManager, va
             text=value,
         )
         await _commit(manager)
-        set_notice(manager, _("Готово."))
+        await notice_and_alert(manager, _("Готово."), alert=False)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
     await manager.switch_to(UserbotSG.mailing_card)
 
 
@@ -794,7 +799,7 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
     except ValueError:
         chat_ids = []
     if not chat_ids or any(c >= 0 for c in chat_ids):
-        set_notice(manager, error_text("invalid_chat_ids"))
+        await notice_and_alert(manager, error_text("invalid_chat_ids"))
         return
     service = await _service(manager)
     session = await resolve(manager, AsyncSession)
@@ -804,11 +809,11 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
     creds = await service.get_platform_credentials()
     proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
     if creds is None or proxy is None or row is None or not row.encrypted_session:
-        set_notice(manager, error_text("userbot_session_not_ready"))
+        await notice_and_alert(manager, error_text("userbot_session_not_ready"))
         await manager.switch_to(UserbotSG.mailing_card)
         return
     if await _session_busy(manager, row.id):
-        set_notice(manager, error_text("userbot_session_busy"))
+        await notice_and_alert(manager, error_text("userbot_session_busy"))
         await manager.switch_to(UserbotSG.mailing_card)
         return
     client: AuthClient = auth_factory(creds[0], creds[1], proxy.url, row.encrypted_session)
@@ -827,12 +832,14 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
                 except Exception:  # noqa: BLE001
                     _log.debug("userbot_disconnect_failed")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.mailings)
         return
     except Exception as error:  # noqa: BLE001
         _log.warning("userbot_consent_check_failed", error_type=type(error).__name__)
-        set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
+        await notice_and_alert(
+            manager, _("Группа недоступна: подтвердите подключение аккаунта к группе.")
+        )
         await manager.switch_to(UserbotSG.mailing_card)
         return
     try:
@@ -844,9 +851,9 @@ async def on_edit_chats(message: Message, widget: Any, manager: DialogManager, v
             session_id=row.id,
         )
         await _commit(manager)
-        set_notice(manager, _("Готово."))
+        await notice_and_alert(manager, _("Готово."), alert=False)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
     await manager.switch_to(UserbotSG.mailing_card)
 
 
@@ -861,7 +868,7 @@ async def on_edit_schedule(
         frequency = int(parts[0])
         interval = int(parts[1]) if len(parts) > 1 else 0
     except (ValueError, IndexError):
-        set_notice(manager, _("Формат: частота разброс (в минутах), например 60 10."))
+        await notice_and_alert(manager, _("Формат: частота разброс (в минутах), например 60 10."))
         return
     service = await _service(manager)
     try:
@@ -872,9 +879,9 @@ async def on_edit_schedule(
             interval_minutes=interval,
         )
         await _commit(manager)
-        set_notice(manager, _("Готово."))
+        await notice_and_alert(manager, _("Готово."), alert=False)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
     await manager.switch_to(UserbotSG.mailing_card)
 
 
@@ -982,7 +989,7 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
     except ValueError:
         chat_ids = []
     if not chat_ids or any(c >= 0 for c in chat_ids):
-        set_notice(manager, error_text("invalid_chat_ids"))
+        await notice_and_alert(manager, error_text("invalid_chat_ids"))
         return
     service = await _service(manager)
     creds = await service.get_platform_credentials()
@@ -992,11 +999,11 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
     )
     proxy = await ProxyRepository(session).get(row.proxy_id) if row else None
     if creds is None or proxy is None or row is None or not row.encrypted_session:
-        set_notice(manager, error_text("userbot_session_not_ready"))
+        await notice_and_alert(manager, error_text("userbot_session_not_ready"))
         await manager.switch_to(UserbotSG.mailings)
         return
     if await _session_busy(manager, row.id):
-        set_notice(manager, error_text("userbot_session_busy"))
+        await notice_and_alert(manager, error_text("userbot_session_busy"))
         await manager.switch_to(UserbotSG.mailings)
         return
     # D4 consent: runtime availability + group membership before freezing chat_ids.
@@ -1016,12 +1023,14 @@ async def on_chats(message: Message, widget: Any, manager: DialogManager, value:
                 except Exception:  # noqa: BLE001
                     _log.debug("userbot_disconnect_failed")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         await manager.switch_to(UserbotSG.mailings)
         return
     except Exception as error:  # noqa: BLE001
         _log.warning("userbot_consent_check_failed", error_type=type(error).__name__)
-        set_notice(manager, _("Группа недоступна: подтвердите подключение аккаунта к группе."))
+        await notice_and_alert(
+            manager, _("Группа недоступна: подтвердите подключение аккаунта к группе.")
+        )
         await manager.switch_to(UserbotSG.mailings)
         return
     manager.dialog_data["draft_chats"] = chat_ids
@@ -1048,7 +1057,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     elif message.video:
         media_type, file_id = "video", message.video.file_id
     if file_id is None:
-        set_notice(manager, _("Пришлите фото, видео или документ."))
+        await notice_and_alert(manager, _("Пришлите фото, видео или документ."))
         return
     storage = await resolve(manager, cast(Any, StorageService))
     file = await _bot(manager).get_file(file_id)
@@ -1077,7 +1086,7 @@ async def on_schedule(message: Message, widget: Any, manager: DialogManager, val
         frequency = int(parts[0])
         interval = int(parts[1]) if len(parts) > 1 else 0
     except (ValueError, IndexError):
-        set_notice(manager, _("Формат: частота разброс (в минутах), например 60 10."))
+        await notice_and_alert(manager, _("Формат: частота разброс (в минутах), например 60 10."))
         return
     media = manager.dialog_data.get("draft_media") or {}
     service = await _service(manager)
@@ -1095,7 +1104,7 @@ async def on_schedule(message: Message, widget: Any, manager: DialogManager, val
         )
         await _commit(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     # W4 p.9: media ownership moved to the DB row — never compensate it now.
     _DRAFT_MEDIA.pop(_chat_id(manager), None)
@@ -1175,7 +1184,7 @@ def userbot_dialog() -> Dialog:
                 on_click=on_platform_start,
                 when="can_platform",
             ),
-            Cancel(Format(_("Закрыть"))),
+            Cancel(Format(_("Назад"))),
             state=UserbotSG.tenants,
             getter=tenants_getter,
         ),
@@ -1371,7 +1380,7 @@ def userbot_dialog() -> Dialog:
             Row(
                 Button(Format(_("Да")), id="ub_revoke_yes", on_click=on_revoke),
             ),
-            nav_menu_row(_back(UserbotSG.session_card, "ub_revoke_no")),
+            confirm_nav_row(UserbotSG.session_card, "ub_revoke_no"),
             state=UserbotSG.confirm_delete_session,
         ),
         Window(
@@ -1379,7 +1388,7 @@ def userbot_dialog() -> Dialog:
             Row(
                 Button(Format(_("Да")), id="ub_del_yes", on_click=on_delete_mailing),
             ),
-            nav_menu_row(_back(UserbotSG.mailing_card, "ub_del_no")),
+            confirm_nav_row(UserbotSG.mailing_card, "ub_del_no"),
             state=UserbotSG.confirm_delete_mailing,
         ),
         getter=nav_texts_getter,

@@ -19,6 +19,7 @@ from operator import itemgetter
 from typing import Any, cast
 from uuid import UUID
 
+import structlog
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ContentType, Message
@@ -51,7 +52,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     popup_of_mutate,
     register_error_texts,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -214,7 +214,7 @@ def _back(state: Any, widget_id: str) -> SwitchTo:
 
 
 async def _name_input(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Некорректное значение, попробуйте ещё раз."))
+    await notice_and_alert(manager, _("Некорректное значение, попробуйте ещё раз."))
 
 
 def _price_factory(text: str) -> str:
@@ -483,7 +483,7 @@ async def on_category_name(
     else:
         section_id = _opt_id(manager, "section_id")
         if section_id is None:
-            set_notice(manager, _("Сначала выберите раздел."))
+            await notice_and_alert(manager, _("Сначала выберите раздел."))
             return
         outcome = await mutate(
             manager,
@@ -810,7 +810,7 @@ async def product_name_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
 
 async def on_product_name(message: Message, widget: Any, manager: DialogManager, data: str) -> None:
     if not data.strip() or len(data.strip()) > NAME_MAX_CHARS:
-        set_notice(manager, _("Название должно содержать от 1 до 128 символов."))
+        await notice_and_alert(manager, _("Название должно содержать от 1 до 128 символов."))
         return
     manager.dialog_data["new_name"] = data.strip()
     manager.dialog_data["price_mode"] = "create"
@@ -924,28 +924,43 @@ async def on_product_delete(
         await manager.switch_to(CatalogSG.products)
 
 
+def _media_reject(reason: str, message: Any, actor: int, tenant_id: Any, **extra: Any) -> None:
+    """F9/R6: a refused product photo is one info event with its reason."""
+    _log.info(
+        "catalog_product_photo_rejected",
+        reason=reason,
+        content_type=message.content_type,
+        file_size=message.photo[-1].file_size if message.photo else None,
+        actor=actor,
+        tenant_id=str(tenant_id),
+        **extra,
+    )
+
+
 async def on_product_media(message: Message, widget: Any, manager: DialogManager) -> None:
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
         product_id = _need_id(manager, "product_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     if not message.photo:
-        set_notice(manager, _("Нужно фото."))
+        await notice_and_alert(manager, _("Нужно фото."))
+        _media_reject("unsupported_content_type", message, actor, tenant_id)
         return
     try:
         await _service(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     bot = manager.middleware_data["bot"]
     buffer = BytesIO()
     await bot.download(message.photo[-1], destination=buffer)
     data = buffer.getvalue()
     if len(data) > PHOTO_MAX_BYTES:
-        set_notice(manager, _("Файл слишком большой (фото до 10 МБ)."))
+        await notice_and_alert(manager, _("Файл слишком большой (фото до 10 МБ)."))
+        _media_reject("downloaded_size_over_limit", message, actor, tenant_id, downloaded=len(data))
         return
     outcome = await mutate(
         manager,
@@ -998,7 +1013,9 @@ async def prices_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
 
 
 async def _price_error(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Некорректные цены: нужно три числа (RUB USD EUR) через пробел."))
+    await notice_and_alert(
+        manager, _("Некорректные цены: нужно три числа (RUB USD EUR) через пробел.")
+    )
 
 
 async def _prices_entered(
@@ -1012,7 +1029,7 @@ async def _apply_prices(manager: DialogManager) -> None:
     try:
         await _apply_prices_inner(manager)
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
 
 
 async def _apply_prices_inner(manager: DialogManager) -> None:
@@ -1067,7 +1084,7 @@ async def _apply_prices_inner(manager: DialogManager) -> None:
             await manager.switch_to(CatalogSG.placement_bulk)
         return
     if any(field not in entered for field in ("rub", "usd", "eur")):
-        set_notice(manager, _("Введите все три цены (RUB, USD, EUR)."))
+        await notice_and_alert(manager, _("Введите все три цены (RUB, USD, EUR)."))
         return
     rub, usd, eur = (Decimal(entered[field]) for field in ("rub", "usd", "eur"))
     if mode == "create":
@@ -1325,7 +1342,7 @@ async def on_placement_description(
         tenant_id = _tenant(manager)
         placement_id = _need_id(manager, "placement_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     # BF1: «-» (after trimming) resets the override to the product description - the
     # service removes the default-language key on an empty string.
@@ -1378,14 +1395,14 @@ async def on_placement_sort_order(
     """BF1: a bad input keeps the window (notice); a valid one returns to the card."""
     value = _sort_order_value(data)
     if value is None:
-        set_notice(manager, error_text("invalid_sort_order"))
+        await notice_and_alert(manager, error_text("invalid_sort_order"))
         return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
         placement_id = _need_id(manager, "placement_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     outcome = await mutate(
         manager,
@@ -2175,3 +2192,6 @@ def catalog_dialog() -> Dialog:
         ),
         getter=nav_texts_getter,
     )
+
+
+_log = structlog.get_logger(__name__)

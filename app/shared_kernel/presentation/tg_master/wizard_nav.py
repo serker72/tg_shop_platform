@@ -35,6 +35,7 @@ __all__ = [
     "bot_of",
     "list_handler",
     "menu_button",
+    "confirm_nav_row",
     "nav_menu_row",
     "nav_texts_getter",
     "nav_wizard_texts",
@@ -92,7 +93,12 @@ def bot_of(manager: Any) -> Any | None:
 
 def nav_wizard_texts() -> dict[str, str]:
     """Merge into the getter of every wizard window (dialog-level getter is enough)."""
-    return {"wiz_back": _("Назад"), "wiz_list": _("В список"), "wiz_menu": _("В меню")}
+    return {
+        "wiz_back": _("Назад"),
+        "wiz_list": _("В список"),
+        "wiz_menu": _("В меню"),
+        "btn_no": _("Нет"),
+    }
 
 
 async def nav_texts_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, str]:
@@ -114,6 +120,12 @@ def nav_menu_row(back: Any = None) -> Row:
     buttons: list[Any] = [] if back is None else [back]
     buttons.append(menu_button())
     return Row(*buttons)
+
+
+def confirm_nav_row(no_state: Any, widget_id: str) -> Row:
+    """Bottom row ``[Нет][В меню]`` of a confirm window (F27): «Нет» returns to ``no_state``
+    and changes nothing; the second button is the shared «В меню». Last widget of the Window."""
+    return nav_menu_row(SwitchTo(Format("{btn_no}"), id=widget_id, state=no_state))
 
 
 def wizard_back(state: Any, *, id: str = "wiz_back") -> SwitchTo:

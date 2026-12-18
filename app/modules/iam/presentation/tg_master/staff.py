@@ -61,7 +61,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     popup_of_mutate,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -337,7 +336,7 @@ async def on_user(callback: CallbackQuery, widget: Any, manager: DialogManager, 
 
 
 async def on_invalid(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Нужен положительный числовой Telegram ID (до 19 цифр)."))
+    await notice_and_alert(manager, _("Нужен положительный числовой Telegram ID (до 19 цифр)."))
 
 
 async def on_add(message: Message, widget: Any, manager: DialogManager, value: int) -> None:

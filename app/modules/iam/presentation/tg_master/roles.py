@@ -55,7 +55,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     nav_texts,
     notice_and_alert,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
@@ -407,13 +406,13 @@ async def on_save(callback: CallbackQuery, button: Button, manager: DialogManage
 async def on_invalid_name(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, _("Название: от 1 до 128 символов."))
+    await notice_and_alert(manager, _("Название: от 1 до 128 символов."))
 
 
 async def on_invalid_slug(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, error_text("invalid_role_slug"))
+    await notice_and_alert(manager, error_text("invalid_role_slug"))
 
 
 async def on_new_name(message: Message, widget: Any, manager: DialogManager, value: str) -> None:

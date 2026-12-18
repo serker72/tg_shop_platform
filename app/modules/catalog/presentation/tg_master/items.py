@@ -513,6 +513,31 @@ async def _flush_album_inner(
             await notice_and_alert(manager, _("Не удалось загрузить альбом. Повторите ещё раз."))
 
 
+def _file_size(message: Message) -> int | None:
+    """``file_size`` announced by Telegram for the uploaded media (``None`` - not announced)."""
+    if message.photo:
+        return message.photo[-1].file_size
+    for kind in ("video", "document", "animation", "audio", "voice"):
+        size = getattr(getattr(message, kind, None), "file_size", None)
+        if size is not None:
+            return size  # type: ignore[no-any-return]
+    return None
+
+
+def _reject_log(actor: int, tenant_id: UUID, reason: str, message: Message, **extra: Any) -> None:
+    """F9: every refused upload of the item window is one info event with its reason (content
+    type, announced ``file_size``, the size after the download)."""
+    _log.info(
+        "catalog_item_upload_rejected",
+        reason=reason,
+        content_type=message.content_type,
+        file_size=_file_size(message),
+        actor=actor,
+        tenant_id=str(tenant_id),
+        **extra,
+    )
+
+
 async def on_media(message: Message, widget: Any, manager: DialogManager) -> None:
     try:
         actor = actor_id(manager)
@@ -526,14 +551,15 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
             key = (message.chat.id, message.media_group_id)
             _ALBUMS.pop(key, None)
             _close_album(key)
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     if message.photo:
         kind, file_id, size = "photo", message.photo[-1].file_id, message.photo[-1].file_size
     elif message.video:
         kind, file_id, size = "video", message.video.file_id, message.video.file_size
     else:
-        set_notice(manager, _("Нужно фото или видео."))
+        await notice_and_alert(manager, _("Нужно фото или видео."))
+        _reject_log(actor, tenant_id, "unsupported_content_type", message)
         return
     bot = manager.middleware_data["bot"]
     if message.media_group_id:
@@ -562,7 +588,8 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         await _flush_album(manager, bot, key, entry)
         return
     if size is not None and size > MEDIA_MAX_BYTES:
-        set_notice(manager, _("Файл слишком большой (до 10 МБ)."))
+        await notice_and_alert(manager, _("Файл слишком большой (до 10 МБ)."))
+        _reject_log(actor, tenant_id, "file_size_over_limit", message, size=size)
         return
     buffer = BytesIO()
     try:
@@ -574,11 +601,15 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
             actor=actor,
             tenant_id=str(tenant_id),
         )
-        set_notice(manager, _("Не удалось скачать файл из Telegram. Повторите ввод."))
+        await notice_and_alert(manager, _("Не удалось скачать файл из Telegram. Повторите ввод."))
+        _reject_log(actor, tenant_id, "download_failed", message, size=size)
         return
     data = buffer.getvalue()
     if len(data) > MEDIA_MAX_BYTES:
-        set_notice(manager, _("Файл слишком большой (до 10 МБ)."))
+        await notice_and_alert(manager, _("Файл слишком большой (до 10 МБ)."))
+        _reject_log(
+            actor, tenant_id, "downloaded_size_over_limit", message, size=size, downloaded=len(data)
+        )
         return
     with suppress(TelegramAPIError):
         await message.delete()
@@ -854,7 +885,7 @@ async def on_description(message: Message, widget: Any, manager: DialogManager, 
         tenant_id = _tenant(manager)
         item_id = _need_id(manager, "item_id")
     except DomainError as error:
-        set_notice(manager, error_text(error.code))
+        await notice_and_alert(manager, error_text(error.code))
         return
     text = None if data.strip() == "-" else data
     outcome = await mutate(
@@ -867,7 +898,7 @@ async def on_description(message: Message, widget: Any, manager: DialogManager, 
 
 
 async def _name_error(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Некорректное значение, попробуйте ещё раз."))
+    await notice_and_alert(manager, _("Некорректное значение, попробуйте ещё раз."))
 
 
 async def _drop_preview_and_timers(manager: DialogManager) -> None:

@@ -60,7 +60,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     popup_of_mutate,
     resolve,
-    set_notice,
     short,
 )
 from app.shared_kernel.presentation.tg_master.tenant_card import (
@@ -71,6 +70,7 @@ from app.shared_kernel.presentation.tg_master.tenant_card import (
     set_tenant_card_context,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_nav_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -407,13 +407,13 @@ async def on_tenant(
 
 
 async def on_invalid(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Некорректное значение, попробуйте ещё раз."))
+    await notice_and_alert(manager, _("Некорректное значение, попробуйте ещё раз."))
 
 
 async def on_invalid_name(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, _("Название должно содержать от 1 до 128 символов."))
+    await notice_and_alert(manager, _("Название должно содержать от 1 до 128 символов."))
 
 
 async def on_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -652,7 +652,7 @@ async def on_timezone_search(
     message: Message, widget: Any, manager: DialogManager, value: str
 ) -> None:
     if await _timezone_tenant(manager) is None:
-        set_notice(manager, denied_text())
+        await notice_and_alert(manager, denied_text())
         return
     manager.dialog_data["timezone_query"] = value
     manager.dialog_data["timezone_page"] = 0
@@ -956,7 +956,7 @@ def tenants_dialog() -> Dialog:
         Window(
             text,
             Button(Format("{btn_yes}"), id="t_yes", on_click=on_confirm),
-            nav_menu_row(_back(TenantsSG.card, "t_no")),
+            confirm_nav_row(TenantsSG.card, "t_no"),
             state=TenantsSG.confirm,
             getter=confirm_getter,
             parse_mode=ParseMode.HTML,

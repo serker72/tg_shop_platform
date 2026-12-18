@@ -475,6 +475,18 @@ async def keep_text(callback: CallbackQuery, button: Button, manager: DialogMana
     await manager.switch_to(MailingsSG.create_media)
 
 
+class MediaNotAccepted(ValueError):
+    """A refused media of a mailing draft (Error-fix of the F6 wave): ``reason`` for the log -
+    ``unsupported_kind`` / ``too_large_for_bot_api`` / ``telegram_unavailable`` / ``too_large`` -
+    and ``text`` - the localized text shown to the user (a fixed text of
+    :func:`_download_media`, never a raw error description)."""
+
+    def __init__(self, reason: str, text: str) -> None:
+        super().__init__(text)
+        self.reason = reason
+        self.text = text
+
+
 async def _download_media(message: Message) -> tuple[str, str, bytes]:
     if message.photo:
         file_id, media_type, filename = message.photo[-1].file_id, "photo", "photo.jpg"
@@ -492,22 +504,32 @@ async def _download_media(message: Message) -> tuple[str, str, bytes]:
         filename = message.document.file_name or "file"
         file_size = message.document.file_size
     else:
-        raise ValueError(_("Нужно фото, видео, GIF или файл."))
+        raise MediaNotAccepted("unsupported_kind", _("Нужно фото, видео, GIF или файл."))
     if file_size and file_size > UI_MEDIA_MAX_BYTES:
-        raise ValueError(_("Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."))
+        raise MediaNotAccepted(
+            "too_large_for_bot_api", _("Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл.")
+        )
     bot = message.bot
     if bot is None:
-        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+        raise MediaNotAccepted(
+            "telegram_unavailable", _("Telegram недоступен. Попробуйте ещё раз.")
+        )
     file = await bot.get_file(file_id)
     if not file.file_path:
-        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+        raise MediaNotAccepted(
+            "telegram_unavailable", _("Telegram недоступен. Попробуйте ещё раз.")
+        )
     stream = await bot.download_file(file.file_path)
     if stream is None:
-        raise ValueError(_("Telegram недоступен. Попробуйте ещё раз."))
+        raise MediaNotAccepted(
+            "telegram_unavailable", _("Telegram недоступен. Попробуйте ещё раз.")
+        )
     data = bytes(stream.read())
     limit = PHOTO_MAX_BYTES if media_type == "photo" else MEDIA_MAX_BYTES
     if len(data) > limit:
-        raise ValueError(_("Файл слишком большой (фото до 10 МБ, остальное до 50 МБ)."))
+        raise MediaNotAccepted(
+            "too_large", _("Файл слишком большой (фото до 10 МБ, остальное до 50 МБ).")
+        )
     return media_type, filename, data
 
 
@@ -524,12 +546,29 @@ async def media_received(message: Message, widget: MessageInput, manager: Dialog
             tenant_id=str(_tenant(manager)),
             draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
         )
-        set_notice(manager, _("Не удалось удалить сообщение. Повторите ввод."))
+        await notice_and_alert(manager, _("Не удалось удалить сообщение. Повторите ввод."))
         return
     try:
         media_type, filename, data = await _download_media(message)
-    except ValueError as error:
-        set_notice(manager, str(error))
+    except MediaNotAccepted as error:  # the reason goes to the log, its fixed text - to the user
+        _log.info(
+            "mailing_media_rejected",
+            reason=error.reason,
+            actor=actor_id(manager),
+            tenant_id=str(_tenant(manager)),
+            draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
+        )
+        await notice_and_alert(manager, error.text)
+        return
+    except ValueError:  # any other refusal of the helper: a fixed text, no error details
+        _log.info(
+            "mailing_media_rejected",
+            reason="unknown_value_error",
+            actor=actor_id(manager),
+            tenant_id=str(_tenant(manager)),
+            draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
+        )
+        await notice_and_alert(manager, _("Медиа не принято: фото, видео, GIF или файл до 20 МБ."))
         return
     except TelegramAPIError as error:
         _log.warning(
@@ -540,7 +579,7 @@ async def media_received(message: Message, widget: MessageInput, manager: Dialog
             tenant_id=str(_tenant(manager)),
             draft_mailing_id=manager.dialog_data.get("draft_mailing_id"),
         )
-        set_notice(manager, _("Telegram недоступен. Попробуйте ещё раз."))
+        await notice_and_alert(manager, _("Telegram недоступен. Попробуйте ещё раз."))
         return
     _drop_media(manager)
     token = uuid4().hex

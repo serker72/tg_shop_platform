@@ -45,7 +45,6 @@ from app.shared_kernel.presentation.tg_master.common import (
     register_error_texts,
     register_stale_cache_texts,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 
@@ -329,7 +328,7 @@ async def _on_input(message: Message, widget: MessageInput, manager: DialogManag
     value = parse_value(field, message.text)
     if value is None:
         low, high = FIELDS[field]
-        set_notice(
+        await notice_and_alert(
             manager,
             _("Некорректное значение: нужно целое число от {low} до {high}.").format(
                 low=low, high=high
@@ -340,7 +339,7 @@ async def _on_input(message: Message, widget: MessageInput, manager: DialogManag
         try:
             current = await (await resolve(manager, SystemSettingsService)).get()
         except DomainError as error:
-            set_notice(manager, error_text(error.code))
+            await notice_and_alert(manager, error_text(error.code))
             return
         stored = (
             current.user_activity_retention_months
