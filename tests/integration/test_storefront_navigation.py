@@ -415,3 +415,207 @@ async def test_mailing_entry_sort_order_ties_resolve_by_created_at(
     await _feed(dispatcher, bot, f"{SF_MAILING_PRODUCT_PREFIX}{product.id.hex}", base.tenant_id)
     markup = _only(bot, EditMessageText)[-1].reply_markup
     assert _button_data(markup, "Назад") == f"{SF_SUBCATEGORY_PREFIX}{sub_b.id.hex}:1"
+
+
+def _edits_of(bot: Any) -> list[Any]:
+    from aiogram.methods import EditMessageText
+
+    return [
+        c.args[0] for c in bot.await_args_list if c.args and isinstance(c.args[0], EditMessageText)
+    ]
+
+
+async def test_sections_screen_offers_main_menu_button(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F12: the catalog root offers «В меню» (profile:back = the main-menu screen)."""
+    from unittest.mock import AsyncMock
+
+    from aiogram.methods import SendMessage
+
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory), AsyncMock()
+    await _command(dispatcher, bot, seed.tenant_id)
+    sent = [c.args[0] for c in bot.await_args_list if c.args and isinstance(c.args[0], SendMessage)]
+    assert _button_data(sent[-1].reply_markup, "В меню") == "profile:back"
+    await _feed(dispatcher, bot, "sf:open", seed.tenant_id)
+    assert _button_data(_edits_of(bot)[-1].reply_markup, "В меню") == "profile:back"
+
+
+async def test_topup_from_card_back_returns_to_card(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """B2: the card's «Пополнить баланс» carries its placement; «Назад» reopens the card."""
+    from unittest.mock import AsyncMock
+
+    seed = await _seed(session)
+    dispatcher, bot = _dispatcher(session_factory), AsyncMock()
+    card_data = f"sf:p:{seed.placement.id.hex}"
+    await _feed(dispatcher, bot, card_data, seed.tenant_id)
+    topup = _button_data(_edits_of(bot)[-1].reply_markup, "Пополнить баланс")
+    assert topup == f"sf:topup:p:{seed.placement.id.hex}"
+    assert len(topup.encode()) <= 64
+    await _feed(dispatcher, bot, topup, seed.tenant_id)
+    window = _edits_of(bot)[-1]
+    assert "Выберите сумму пополнения:" in window.text
+    back = _button_data(window.reply_markup, "Назад")
+    assert back == card_data
+    assert len(back.encode()) <= 64
+    await _feed(dispatcher, bot, card_data, seed.tenant_id)
+    # back on the card: its «Пополнить баланс» carries the placement again (no stock)
+    assert _button_data(_edits_of(bot)[-1].reply_markup, "Пополнить баланс") == (
+        f"sf:topup:p:{seed.placement.id.hex}"
+    )
+
+
+class _Clicks:
+    """ActivityLogger sink: the click-log events recorded by one dispatcher."""
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    def log(self, event: Any) -> None:
+        self.events.append(event)
+
+
+def _dispatcher_logged(session_factory: Any, activity: Any) -> Dispatcher:
+    """Catalog router behind the click-log middleware (the client-bot wiring)."""
+    from app.modules.storefront.presentation.tg_client.middlewares import (
+        ClientClickLogMiddleware,
+    )
+
+    dispatcher = Dispatcher(disable_fsm=True)
+    dispatcher.update.outer_middleware(ClientClickLogMiddleware(activity))
+    dispatcher.include_router(build_catalog_router(cast(Any, session_factory), None))
+    return dispatcher
+
+
+async def _feed_click(
+    dispatcher: Dispatcher, bot: Any, data: str, tenant_id: Any, markup: Any = None
+) -> None:
+    """A press on the button ``data`` of the rendered ``markup`` (click-log needs it)."""
+    message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        text="экран",
+        reply_markup=markup,
+    )
+    update = Update(
+        update_id=5,
+        callback_query=CallbackQuery(
+            id="cb", from_user=USER, chat_instance="ci", data=data, message=message
+        ),
+    )
+    await dispatcher.feed_update(
+        bot, update, bot_id=BOT_ID, telegram_bot_id=777001, tenant_id=tenant_id
+    )
+
+
+async def _enable_two_gateways(session: AsyncSession, tenant_id: Any) -> None:
+    from app.modules.billing.topup import PaymentSettingsService
+
+    service = PaymentSettingsService(session)
+    await service.upsert(
+        tenant_id,
+        "btcpay",
+        url="https://btcpay.example",
+        store_id="store1",
+        api_key="secret",
+        fee_percent=Decimal("0"),
+        is_enabled=True,
+    )
+    await service.upsert(
+        tenant_id,
+        "cryptobot",
+        url="https://pay.crypt.bot/api",
+        api_key="secret",
+        fee_percent=Decimal("0"),
+        is_enabled=True,
+    )
+
+
+async def test_main_menu_button_is_click_logged(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F12: the «В меню» press lands in the click-log with its button text and callback."""
+    seed = await _seed(session)
+    clicks = _Clicks()
+    dispatcher, bot = _dispatcher_logged(session_factory, clicks), AsyncMock()
+    await _feed(dispatcher, bot, "sf:open", seed.tenant_id)
+    markup = _edits_of(bot)[-1].reply_markup
+    menu = _button_data(markup, "В меню")
+    await _feed_click(dispatcher, bot, menu, seed.tenant_id, markup)
+    click = clicks.events[-1]
+    assert click.button == "В меню"
+    assert click.callback_data == "profile:back"
+
+
+async def test_topup_gateway_window_from_card_keeps_context(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """B2 (two gateways): card -> gateways (suffixed buttons) -> amount -> Back x2 -> card."""
+    seed = await _seed(session)
+    await _enable_two_gateways(session, seed.tenant_id)
+    dispatcher, bot = _dispatcher(session_factory), AsyncMock()
+    hex_id = seed.placement.id.hex
+    card_data = f"sf:p:{hex_id}"
+    await _feed(dispatcher, bot, card_data, seed.tenant_id)
+    topup = _button_data(_edits_of(bot)[-1].reply_markup, "Пополнить баланс")
+    await _feed(dispatcher, bot, topup, seed.tenant_id)
+    gateways = _edits_of(bot)[-1]
+    assert "Выберите способ пополнения:" in gateways.text
+    assert _button_data(gateways.reply_markup, "BTCPay") == f"sf:topupgw:btcpay:p:{hex_id}"
+    assert _button_data(gateways.reply_markup, "CryptoBot") == f"sf:topupgw:cryptobot:p:{hex_id}"
+    assert len(f"sf:topupgw:cryptobot:p:{hex_id}".encode()) <= 64
+    assert _button_data(gateways.reply_markup, "Назад") == card_data
+    await _feed(dispatcher, bot, f"sf:topupgw:btcpay:p:{hex_id}", seed.tenant_id)
+    amount = _edits_of(bot)[-1]
+    assert "Выберите сумму пополнения:" in amount.text
+    assert _button_data(amount.reply_markup, "Назад") == topup
+    await _feed(dispatcher, bot, topup, seed.tenant_id)  # «Назад»: gateways again
+    assert "Выберите способ пополнения:" in _edits_of(bot)[-1].text
+    await _feed(dispatcher, bot, card_data, seed.tenant_id)  # «Назад»: the card
+    # back on the card: its «Пополнить баланс» carries the placement again (no stock)
+    assert _button_data(_edits_of(bot)[-1].reply_markup, "Пополнить баланс") == (
+        f"sf:topup:p:{seed.placement.id.hex}"
+    )
+
+
+async def test_topup_gateway_window_from_photo_card(
+    session_factory: Any, session: AsyncSession
+) -> None:
+    """F24 (gateway window): from a photo card the gateway screen is sent, never edited."""
+    from aiogram.methods import DeleteMessage, SendMessage
+    from aiogram.types import PhotoSize
+
+    seed = await _seed(session)
+    await _enable_two_gateways(session, seed.tenant_id)
+    dispatcher, bot = _dispatcher(session_factory), AsyncMock()
+    hex_id = seed.placement.id.hex
+    message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=PRIVATE,
+        from_user=USER,
+        photo=[PhotoSize(file_id="PHOTO-1", file_unique_id="u1", width=10, height=10)],
+    )
+    update = Update(
+        update_id=6,
+        callback_query=CallbackQuery(
+            id="cb",
+            from_user=USER,
+            chat_instance="ci",
+            data=f"sf:topup:p:{hex_id}",
+            message=message,
+        ),
+    )
+    await dispatcher.feed_update(bot, update, bot_id=BOT_ID, tenant_id=seed.tenant_id)
+    methods = [c.args[0] for c in bot.await_args_list if c.args]
+    sends = [m for m in methods if isinstance(m, SendMessage)]
+    assert sends and "Выберите способ пополнения:" in sends[-1].text
+    assert _button_data(sends[-1].reply_markup, "BTCPay") == f"sf:topupgw:btcpay:p:{hex_id}"
+    assert _button_data(sends[-1].reply_markup, "Назад") == f"sf:p:{hex_id}"
+    assert not _edits_of(bot)
+    assert [m for m in methods if isinstance(m, DeleteMessage)]  # the card is replaced

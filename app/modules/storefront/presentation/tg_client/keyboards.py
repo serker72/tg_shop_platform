@@ -28,6 +28,7 @@ __all__ = [
     "SF_SECTION_PREFIX",
     "SF_SUBCATEGORY_PREFIX",
     "SF_TOPUP_CALLBACK",
+    "SF_TOPUP_FROM_PRODUCT_PREFIX",
     "TZ_CALLBACK_PREFIX",
     "greeting_keyboard",
     "language_keyboard",
@@ -76,6 +77,10 @@ SF_BUY_QTY_PREFIX: Final = "sf:buyq:"
 SF_BUY_OK_PREFIX: Final = "sf:buyok:"
 #: Callback data of the «Пополнить баланс» stub - task-09 point.
 SF_TOPUP_CALLBACK: Final = "sf:topup"
+#: Callback-data prefix of «Пополнить баланс» on a product card
+#: (``sf:topup:p:<placement_hex>``, 43 bytes): B2 - «Назад» of the top-up window
+#: returns to that card (``sf:p:<placement_hex>``).
+SF_TOPUP_FROM_PRODUCT_PREFIX: Final = "sf:topup:p:"
 
 
 def language_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKeyboardMarkup:
@@ -118,6 +123,9 @@ def profile_keyboard() -> InlineKeyboardMarkup:
     """Round 4: the profile screen offers «Язык» and «Часовой пояс» + back to the greeting."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            # F18: the balance is the first text line - the top-up button sits under it;
+            # the click-log middleware records ``sf:topup`` like any other callback.
+            [InlineKeyboardButton(text=_("Пополнить баланс"), callback_data=SF_TOPUP_CALLBACK)],
             [InlineKeyboardButton(text=_("Язык"), callback_data=PROFILE_LANG_CALLBACK)],
             [InlineKeyboardButton(text=_("Часовой пояс"), callback_data=PROFILE_TZ_CALLBACK)],
             [InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_BACK_CALLBACK)],

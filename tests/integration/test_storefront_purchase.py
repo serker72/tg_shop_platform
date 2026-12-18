@@ -673,3 +673,29 @@ async def test_unknown_purchase_error_code_uses_unified_text(
     assert answers and answers[-1].text == "Покупка не удалась, попробуйте позже."
     assert await session.scalar(select(func.count()).select_from(Order)) == 0
     assert await session.scalar(select(Balance.amount)) == Decimal("100.00")
+
+
+async def test_confirm_answers_before_media_delivery(
+    session_factory: Any, session: AsyncSession, redis_client: Any
+) -> None:
+    """F13: the callback is acknowledged before the first media send (no spinning button)."""
+    from aiogram.methods import AnswerCallbackQuery
+
+    seed = await _seed(session, items=1)
+    storage = AsyncMock()
+    storage.get.return_value = b"image-bytes"
+    dispatcher, bot = _dispatcher(session_factory, storage, redis_client), _bot()
+    hex_id = seed.placement_id.hex
+    await _feed(dispatcher, bot, f"{SF_BUY_QTY_PREFIX}{hex_id}:1", seed.tenant_id)
+    bot.reset_mock()
+    await _feed(dispatcher, bot, f"{SF_BUY_OK_PREFIX}{hex_id}:1", seed.tenant_id)
+    # ``bot.mock_calls`` keeps the global order of the parent call (``bot(...)`` with
+    # the Telegram method) and the child calls (``bot.send_photo``) alike.
+    steps = [
+        "answer"
+        if c.args and isinstance(c.args[0], AnswerCallbackQuery)
+        else ("send_photo" if str(c).startswith("call.send_photo(") else "other")
+        for c in bot.mock_calls
+    ]
+    assert steps.count("answer") == 1
+    assert steps.index("answer") < steps.index("send_photo")

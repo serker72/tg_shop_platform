@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-18 19:00+0300\n"
+"POT-Creation-Date: 2026-12-18 20:28+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1157,6 +1157,9 @@ msgstr ""
 msgid "На карантине"
 msgstr ""
 
+msgid "Нажмите «Ввести сумму» ещё раз"
+msgstr ""
+
 msgid "Нажмите на магазин, чтобы привязать или отвязать"
 msgstr ""
 
@@ -1527,6 +1530,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Описание: {text}"
+msgstr ""
+
+msgid "Оплата неполная — обратитесь в поддержку."
 msgstr ""
 
 msgid "Оплата прошла, но товар не доставлен. Обратитесь к администратору."
@@ -2281,6 +2287,9 @@ msgstr ""
 msgid "Создать роль"
 msgstr ""
 
+msgid "Создаю инвойс…"
+msgstr ""
+
 msgid ""
 "Сообщения отправляет сервис-бот логов — он должен быть участником чата с "
 "правом отправки (для форума — управления темами)."
@@ -2380,6 +2389,11 @@ msgid "Сумма должна быть от 1 до 100000."
 msgstr ""
 
 msgid "Сумма меньше минималки сети."
+msgstr ""
+
+msgid ""
+"Сумма ниже минимальной для этого способа оплаты. Укажите сумму больше или"
+" выберите другой способ пополнения."
 msgstr ""
 
 msgid "Сумма, монета или адрес не совпадают с платежом."

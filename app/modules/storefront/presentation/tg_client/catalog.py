@@ -15,6 +15,7 @@ task-08 (purchase) / task-09 (balance top-up): no money moves here.
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -55,6 +56,7 @@ from app.modules.logging.ports import ActivityLogger
 from app.modules.orders.models import Order
 from app.modules.orders.service import PURCHASE_MAX_QUANTITY, PurchaseResult, PurchaseService
 from app.modules.storefront.presentation.tg_client.keyboards import (
+    PROFILE_BACK_CALLBACK,
     SF_BUY_OK_PREFIX,
     SF_BUY_PREFIX,
     SF_BUY_QTY_PREFIX,
@@ -66,6 +68,7 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_SECTIONS_PAGE_PREFIX,
     SF_SUBCATEGORY_PREFIX,
     SF_TOPUP_CALLBACK,
+    SF_TOPUP_FROM_PRODUCT_PREFIX,
 )
 from app.modules.storefront.presentation.tg_client.middlewares import LanguageContext
 from app.modules.storefront.presentation.tg_client.router import (
@@ -108,6 +111,8 @@ _NAV_TTL_SECONDS = 3600
 
 #: TTL of the cross-worker top-up in-flight guard (task-01a, Redis SETNX).
 _TOPUP_INFLIGHT_TTL_SECONDS = 120
+#: F14: how long a consumed manual-amount marker keeps answering with a hint.
+_TOPUP_INPUT_USED_TTL_SECONDS = 60
 
 #: Top-up gateways offered to the customer (task-01a/b).
 _TOPUP_PROVIDERS = ("btcpay", "cryptobot", "binance")
@@ -268,6 +273,11 @@ def _list_markup(
         rows.append(pager)
     if back_data:
         rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=back_data)])
+    elif item_prefix == SF_SECTION_PREFIX:
+        # F12: the catalog root has no parent screen - «В меню» leads to the main
+        # menu (the existing ``profile:back`` screen); the click-log middleware
+        # records the press like any other callback.
+        rows.append([InlineKeyboardButton(text=_("В меню"), callback_data=PROFILE_BACK_CALLBACK)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -309,7 +319,15 @@ def _card_markup(card: ProductCard, back_data: str | None = None) -> InlineKeybo
                 )
             ]
         )
-    rows.append([InlineKeyboardButton(text=_("Пополнить баланс"), callback_data=SF_TOPUP_CALLBACK)])
+    # B2: the card passes its placement so «Назад» of the top-up window returns here.
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=_("Пополнить баланс"),
+                callback_data=f"{SF_TOPUP_FROM_PRODUCT_PREFIX}{card.placement_id.hex}",
+            )
+        ]
+    )
     rows.append(
         [
             InlineKeyboardButton(
@@ -319,6 +337,54 @@ def _card_markup(card: ProductCard, back_data: str | None = None) -> InlineKeybo
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _is_hex32(value: str) -> bool:
+    return len(value) == 32 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _topup_source_hex(raw: str) -> str | None:
+    """B2: the card origin carried by ``sf:topup…:p:<placement_hex>`` (≤64 bytes)."""
+    if ":p:" not in raw:
+        return None
+    tail = raw.rsplit(":p:", 1)[1]
+    return tail if _is_hex32(tail) else None
+
+
+def _rejection_attrs(exc: BaseException) -> tuple[Any, Any]:
+    """``status_code``/``code`` of a provider refusal (task-06 contract); follows a
+    ``raise ... from`` wrapper so the attributes survive the service layer."""
+    for candidate in (exc, exc.__cause__):
+        if (
+            getattr(candidate, "status_code", None) is not None
+            or getattr(candidate, "code", None) is not None
+        ):
+            return (
+                getattr(candidate, "status_code", None),
+                getattr(candidate, "code", None),
+            )
+    return getattr(exc, "status_code", None), getattr(exc, "code", None)
+
+
+def _is_dust_rejection(code: Any) -> bool:
+    """F17: task-06 contract - ``code == "dust_threshold"``; the normalized-stem match
+    stays as a reserve for older refusal messages."""
+    if code == "dust_threshold":
+        return True
+    return "belowthedustthreshold" in re.sub(r"[\s_-]+", "", str(code or "")).lower()
+
+
+def _topup_underpaid(invoice: Any) -> bool:
+    """F23: the provider reports PaidPartial or paid less than the invoice amount.
+
+    ``paid_amount == 0`` is not an underpayment: an invoice nobody paid is a plain
+    expiry, whatever the provider puts into the amount fields (must-fix)."""
+    if invoice is None:
+        return False
+    if getattr(invoice, "additional_status", None) == "PaidPartial":
+        return True
+    paid, due = getattr(invoice, "paid_amount", None), getattr(invoice, "amount", None)
+    return paid is not None and due is not None and 0 < paid < due
 
 
 async def _render(callback: CallbackQuery, text: str, markup: InlineKeyboardMarkup) -> None:
@@ -1196,6 +1262,9 @@ def build_catalog_router(
                     else:
                         await _purchase_failure(callback, failure, placement_id)
                     return
+                # F13: acknowledge the press BEFORE the media delivery - MinIO + send_photo
+                # take 1.4-2.6 s and the button must not spin all that time.
+                await _answer(callback)
                 # Delivery first: the success screen only after the goods are sent.
                 delivered = await _deliver_items(callback, bot, bot_id, result)
                 if delivered:
@@ -1213,7 +1282,6 @@ def build_catalog_router(
                             order_id=str(result.order.id),
                             error_type=type(error).__name__,
                         )
-                await _answer(callback)
                 markup = InlineKeyboardMarkup(
                     inline_keyboard=[
                         [
@@ -1273,6 +1341,12 @@ def build_catalog_router(
             return
         from app.modules.catalog.service_storefront import StorefrontService
 
+        # B2: contextual «Назад» - the card passes its placement (sf:topup:p:<hex>),
+        # everything else (Profile, insufficient-funds screen) falls back to the Profile.
+        source_hex = _topup_source_hex(callback.data or "")
+        back_data = f"{SF_PRODUCT_PREFIX}{source_hex}" if source_hex else _PROFILE
+        source_suffix = f":p:{source_hex}" if source_hex else ""
+
         async with session_factory() as gate_session:
             gate_ctx = await StorefrontService(gate_session).context(tenant_id)
         if gate_ctx is None:
@@ -1322,26 +1396,31 @@ def build_catalog_router(
                 [
                     InlineKeyboardButton(
                         text=_TOPUP_GATEWAY_LABELS.get(row.provider, row.provider),
-                        callback_data=f"sf:topupgw:{row.provider}",
+                        callback_data=f"sf:topupgw:{row.provider}{source_suffix}",
                     )
                 ]
                 for row in supported
             ]
-            rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=_PROFILE)])
-            await callback.message.edit_text(  # type: ignore[union-attr]
+            rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=back_data)])
+            # F24: a media card cannot be edit_text'ed - _render replaces it.
+            await _render(
+                callback,
                 _("Выберите способ пополнения:"),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                InlineKeyboardMarkup(inline_keyboard=rows),
             )
             return
         # No enabled gateway: keep the legacy amount screen; create_topup
         # rejects server-side (topup_disabled) - hiding alone is never trusted.
         provider = supported[0].provider if supported else "btcpay"
-        await callback.message.edit_text(  # type: ignore[union-attr]
+        await _render(
+            callback,
             _("Выберите сумму пополнения:"),
-            reply_markup=_topup_amount_markup(provider, multi=False),
+            _topup_amount_markup(provider, multi=False, back_data=back_data),
         )
 
-    def _topup_amount_markup(provider: str, *, multi: bool) -> InlineKeyboardMarkup:
+    def _topup_amount_markup(
+        provider: str, *, multi: bool, back_data: str | None = None
+    ) -> InlineKeyboardMarkup:
         """Amount presets + manual input; callbacks carry the chosen provider."""
         from app.modules.storefront.presentation.tg_client.keyboards import (
             PROFILE_CALLBACK as _PROFILE,
@@ -1362,7 +1441,7 @@ def build_catalog_router(
             [
                 InlineKeyboardButton(
                     text=_("Назад"),
-                    callback_data=SF_TOPUP_CALLBACK if multi else _PROFILE,
+                    callback_data=back_data or (SF_TOPUP_CALLBACK if multi else _PROFILE),
                 )
             ],
         ]
@@ -1377,7 +1456,8 @@ def build_catalog_router(
         from app.modules.iam.models import TenantSettings
 
         tenant_id = data.get("tenant_id")
-        provider = (callback.data or "").removeprefix("sf:topupgw:")
+        source_hex = _topup_source_hex(callback.data or "")
+        provider = (callback.data or "").removeprefix("sf:topupgw:").rsplit(":p:", 1)[0]
         if tenant_id is None or callback.message is None or provider not in _TOPUP_PROVIDERS:
             await callback.answer()
             return
@@ -1405,9 +1485,11 @@ def build_catalog_router(
             await callback.answer(_("Недоступно."))
             return
         await callback.answer()
-        await callback.message.edit_text(  # type: ignore[union-attr]
+        back_data = f"{SF_TOPUP_FROM_PRODUCT_PREFIX}{source_hex}" if source_hex else None
+        await _render(
+            callback,
             _("Выберите сумму пополнения:"),
-            reply_markup=_topup_amount_markup(provider, multi=True),
+            _topup_amount_markup(provider, multi=True, back_data=back_data),
         )
 
     async def _topup_customer(session: Any, tenant_id: Any, telegram_user_id: int) -> Any:
@@ -1435,6 +1517,44 @@ def build_catalog_router(
     # one-shot GETDEL, TTL expiry) - pattern of purchase:confirm tokens.
     def _input_key(bot_id: Any, customer_id: Any) -> str:
         return f"topup:input:{bot_id}:{customer_id}"
+
+    def _used_key(bot_id: Any, customer_id: Any) -> str:
+        """F14: the «marker just consumed» flag (short TTL) behind the input hint."""
+        return f"topup:input:used:{bot_id}:{customer_id}"
+
+    async def _mark_input_used(bot_id: Any, customer_id: Any) -> None:
+        if redis is None:
+            return
+        try:
+            await redis.set(_used_key(bot_id, customer_id), "1", ex=_TOPUP_INPUT_USED_TTL_SECONDS)
+        except RedisError as error:
+            _log.warning("topup_input_used_redis_failed", error_type=type(error).__name__)
+
+    async def _clear_input_used(bot_id: Any, customer_id: Any) -> None:
+        """F14: a valid amount ends the hint window (no hint after a created invoice)."""
+        if redis is None:
+            return
+        try:
+            await redis.delete(_used_key(bot_id, customer_id))
+        except RedisError as error:
+            _log.warning("topup_input_used_redis_failed", error_type=type(error).__name__)
+
+    async def _mark_used(customer: Any, bot_id: Any) -> None:
+        """Review S1: keep the F14 hint window open after a failed invoice attempt."""
+        if customer is not None:
+            await _mark_input_used(bot_id, customer.id)
+
+    async def _hint_if_input_used(message: Message, bot_id: Any, customer_id: Any) -> None:
+        """F14: a text right after a consumed marker gets a hint instead of silence."""
+        if redis is None:
+            return
+        try:
+            used = await redis.exists(_used_key(bot_id, customer_id))
+        except RedisError as error:
+            _log.warning("topup_input_used_redis_failed", error_type=type(error).__name__)
+            return
+        if used:
+            await message.answer(_("Нажмите «Ввести сумму» ещё раз"))
 
     async def _customer_id_of(tenant_id: Any, telegram_user_id: int) -> Any:
         from sqlalchemy import select as _select
@@ -1464,11 +1584,20 @@ def build_catalog_router(
 
         key = (bot_id, user_id, "topup")
         if key in _IN_FLIGHT:
+            _log.warning(
+                "topup_inflight_busy",
+                provider=provider,
+                bot_id=str(bot_id),
+                customer_id=None,
+                user_id=user_id,
+            )
             await reply.answer(_("Пополнение уже обрабатывается…"))
             return
         _IN_FLIGHT.add(key)
         redis_key: str | None = None
         redis_token: str | None = None
+        progress: Any = None
+        customer: Any = None
         try:
             try:
                 async with session_factory.begin() as session:
@@ -1489,6 +1618,13 @@ def build_catalog_router(
                         await reply.answer(_("Попробуйте позже."))
                         return
                     if not acquired:
+                        _log.warning(
+                            "topup_inflight_busy",
+                            provider=provider,
+                            bot_id=str(bot_id),
+                            customer_id=str(customer.id),
+                            user_id=user_id,
+                        )
                         await reply.answer(_("Пополнение уже обрабатывается…"))
                         return
                     redis_key = candidate
@@ -1501,18 +1637,45 @@ def build_catalog_router(
                         audit=SqlAuditLogger(),
                         tenant_log=_tenant_log_for(session),
                     )
+                    # F17 (minimal): the provider HTTP call takes seconds - say so;
+                    # the message is removed in ``finally`` (no «Обрабатываю…» screen).
+                    progress = await reply.answer(_("Создаю инвойс…"))
                     payment = await service.create_topup(
                         tenant_id, customer.id, amount, provider=provider
                     )
             except DomainError:
+                # Must-fix: the one-shot input marker is consumed here as well - keep
+                # the F14 hint window open (the same as for a provider refusal).
+                await _mark_used(customer, bot_id)
                 await reply.answer(_("Пополнение сейчас недоступно."))
                 return
-            except ProviderError:
+            except ProviderError as exc:
+                # F21: the refusal is observable - provider/status_code/code only,
+                # never the body (it may echo request data and secrets).
+                status_code, code = _rejection_attrs(exc)
+                _log.warning(
+                    "topup_provider_rejected",
+                    provider=provider,
+                    payment_id=None,
+                    status_code=status_code,
+                    code=code,
+                )
+                # Review S1: the one-shot input marker is already consumed - keep the
+                # hint window open so the next amount text is not swallowed in silence.
+                await _mark_used(customer, bot_id)
+                if _is_dust_rejection(code):
+                    # F17: the provider code names the dust threshold (task-06 contract).
+                    hint = _(
+                        "Сумма ниже минимальной для этого способа оплаты. Укажите сумму больше или выберите другой способ пополнения."  # noqa: E501 - one literal, the extractor must see the whole msgid
+                    )
+                    await reply.answer(hint)
+                    return
                 await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
                 return
             except Exception:
                 # F15: an unexpected failure must not stay silent (the user waits for a link).
                 _log.exception("topup_create_failed")
+                await _mark_used(customer, bot_id)
                 await reply.answer(_("Не удалось создать инвойс, попробуйте позже."))
                 return
             await reply.answer(
@@ -1529,14 +1692,21 @@ def build_catalog_router(
                 ),
             )
         finally:
-            if redis is not None and redis_key is not None and redis_token is not None:
-                try:
-                    # fix-1 TP1: ownership-checked release - a lock re-taken by
-                    # another worker after TTL expiry is never deleted.
-                    await compare_and_delete(redis, redis_key, redis_token)
-                except RedisError as error:
-                    _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
-            _IN_FLIGHT.discard(key)
+            try:
+                if redis is not None and redis_key is not None and redis_token is not None:
+                    try:
+                        # fix-1 TP1: ownership-checked release - a lock re-taken by
+                        # another worker after TTL expiry is never deleted.
+                        await compare_and_delete(redis, redis_key, redis_token)
+                    except RedisError as error:
+                        _log.error("topup_inflight_redis_failed", error_type=type(error).__name__)
+            finally:
+                _IN_FLIGHT.discard(key)
+            if progress is not None:
+                # F17: the intermediate «Создаю инвойс…» goes away with the real answer.
+                # Last on purpose: a cancellation here can no longer pin the lock.
+                with suppress(TelegramAPIError):
+                    await progress.delete()
 
     async def topup_amount(callback: CallbackQuery, **data: Any) -> None:
         tenant_id = data.get("tenant_id")
@@ -1873,6 +2043,8 @@ def build_catalog_router(
             # fix-1 TP2: plain SET - the last explicit provider choice wins
             # and the TTL is refreshed even while a marker is alive.
             await redis.set(_input_key(bot_id, customer.id), provider, ex=TOPUP_INPUT_TTL_SECONDS)
+            # Review TP-7b: a fresh marker ends any hint window left by an earlier refusal.
+            await redis.delete(_used_key(bot_id, customer.id))
         except RedisError as error:
             _log.error("topup_input_redis_failed", error_type=type(error).__name__)
             await callback.answer(_("Попробуйте позже."))
@@ -1890,7 +2062,10 @@ def build_catalog_router(
         if customer_id is None:
             return False
         try:
-            return bool(await redis.exists(_input_key(bot_id, customer_id)))
+            if await redis.exists(_input_key(bot_id, customer_id)):
+                return True
+            # F14: a just-consumed marker keeps the window open for the hint.
+            return bool(await redis.exists(_used_key(bot_id, customer_id)))
         except RedisError as error:
             # W5 п.15б (approved): fail OPEN filter - stay silent on unrelated
             # texts during a Redis outage; the prompt buttons and the handler
@@ -1917,18 +2092,22 @@ def build_catalog_router(
             await message.answer(_("Попробуйте позже."))
             return
         if marker is None:
+            await _hint_if_input_used(message, bot_id, customer_id)
             return  # one-shot: another message already consumed the marker
         raw_provider = marker.decode() if isinstance(marker, bytes) else str(marker)
         provider = raw_provider if raw_provider in _TOPUP_PROVIDERS else "btcpay"
         try:
             amount = Decimal((message.text or "").strip().replace(",", "."))
         except InvalidOperation:
+            await _mark_input_used(bot_id, customer_id)
             await message.answer(_("Некорректная сумма."))
             return
         # W2: NaN/Infinity pass Decimal() but must never reach the comparisons.
         if not amount.is_finite() or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT:
+            await _mark_input_used(bot_id, customer_id)
             await message.answer(_("Сумма должна быть от 1 до 100000."))
             return
+        await _clear_input_used(bot_id, customer_id)
         if provider == "binance":
             await _binance_coin_screen(message, format(amount, "f"))
             return
@@ -2029,7 +2208,16 @@ def build_catalog_router(
                     invoice = await build_provider(settings, platform=platform).get_invoice(
                         external_id
                     )
-                except ProviderError:
+                except ProviderError as exc:
+                    # F21: the refusal is observable - status_code/code, never the body.
+                    status_code, code = _rejection_attrs(exc)
+                    _log.warning(
+                        "topup_provider_rejected",
+                        provider=provider,
+                        payment_id=str(payment_id),
+                        status_code=status_code,
+                        code=code,
+                    )
                     invoice = None
             if invoice is not None and invoice.status in ("PAID", "EXPIRED", "FAILED"):
                 # stage 3: plain session - the service owns its short transactions
@@ -2063,12 +2251,25 @@ def build_catalog_router(
             return
         if status == "PAID":
             await callback.message.answer(_("Баланс пополнен!"))
+        elif _topup_underpaid(invoice):
+            # F23: a partial payment never completes on its own - say so, also when the
+            # invoice has already expired (BTCPay: Expired + PaidPartial); a PaidLate or
+            # a plain expiry (paid_amount >= amount) keeps the former texts below.
+            _log.info(
+                "topup_underpaid_check",
+                provider=provider,
+                payment_id=str(payment_id),
+                paid_amount=str(getattr(invoice, "paid_amount", None)),
+                amount=str(getattr(invoice, "amount", None)),
+            )
+            await callback.message.answer(_("Оплата неполная — обратитесь в поддержку."))
         elif status in ("EXPIRED", "FAILED"):
             await callback.message.answer(_("Инвойс истёк. Создайте новый."))
         else:
             await callback.message.answer(_("Ожидает оплаты…"))
 
     router.callback_query.register(topup_menu, F.data == SF_TOPUP_CALLBACK)
+    router.callback_query.register(topup_menu, F.data.startswith(SF_TOPUP_FROM_PRODUCT_PREFIX))
     router.callback_query.register(topup_gateway, F.data.startswith("sf:topupgw:"))
     router.callback_query.register(topup_amount, F.data.startswith("sf:topupamt:"))
     router.callback_query.register(topup_coin, F.data.startswith("sf:topupcoin:"))

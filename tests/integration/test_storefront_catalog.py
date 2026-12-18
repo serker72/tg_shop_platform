@@ -263,7 +263,10 @@ async def test_navigation_sections_to_card(session_factory: Any, session: AsyncS
     assert "5.00" in caption and "RUB" in caption and "Доступно: 1" in caption
     markup = bot.send_photo.await_args.kwargs["reply_markup"]
     assert _button_data(markup, "Купить") == f"{SF_BUY_PREFIX}{seed.placement.id.hex}"
-    assert _button_data(markup, "Пополнить баланс") == SF_TOPUP_CALLBACK
+    # B2: the card passes its placement, the window «Назад» returns to the card.
+    assert (
+        _button_data(markup, "Пополнить баланс") == f"{SF_TOPUP_CALLBACK}:p:{seed.placement.id.hex}"
+    )
     storage.get.assert_awaited_once_with("catalog/cards/photo.jpg")
 
 
@@ -344,7 +347,7 @@ async def test_inactive_deleted_and_unpublished_are_hidden(
 
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     sends = _only(bot, SendMessage)
-    assert _button_texts(sends[0].reply_markup) == ["Книги"]
+    assert _button_texts(sends[0].reply_markup) == ["Книги", "В меню"]  # F12: «В меню» row
 
     data = f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
