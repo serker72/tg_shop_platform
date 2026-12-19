@@ -103,7 +103,7 @@ urgentry, Tempo, Loki, Prometheus, Alertmanager, Grafana, Caddy, CrowdSec.
   Alertmanager — `ALERTMANAGER_RETENTION` 720h.
 - TLS в Caddy, CrowdSec и компакция Loki нагружают CPU — поэтому не 1 ядро.
 
-## Лимиты памяти (уточнено после задач 2026-11-14)
+## Лимиты памяти (уточнено 2026-12-19: пер-сервисные лимиты приложений, добавлен userbot_worker)
 
 Лимиты задаются `mem_limit` через переменные `*_MEM_LIMIT` (`.env.example`). Факт — после
 пересоздания, в простое (`docker stats --no-stream`, dev-хост, после правок ревью).
@@ -114,7 +114,7 @@ urgentry, Tempo, Loki, Prometheus, Alertmanager, Grafana, Caddy, CrowdSec.
 | redis | 512m, `maxmemory` 256mb, `noeviction` | 6 МБ |
 | rabbitmq | 768m, watermark 400 MiB absolute | 139 МБ |
 | minio / minio_init (разовый) | 512m / 128m (`MINIO_INIT_MEM_LIMIT`) | 89 МБ / — |
-| db_update (разовый) / master_bot / bot_worker / userbot_worker | 768m (`DB_UPDATE_MEM_LIMIT`) / 512m (`*_MEM_LIMIT`) | — / 301 / 273–275 / 294 МБ |
+| db_update (разовый) / master_bot / bot_worker / userbot_worker | 768m (`DB_UPDATE_MEM_LIMIT`) / по 512m (`MASTER_BOT_MEM_LIMIT`, `BOT_WORKER_MEM_LIMIT`, `USERBOT_WORKER_MEM_LIMIT`) | — / 301 / 273–275 / 294 МБ |
 | alloy | 512m (`memory_limiter` 200 MiB) | 144 МБ |
 | docker-socket-proxy | 64m (`DOCKER_SOCKET_PROXY_MEM_LIMIT`) | 17 МБ |
 | docker-events | 32m (`DOCKER_EVENTS_MEM_LIMIT`) | 12 МБ |

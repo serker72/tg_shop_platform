@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MAKEFILE = ROOT / "Makefile"
 OBS_COMPOSE = ROOT / "docker-compose.obs.yml"
 MAIN_COMPOSE = ROOT / "docker-compose.yml"
+ENV_EXAMPLE = ROOT / ".env.example"
 WAIT_READY = ROOT / "ops" / "scripts" / "wait_ready.sh"
 
 _needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is required")
@@ -162,6 +163,9 @@ def test_app_services_have_per_service_mem_limit(service: str, var: str, default
     compose = yaml.safe_load(text)
     assert "mem_limit" not in compose["x-app"]
     assert compose["services"][service]["mem_limit"] == f"${{{var}:-{default}}}"
+    # .env.example must carry the same default as the compose fallback (template/compose drift)
+    env_lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+    assert f"{var}={default}" in env_lines, f"{var}={default} missing in .env.example"
 
 
 def test_wait_ready_waits_for_userbot_worker() -> None:
