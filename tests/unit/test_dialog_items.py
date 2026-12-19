@@ -1271,6 +1271,16 @@ async def test_album_of_unsupported_content_is_rejected_once(
 _REAL_GET_DATA = MemoryStorage.get_data
 
 
+async def _wait_for_predicate(predicate: Callable[[], bool], *, tries: int = 50) -> None:
+    """Let the loop run until ``predicate()`` is true (bounded), e.g. until a concurrent
+    update has parked on an awaited future."""
+    for _ in range(tries):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition not reached")
+
+
 async def _yielding_get_data(self: MemoryStorage, key: Any) -> dict[str, Any]:
     """``MemoryStorage.get_data`` that yields to the loop first (``RedisStorage`` in
     production): concurrent album parts interleave inside the stack read of the middleware.
@@ -1307,3 +1317,75 @@ async def test_album_of_unsupported_content_concurrent_parts_rejected_once(
     assert len(deleted) == 1 and deleted[0] in (1301, 1302)  # the loser, deleted + consumed
     assert not ui._ALBUM_UNSUPPORTED  # the verdict never outlives its update
     assert (env.client.chat.id, "g-race") in ui._ALBUM_CLOSED
+
+
+async def test_unsupported_claim_survives_a_cancelled_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Info-1: a WAITER of the shared verdict future is cancelled while awaiting it. The
+    future is shielded, so it is not cancelled with the waiter: the claimant still resolves
+    it and pops the key (no registry leak, no InvalidStateError), the group is closed, and
+    a third document of the same group is consumed as a late part instead of hanging."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    deleted = _patch_delete(monkeypatch)
+    monkeypatch.setattr(MemoryStorage, "get_data", _yielding_get_data)
+    claimant = _send_part(env, 1401, media_group_id="g-cancel", kind="document")
+    await asyncio.sleep(0)  # the claimant has claimed the key (synchronously) and yielded
+    assert (env.client.chat.id, "g-cancel") in ui._ALBUM_UNSUPPORTED
+    waiter = _send_part(env, 1402, media_group_id="g-cancel", kind="document")
+    await _wait_for_predicate(lambda: getattr(waiter, "_fut_waiter", None) is not None)
+    # The update runs in the task of ``feed_update`` (the dispatcher does not spawn one):
+    # cancel the task that awaits the claim - ``asyncio.shield`` keeps the future alive.
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    await claimant  # the claimant completes despite the cancelled waiter
+    assert "Нужно фото или видео." in env.text()
+    assert items.uploads == []
+    assert not ui._ALBUM_UNSUPPORTED  # popped - no leak
+    assert (env.client.chat.id, "g-cancel") in ui._ALBUM_CLOSED
+    await _send_part(env, 1403, media_group_id="g-cancel", kind="document")  # a late part
+    assert sorted(deleted) == [1403]  # deleted + consumed, no hang, no second popup
+    assert "Нужно фото или видео." in env.text()
+
+
+async def test_live_owner_reopens_group_closed_by_a_concurrent_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Info-2: a document closes the group in the gap between the photo owner's closed-check
+    and its append. The owner's append re-opens its own group (``reopen=True``), the later
+    photos keep buffering and the flush creates the unit from the photos. The exact
+    middleware interleaving (two storage awaits apart) is hard to drive deterministically,
+    so the gap is REPLAYED: ``_album_append`` is wrapped to close the group right before the
+    real call - the very state a concurrent document's verdict would leave there."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    key = (env.client.chat.id, "g-mixed")
+    real_append = ui._album_append
+    gap_played: list[int] = []
+
+    def _append_after_gap(k: tuple[int, str], part: Any, **kwargs: Any) -> Any:
+        if k == key and not gap_played:  # the owner is between its closed-check and append
+            gap_played.append(part.message_id)
+            ui._close_album(k)
+        return real_append(k, part, **kwargs)
+
+    monkeypatch.setattr(ui, "_album_append", _append_after_gap)
+    owner = await _owner_starts_waiting(env, clock, 1501, media_group_id="g-mixed")
+    assert gap_played == [1501]  # the gap was hit by the owner
+    assert key not in ui._ALBUM_CLOSED  # re-opened by the live owner
+    assert key in ui._ALBUMS
+    await _send_part(env, 1502, media_group_id="g-mixed")  # buffered, not dropped
+    clock.release()
+    await owner
+    assert len(items.uploads) == 1 and len(items.uploads[0][3]) == 2  # the unit: both photos
+    assert key in ui._ALBUM_CLOSED  # closed by the flush, as usual
+
+    # the in-dialog fallback (no middleware claim) keeps the late-part hygiene unchanged
+    ui._ALBUMS.pop(key, None)
+    assert ui._album_append(key, ui._Part(1503, "f1503", "photo", 1024)) is None

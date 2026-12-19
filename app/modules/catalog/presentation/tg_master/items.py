@@ -268,24 +268,30 @@ class _Part:
     size: int | None  # Telegram's ``file_size``: the pre-download check of the whole album
 
 
-def _album_append(key: tuple[int, str], part: _Part) -> tuple[dict[str, Any], bool] | None:
+def _album_append(
+    key: tuple[int, str], part: _Part, *, reopen: bool = False
+) -> tuple[dict[str, Any], bool] | None:
     """Buffer one album part by ``(message_id, file_id, kind)`` on arrival (R25: nothing is
     downloaded here, so the timer counts arrivals, not download time).
 
     Returns ``(entry, created)``; ``created`` marks the OWNER of the group (its update is
     the only one that continues into the upload window and later flushes). ``None`` when
     the group was already flushed (hygiene). Stale buffers (older than the TTL) are evicted.
+    ``reopen``: the part has just passed the middleware's closed-check, so a closing that
+    landed in the gap after it (a concurrent document's verdict) is undone when this part
+    CREATES the buffer - a live owner re-opens its own group.
     """
     now = _now()
     for stale_key in [k for k, e in _ALBUMS.items() if now - e["ts"] > _ALBUM_TTL_SECONDS]:
         _ALBUMS.pop(stale_key)
-    if key in _ALBUM_CLOSED:
+    if key in _ALBUM_CLOSED and not reopen:
         return None
     entry = _ALBUMS.get(key)
     if entry is None:
         entry = {"parts": [], "ts": now, "first": now}
         _ALBUMS[key] = entry
         created = True
+        _ALBUM_CLOSED.pop(key, None)  # a live owner re-opens its group
     else:
         created = False
     entry["ts"] = now
@@ -368,14 +374,18 @@ class AlbumPartMiddleware(BaseMiddleware):
                 # A2: an album of unsupported content (documents, audio, ...). The FIRST
                 # part reaches the upload window for ONE rejection notice; the group is
                 # closed right away, so the 2nd+ parts take the "late part" branch above
-                # (deleted, consumed) - never N popups and N re-sent windows. A doc-first
-                # mixed album therefore yields one rejection and creates nothing (an
-                # incomplete unit is worse than a repeat) - intended. A photo-first mixed
-                # album keeps its live owner: the document is not its input, the group is
-                # not closed under the owner's feet and the photos still become a unit.
+                # (deleted, consumed) - never N popups and N re-sent windows.
+                # Mixed albums: sent SEQUENTIALLY, a doc-first album yields one rejection
+                # and creates nothing (an incomplete unit is worse than a repeat) - intended;
+                # a photo-first one keeps its live owner (the verdict below is False while
+                # the owner's buffer exists). Sent CONCURRENTLY (photo + document), the
+                # document may close the group before the owner appends - the owner re-opens
+                # it in ``_album_append`` and its buffered photos still form the unit.
                 claim = _ALBUM_UNSUPPORTED.get(key)
                 if claim is not None:  # claimed by an earlier concurrent part
-                    if await claim:
+                    # shield: a cancelled waiter must not cancel the SHARED future - other
+                    # waiters and the claimant would otherwise see CancelledError.
+                    if await asyncio.shield(claim):
                         with suppress(TelegramAPIError):
                             await message.delete()
                         return None
@@ -391,7 +401,10 @@ class AlbumPartMiddleware(BaseMiddleware):
                 finally:
                     # Every waiter already holds the future object: popping the key here
                     # cannot strand anyone, and the group is guarded by ``_ALBUM_CLOSED``.
-                    claim.set_result(verdict)
+                    # The done-check keeps the pop unconditional even if the future was
+                    # cancelled from outside (defensive: no InvalidStateError, no leak).
+                    if not claim.done():
+                        claim.set_result(verdict)
                     _ALBUM_UNSUPPORTED.pop(key, None)
                 return await handler(event, data)
             state = await _top_dialog_state(data, message.chat.id, user_id)
@@ -403,7 +416,10 @@ class AlbumPartMiddleware(BaseMiddleware):
                 # list window (lost silently) - it stays in the chat for a later resend.
                 _log.info("catalog_album_busy_skipped", chat_id=message.chat.id)
                 return None
-            buffered = _album_append(key, part)
+            # This part has just passed the closed-check; a document of the same group may
+            # close the group in the gap before this append (both span storage awaits) -
+            # ``reopen`` lets a live owner undo that closing (see ``_album_append``).
+            buffered = _album_append(key, part, reopen=True)
             with suppress(TelegramAPIError):
                 await message.delete()
             if buffered is None:
