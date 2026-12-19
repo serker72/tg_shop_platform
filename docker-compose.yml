@@ -37,8 +37,6 @@ x-app: &app
   env_file: ${APP_ENV_FILE:-.env}
   restart: unless-stopped
   logging: *logging
-  # db_update/master_bot/bot_worker/userbot_worker (idle ~140 MiB)
-  mem_limit: ${APP_MEM_LIMIT:-384m}
 
 services:
   postgres:
@@ -233,6 +231,8 @@ services:
 
   db_update:
     <<: *app
+    # 6 sequential migration processes; customer OOM at 384m (milestone I->II).
+    mem_limit: ${DB_UPDATE_MEM_LIMIT:-768m}
     command: ["sh", "ops/scripts/migrate.sh"]
     restart: "no"
     depends_on:
@@ -250,6 +250,7 @@ services:
 
   master_bot:
     <<: *app
+    mem_limit: ${MASTER_BOT_MEM_LIMIT:-512m}
     command: ["python", "-m", "app.entrypoints.master_bot"]
     healthcheck: *bot-healthcheck
     # > polling stop (10 s) + LogBuffer drain (LOGS buffer_shutdown_timeout, 10 s)
@@ -273,6 +274,7 @@ services:
 
   bot_worker:
     <<: *app
+    mem_limit: ${BOT_WORKER_MEM_LIMIT:-512m}
     command: ["python", "-m", "app.entrypoints.bot_worker"]
     healthcheck: *bot-healthcheck
     # Runtime (12 s) + scheduler/relay (up to 6 s) + broker (18 s)
@@ -296,6 +298,7 @@ services:
 
   userbot_worker:
     <<: *app
+    mem_limit: ${USERBOT_WORKER_MEM_LIMIT:-512m}
     command: ["python", "-m", "app.entrypoints.userbot_worker"]
     healthcheck: *bot-healthcheck
     # Lease heartbeat + scheduler/relay + broker stop margins (bot_worker pattern).

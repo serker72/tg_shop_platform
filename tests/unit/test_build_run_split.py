@@ -147,6 +147,23 @@ def test_docker_events_has_explicit_image() -> None:
     assert svc["image"] == "${PROJECT_NAME:-tg_shop_platform}-docker-events"
 
 
+@pytest.mark.parametrize(
+    ("service", "var", "default"),
+    [
+        ("db_update", "DB_UPDATE_MEM_LIMIT", "768m"),
+        ("master_bot", "MASTER_BOT_MEM_LIMIT", "512m"),
+        ("bot_worker", "BOT_WORKER_MEM_LIMIT", "512m"),
+        ("userbot_worker", "USERBOT_WORKER_MEM_LIMIT", "512m"),
+    ],
+)
+def test_app_services_have_per_service_mem_limit(service: str, var: str, default: str) -> None:
+    text = MAIN_COMPOSE.read_text(encoding="utf-8")
+    assert "APP_MEM_LIMIT" not in text
+    compose = yaml.safe_load(text)
+    assert "mem_limit" not in compose["x-app"]
+    assert compose["services"][service]["mem_limit"] == f"${{{var}:-{default}}}"
+
+
 def test_wait_ready_waits_for_userbot_worker() -> None:
     assert "services=(master_bot bot_worker userbot_worker)" in WAIT_READY.read_text(
         encoding="utf-8"

@@ -198,7 +198,7 @@ cutover — автотесты (бан прокси отпустил бы оба
 
 #### 15. Build/run split (§15)
 **Шаги (агент):** `make build` отдельно; `make up` без BUILD не пересобирает; `make ready` rc 0;
-`docker stats` против `APP_MEM_LIMIT`; `make i18n-check` rc 0.
+`docker stats` против per-service `*_MEM_LIMIT`; `make i18n-check` rc 0.
 Статус 2026-12-18: D.7 ✅ (image до = после, `make up` 8 с, scale→1 вернул overlay ×2), D.8 ✅
 (лимиты 5/5, использование 70–79 %), D.24 ✅ (`make i18n-check` rc 0).
 - [x] Пройдено
