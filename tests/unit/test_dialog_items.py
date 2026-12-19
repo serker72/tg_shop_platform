@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import Message, PhotoSize, Update, Video
+from aiogram.types import Document, Message, PhotoSize, Update, Video
 from structlog.testing import capture_logs
 
 from app.modules.catalog.service_items import CatalogItemsService, media_type_of
@@ -209,7 +209,9 @@ def _send_part(
     separate updates; the owner handler waits for them while they are being processed)."""
     client = env.client
     media: dict[str, Any]
-    if kind == "photo":
+    if kind == "document":
+        media = {"document": Document(file_id=f"f{message_id}", file_unique_id=f"u{message_id}")}
+    elif kind == "photo":
         media = {
             "photo": [
                 PhotoSize(
@@ -859,11 +861,15 @@ async def test_album_service_refusal_shows_notice_and_stays(
     items.error = EntityNotFoundError("Product not found", code="product_not_found")
     owner = await _owner_starts_waiting(env, clock, 981, media_group_id="g-svc")
     await _send_part(env, 982, media_group_id="g-svc")
+    env.messages.show_modes = []  # B2: the notice re-sends the window below the user's message
+    from aiogram_dialog import ShowMode
+
     clock.release()
     await owner
     assert items.uploads == []
     assert not env.text().startswith("Отправьте")  # the refusal notice precedes the prompt
     assert "Отправьте фото или видео единицы" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
 
 
 async def test_album_unexpected_failure_is_logged_and_notified(
@@ -875,12 +881,16 @@ async def test_album_unexpected_failure_is_logged_and_notified(
     items.error = RuntimeError("storage down")
     owner = await _owner_starts_waiting(env, clock, 991, media_group_id="g-boom")
     await _send_part(env, 992, media_group_id="g-boom")
+    env.messages.show_modes = []  # B2: the notice re-sends the window below the user's message
+    from aiogram_dialog import ShowMode
+
     with capture_logs() as logs:
         clock.release()
         await owner
     failed = [log for log in logs if log.get("event") == "catalog_album_flush_failed"]
     assert failed and failed[0].get("exc_info")
     assert "Не удалось загрузить альбом" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
 
 
 async def test_shop_settings_show_pending_approval_count() -> None:
@@ -1227,3 +1237,31 @@ async def test_upload_rejections_use_delete_and_send_show_mode(
     assert items_alb.uploads == []
     assert "Файл слишком большой" in env_alb.text()
     assert (env_alb.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+
+async def test_album_of_unsupported_content_is_rejected_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A2: an album of documents (``media_group_id`` set, no photo/video). The FIRST part
+    reaches the upload window for ONE rejection (notice + DELETE_AND_SEND re-send); the
+    group is closed at once, so the second part is deleted and consumed by the middleware -
+    never N popups and N re-sent windows."""
+    from aiogram_dialog import ShowMode
+
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    deleted = _patch_delete(monkeypatch)
+    env.messages.show_modes = []
+    await _send_part(env, 1201, media_group_id="g-docs", kind="document")
+    before = env.text()
+    assert "Нужно фото или видео." in before and "Отправьте фото или видео единицы" in before
+    assert items.uploads == []
+    assert len(env.messages.show_modes or []) == 1
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+    assert (env.client.chat.id, "g-docs") in ui._ALBUM_CLOSED
+    await _send_part(env, 1202, media_group_id="g-docs", kind="document")  # consumed
+    assert sorted(deleted) == [1202]
+    assert env.text() == before  # the window is not touched again
+    assert len(env.messages.show_modes or []) == 1

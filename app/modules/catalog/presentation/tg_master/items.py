@@ -352,10 +352,18 @@ class AlbumPartMiddleware(BaseMiddleware):
                 with suppress(TelegramAPIError):
                     await message.delete()
                 return None
+            user_id = message.from_user.id if message.from_user else None
             part = _media_part(message)
             if part is None:
+                state = await _top_dialog_state(data, message.chat.id, user_id)
+                if state == ItemsSG.upload.state:
+                    # A2: an album of unsupported content (documents, audio, ...). The
+                    # first part reaches the upload window for ONE rejection notice; the
+                    # group is closed right away, so the 2nd+ parts take the "late part"
+                    # branch above (deleted, consumed) - never N popups and N re-sent
+                    # windows.
+                    _close_album(key)
                 return await handler(event, data)
-            user_id = message.from_user.id if message.from_user else None
             state = await _top_dialog_state(data, message.chat.id, user_id)
             if state != ItemsSG.upload.state:
                 return await handler(event, data)
