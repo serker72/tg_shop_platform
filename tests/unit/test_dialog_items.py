@@ -1389,3 +1389,8 @@ async def test_live_owner_reopens_group_closed_by_a_concurrent_document(
     # the in-dialog fallback (no middleware claim) keeps the late-part hygiene unchanged
     ui._ALBUMS.pop(key, None)
     assert ui._album_append(key, ui._Part(1503, "f1503", "photo", 1024)) is None
+
+    # the registries are module-level state - leave nothing behind for the next test
+    ui._ALBUMS.clear()
+    ui._ALBUM_CLOSED.clear()
+    assert not ui._ALBUM_UNSUPPORTED
