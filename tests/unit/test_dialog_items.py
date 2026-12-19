@@ -1134,3 +1134,96 @@ async def test_upload_window_rejection_is_logged_with_its_reason() -> None:
     assert kwargs["reason"] == "unsupported_content_type"
     assert kwargs["content_type"] == "text" and kwargs["file_size"] is None
     assert kwargs["tenant_id"] == str(tenant.id)
+
+
+async def test_upload_single_and_album_use_delete_and_send_show_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F30: successful uploads re-send the list window at the bottom (DELETE_AND_SEND)."""
+    from aiogram_dialog import ShowMode
+
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+    env.messages.show_modes = []
+    await _send_part(env, 901, media_group_id=None)
+    assert len(items.uploads) == 1
+    assert "Единицы товара" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+    clock = _VirtualAlbumClock()
+    env_alb, items_alb = await _open_upload(monkeypatch, clock)
+    env_alb.messages.show_modes = []
+    owner = await _owner_starts_waiting(env_alb, clock, 911, media_group_id="g-f30")
+    await _send_part(env_alb, 912, media_group_id="g-f30")
+    clock.release()
+    await owner
+    assert len(items_alb.uploads) == 1 and len(items_alb.uploads[0][3]) == 2
+    assert "Единицы товара" in env_alb.text()
+    assert (env_alb.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+
+async def test_upload_rejections_use_delete_and_send_show_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F30: every F9 rejection re-sends the upload window below the user's message."""
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram_dialog import ShowMode
+
+    tenant = _tenant("Shop", "shop-1")
+    catalog, items = FakeCatalog(tenant.id), FakeItems(tenant.id)
+    product = _product(tenant.id, "Товар")
+    catalog.products[product.id] = product
+    env = _env(tenant, catalog, items)
+    await _open_items(env, tenant, product)
+    await env.press("➕ Загрузить")
+
+    # 1. unsupported_content_type
+    env.messages.show_modes = []
+    await env.send("просто текст")
+    assert "Нужно фото или видео." in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+    # 2. file_size_over_limit (announced)
+    env.messages.show_modes = []
+    await _send_part(env, 921, media_group_id=None, file_size=11 * 1024 * 1024)
+    assert "Файл слишком большой" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+    # 3. download_failed
+    env.messages.show_modes = []
+    cast(Any, env.client.bot).download = AsyncMock(
+        side_effect=TelegramBadRequest(cast(Any, SimpleNamespace()), "Bad Request: file is too big")
+    )
+    await _send_part(env, 922, media_group_id=None)
+    assert "Не удалось скачать файл" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+    # 4. downloaded_size_over_limit
+    async def _big_download(file_id: str, destination: Any = None, **kwargs: Any) -> Any:
+        destination.write(b"x" * (11 * 1024 * 1024))
+        return destination
+
+    env.messages.show_modes = []
+    cast(Any, env.client.bot).download = AsyncMock(side_effect=_big_download)
+    await _send_part(env, 923, media_group_id=None, file_size=1024)
+    assert "Файл слишком большой" in env.text()
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+
+    # 5. album problem (oversized part in album)
+    clock = _VirtualAlbumClock()
+    env_alb, items_alb = await _open_upload(monkeypatch, clock)
+    env_alb.messages.show_modes = []
+    owner = await _owner_starts_waiting(
+        env_alb, clock, 931, media_group_id="g-f30-err", file_size=11 * 1024 * 1024
+    )
+    await _send_part(env_alb, 932, media_group_id="g-f30-err")
+    clock.release()
+    await owner
+    assert items_alb.uploads == []
+    assert "Файл слишком большой" in env_alb.text()
+    assert (env_alb.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND

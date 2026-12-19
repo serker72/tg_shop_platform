@@ -47,7 +47,7 @@ from aiogram.types import (
     Message,
     TelegramObject,
 )
-from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.api.entities import DEFAULT_STACK_ID
 from aiogram_dialog.api.exceptions import UnknownIntent
 from aiogram_dialog.widgets.input import MessageInput, TextInput
@@ -493,6 +493,7 @@ async def _flush_album_inner(
         files, problem = await _download_album(bot, actor, tenant_id, parts)
         if problem is not None:
             await notice_and_alert(manager, problem)
+            manager.show_mode = ShowMode.DELETE_AND_SEND
             return
         outcome = await mutate(
             manager,
@@ -500,7 +501,9 @@ async def _flush_album_inner(
             lambda s: s.upload_item(actor, tenant_id, product_id, files=files),
         )
         if outcome.ok:
-            await manager.switch_to(ItemsSG.list)
+            await manager.switch_to(ItemsSG.list, show_mode=ShowMode.DELETE_AND_SEND)
+        else:
+            manager.show_mode = ShowMode.DELETE_AND_SEND
     except UnknownIntent:
         # The dialog was closed/reset while the album was buffering: the upload may
         # have committed, but there is no window to switch - do not crash the handler.
@@ -511,6 +514,7 @@ async def _flush_album_inner(
         )
         with suppress(Exception):
             await notice_and_alert(manager, _("Не удалось загрузить альбом. Повторите ещё раз."))
+            manager.show_mode = ShowMode.DELETE_AND_SEND
 
 
 def _file_size(message: Message) -> int | None:
@@ -552,6 +556,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
             _ALBUMS.pop(key, None)
             _close_album(key)
         await notice_and_alert(manager, error_text(error.code))
+        manager.show_mode = ShowMode.DELETE_AND_SEND
         return
     if message.photo:
         kind, file_id, size = "photo", message.photo[-1].file_id, message.photo[-1].file_size
@@ -560,6 +565,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     else:
         await notice_and_alert(manager, _("Нужно фото или видео."))
         _reject_log(actor, tenant_id, "unsupported_content_type", message)
+        manager.show_mode = ShowMode.DELETE_AND_SEND
         return
     bot = manager.middleware_data["bot"]
     if message.media_group_id:
@@ -590,6 +596,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     if size is not None and size > MEDIA_MAX_BYTES:
         await notice_and_alert(manager, _("Файл слишком большой (до 10 МБ)."))
         _reject_log(actor, tenant_id, "file_size_over_limit", message, size=size)
+        manager.show_mode = ShowMode.DELETE_AND_SEND
         return
     buffer = BytesIO()
     try:
@@ -603,6 +610,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         )
         await notice_and_alert(manager, _("Не удалось скачать файл из Telegram. Повторите ввод."))
         _reject_log(actor, tenant_id, "download_failed", message, size=size)
+        manager.show_mode = ShowMode.DELETE_AND_SEND
         return
     data = buffer.getvalue()
     if len(data) > MEDIA_MAX_BYTES:
@@ -610,6 +618,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         _reject_log(
             actor, tenant_id, "downloaded_size_over_limit", message, size=size, downloaded=len(data)
         )
+        manager.show_mode = ShowMode.DELETE_AND_SEND
         return
     with suppress(TelegramAPIError):
         await message.delete()
@@ -619,7 +628,9 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         lambda s: s.upload_item(actor, tenant_id, product_id, files=[(data, kind)]),
     )
     if outcome.ok:
-        await manager.switch_to(ItemsSG.list)
+        await manager.switch_to(ItemsSG.list, show_mode=ShowMode.DELETE_AND_SEND)
+    else:
+        manager.show_mode = ShowMode.DELETE_AND_SEND
 
 
 # --- media preview (mailings pattern: storage.get -> BufferedInputFile) --------------------

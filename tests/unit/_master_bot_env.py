@@ -250,9 +250,13 @@ class CheckedMessageManager(MockMessageManager):
     Telegram limit (Telegram rejects such a keyboard with ``BUTTON_DATA_INVALID``)."""
 
     last_parse_mode: ParseMode | str | None = None
+    show_modes: list[Any] | None = None
 
     async def show_message(self, bot: Any, new_message: Any, old_message: Any) -> Any:
         self.last_parse_mode = new_message.parse_mode
+        if self.show_modes is None:
+            self.show_modes = []
+        self.show_modes.append(new_message.show_mode)
         markup = new_message.reply_markup
         for row in getattr(markup, "inline_keyboard", None) or []:
             for button in row:

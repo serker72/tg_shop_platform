@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from app.modules.billing.presentation.tg_master import settings as billing_settings
+from app.modules.billing.presentation.tg_master.states import BillingSG
 from app.shared_kernel.domain.exceptions import ValidationError
 
 pytestmark = pytest.mark.req("R-III.2")
@@ -48,20 +49,43 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
     return service
 
 
-async def test_provider_tabs_switch(wired: Any) -> None:
+async def test_provider_pick_switches_provider(wired: Any) -> None:
     manager = _manager()
-    await billing_settings.on_provider_cryptobot(None, None, manager)
+    await billing_settings._pick_provider("cryptobot")(None, None, manager)
     assert manager.dialog_data["billing_provider"] == "cryptobot"
     assert billing_settings._provider(manager) == "cryptobot"
-    await billing_settings.on_provider_btcpay(None, None, manager)
+    manager.switch_to.assert_awaited_with(BillingSG.menu)
+    await billing_settings._pick_provider("btcpay")(None, None, manager)
     assert billing_settings._provider(manager) == "btcpay"
     manager.dialog_data["billing_provider"] = "unknown-provider"
     assert billing_settings._provider(manager) == "btcpay"
 
 
+def test_menu_window_has_no_provider_tabs_and_keeps_back_to_providers() -> None:
+    from aiogram_dialog.widgets.kbd import SwitchTo
+
+    dialog = billing_settings.billing_dialog()
+    menu_win = dialog.windows[BillingSG.menu]
+
+    def _collect(widget: Any) -> list[Any]:
+        out: list[Any] = []
+        for child in getattr(widget, "buttons", ()):
+            out.append(child)
+            out.extend(_collect(child))
+        return out
+
+    widgets = _collect(cast(Any, menu_win).keyboard)
+    ids = {w.widget_id for w in widgets if getattr(w, "widget_id", None)}
+    assert {"b_prov_btcpay", "b_prov_cryptobot", "b_prov_binance"}.isdisjoint(ids)
+    assert {"b_url", "b_store", "b_key", "b_secret", "b_fee", "b_toggle", "b_back"}.issubset(ids)
+    back = next(w for w in widgets if getattr(w, "widget_id", None) == "b_back")
+    assert isinstance(back, SwitchTo)
+    assert back.state is BillingSG.providers
+
+
 async def test_save_uses_selected_provider(wired: Any) -> None:
     manager = _manager()
-    await billing_settings.on_provider_cryptobot(None, None, manager)
+    await billing_settings._pick_provider("cryptobot")(None, None, manager)
     await billing_settings._save(manager, url="https://testnet-pay.crypt.bot/api")
     assert wired.calls == [("cryptobot", {"url": "https://testnet-pay.crypt.bot/api"})]
     manager.switch_to.assert_awaited()
@@ -81,7 +105,7 @@ async def test_save_validation_error_shown(wired: Any, monkeypatch: pytest.Monke
 
 async def test_toggle_cryptobot_requires_token_only(wired: Any) -> None:
     manager = _manager()
-    await billing_settings.on_provider_cryptobot(None, None, manager)
+    await billing_settings._pick_provider("cryptobot")(None, None, manager)
     wired.row = SimpleNamespace(is_enabled=False, url=None, store_id=None, api_key=None)
     await billing_settings.on_toggle(None, None, manager)
     assert wired.calls == []

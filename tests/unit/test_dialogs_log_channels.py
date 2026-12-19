@@ -246,6 +246,15 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
     await _open_list(env, shop)
     await env.press(CLIENTS)
     env.assert_html_heading("<b>Поток «Клиенты»</b>")
+    expected_hint = (
+        "Подсказка:\n"
+        "• chat_id — отрицательное число вида -100…\n"
+        "• топик — id темы форума (для обычных чатов не задаётся)\n"
+        "• смена chat_id или топика включает поток\n"
+        "Сообщения отправляет сервис-бот логов — он должен быть участником чата с правом "
+        "отправки (для форума — управления темами)."
+    )
+    assert expected_hint in env.text()
     assert "Состояние: ✅ включён" in env.text()
     assert "chat_id: -1001234567890" in env.text() and "Топик форума: #7" in env.text()
     assert env.buttons() == [

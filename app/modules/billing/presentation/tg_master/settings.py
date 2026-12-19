@@ -75,9 +75,6 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     can_edit = _allowed(dialog_manager, tenant_id)
     provider = _provider(dialog_manager)
     switch = {
-        "btcpay_label": "BTCPay ✓" if provider == "btcpay" else "BTCPay",
-        "cryptobot_label": "CryptoBot ✓" if provider == "cryptobot" else "CryptoBot",
-        "binance_label": "Binance ✓" if provider == "binance" else "Binance",
         "btcpay_fields": can_edit and provider == "btcpay",
         "cred_fields": can_edit and provider in ("btcpay", "cryptobot"),
         "key_label": _("API-ключ") if provider == "btcpay" else _("API-токен"),
@@ -177,18 +174,6 @@ async def _switch_provider(manager: DialogManager, provider: str) -> None:
         return
     manager.dialog_data["billing_provider"] = provider
     manager.dialog_data.pop("billing_error", None)
-
-
-async def on_provider_btcpay(callback: Any, widget: Any, manager: DialogManager) -> None:
-    await _switch_provider(manager, "btcpay")
-
-
-async def on_provider_cryptobot(callback: Any, widget: Any, manager: DialogManager) -> None:
-    await _switch_provider(manager, "cryptobot")
-
-
-async def on_provider_binance(callback: Any, widget: Any, manager: DialogManager) -> None:
-    await _switch_provider(manager, "binance")
 
 
 async def on_url(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -318,24 +303,6 @@ def billing_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Column(
-                Button(
-                    Format("{btcpay_label}"),
-                    id="b_prov_btcpay",
-                    on_click=on_provider_btcpay,
-                    when="can_edit",
-                ),
-                Button(
-                    Format("{cryptobot_label}"),
-                    id="b_prov_cryptobot",
-                    on_click=on_provider_cryptobot,
-                    when="can_edit",
-                ),
-                Button(
-                    Format("{binance_label}"),
-                    id="b_prov_binance",
-                    on_click=on_provider_binance,
-                    when="can_edit",
-                ),
                 SwitchTo(
                     Format(_("URL")), id="b_url", state=BillingSG.url_input, when="cred_fields"
                 ),
