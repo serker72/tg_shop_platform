@@ -103,6 +103,16 @@ _ALBUM_TTL_SECONDS = 60.0
 #: Chats whose album is being downloaded/uploaded right now (the flush): a new group sent
 #: meanwhile is left untouched, see :class:`AlbumPartMiddleware`.
 _ALBUM_FLUSHING: set[int] = set()
+#: Verdicts of the parts with unsupported content (documents, audio, ...) of one media
+#: group: ``(chat_id, media_group_id)`` -> a future resolved with ``True`` when the chat
+#: sits in the upload window (the group is rejected: one notice, the rest are consumed) and
+#: ``False`` in any other window (the parts pass through untouched, as before A2). The
+#: claim is taken SYNCHRONOUSLY before the first ``await`` - all concurrent parts of the
+#: group read the same verdict instead of racing to N notices. Pop policy: the claimant
+#: pops its key in a ``finally`` right after ``set_result`` (every waiter already holds
+#: the future object); the group is then guarded by ``_ALBUM_CLOSED`` alone, so a verdict
+#: never outlives the update that produced it - no registry leak.
+_ALBUM_UNSUPPORTED: dict[tuple[int, str], asyncio.Future[bool]] = {}
 #: Time and sleep of the album wait. Private seams for the tests (a virtual clock makes the
 #: timing tests deterministic under CPU load); production: the monotonic clock / asyncio.sleep.
 _now = time.monotonic
@@ -355,14 +365,34 @@ class AlbumPartMiddleware(BaseMiddleware):
             user_id = message.from_user.id if message.from_user else None
             part = _media_part(message)
             if part is None:
-                state = await _top_dialog_state(data, message.chat.id, user_id)
-                if state == ItemsSG.upload.state:
-                    # A2: an album of unsupported content (documents, audio, ...). The
-                    # first part reaches the upload window for ONE rejection notice; the
-                    # group is closed right away, so the 2nd+ parts take the "late part"
-                    # branch above (deleted, consumed) - never N popups and N re-sent
-                    # windows.
-                    _close_album(key)
+                # A2: an album of unsupported content (documents, audio, ...). The FIRST
+                # part reaches the upload window for ONE rejection notice; the group is
+                # closed right away, so the 2nd+ parts take the "late part" branch above
+                # (deleted, consumed) - never N popups and N re-sent windows. A doc-first
+                # mixed album therefore yields one rejection and creates nothing (an
+                # incomplete unit is worse than a repeat) - intended. A photo-first mixed
+                # album keeps its live owner: the document is not its input, the group is
+                # not closed under the owner's feet and the photos still become a unit.
+                claim = _ALBUM_UNSUPPORTED.get(key)
+                if claim is not None:  # claimed by an earlier concurrent part
+                    if await claim:
+                        with suppress(TelegramAPIError):
+                            await message.delete()
+                        return None
+                    return await handler(event, data)
+                claim = asyncio.get_running_loop().create_future()
+                _ALBUM_UNSUPPORTED[key] = claim
+                verdict = False
+                try:
+                    state = await _top_dialog_state(data, message.chat.id, user_id)
+                    verdict = state == ItemsSG.upload.state and key not in _ALBUMS
+                    if verdict:
+                        _close_album(key)
+                finally:
+                    # Every waiter already holds the future object: popping the key here
+                    # cannot strand anyone, and the group is guarded by ``_ALBUM_CLOSED``.
+                    claim.set_result(verdict)
+                    _ALBUM_UNSUPPORTED.pop(key, None)
                 return await handler(event, data)
             state = await _top_dialog_state(data, message.chat.id, user_id)
             if state != ItemsSG.upload.state:

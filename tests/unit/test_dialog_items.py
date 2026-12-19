@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiogram.exceptions import TelegramAPIError
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Document, Message, PhotoSize, Update, Video
 from structlog.testing import capture_logs
 
@@ -1265,3 +1266,44 @@ async def test_album_of_unsupported_content_is_rejected_once(
     assert sorted(deleted) == [1202]
     assert env.text() == before  # the window is not touched again
     assert len(env.messages.show_modes or []) == 1
+
+
+_REAL_GET_DATA = MemoryStorage.get_data
+
+
+async def _yielding_get_data(self: MemoryStorage, key: Any) -> dict[str, Any]:
+    """``MemoryStorage.get_data`` that yields to the loop first (``RedisStorage`` in
+    production): concurrent album parts interleave inside the stack read of the middleware.
+    Patched onto the class - the dialog stack of the open window stays in the instance."""
+    await asyncio.sleep(0)
+    return await _REAL_GET_DATA(self, key)
+
+
+async def test_album_of_unsupported_content_concurrent_parts_rejected_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A2 race: two document parts of one group processed CONCURRENTLY (a storage that
+    yields on every read). The key is claimed synchronously before the first await, so
+    both parts read ONE verdict: exactly one rejection, one re-sent window; the second
+    part is deleted and consumed, and the verdict registry is left empty."""
+    from aiogram_dialog import ShowMode
+
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    clock = _VirtualAlbumClock()
+    env, items = await _open_upload(monkeypatch, clock)
+    deleted = _patch_delete(monkeypatch)
+    monkeypatch.setattr(MemoryStorage, "get_data", _yielding_get_data)
+    env.messages.show_modes = []
+    await asyncio.gather(
+        _send_part(env, 1301, media_group_id="g-race", kind="document"),
+        _send_part(env, 1302, media_group_id="g-race", kind="document"),
+    )
+    assert "Нужно фото или видео." in env.text()
+    assert "Отправьте фото или видео единицы" in env.text()
+    assert items.uploads == []
+    assert len(env.messages.show_modes or []) == 1
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+    assert len(deleted) == 1 and deleted[0] in (1301, 1302)  # the loser, deleted + consumed
+    assert not ui._ALBUM_UNSUPPORTED  # the verdict never outlives its update
+    assert (env.client.chat.id, "g-race") in ui._ALBUM_CLOSED
