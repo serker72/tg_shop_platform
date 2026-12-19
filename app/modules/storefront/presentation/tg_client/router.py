@@ -14,19 +14,22 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from uuid import UUID
 
 import structlog
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.filters import CommandStart
-from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message
+from aiogram.filters import CommandObject, CommandStart
+from aiogram.methods import SendMessage
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, User
 from aiogram.utils.i18n import I18n
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.i18n import gettext as _
+from app.modules.billing.models import Balance
 from app.modules.bot_manager.models import Customer
 from app.modules.bot_manager.repository import CustomerRepository
 from app.modules.iam.language_cache import (
@@ -35,6 +38,7 @@ from app.modules.iam.language_cache import (
     LANGUAGE_CONTEXT_TTL_SECONDS,
 )
 from app.modules.iam.models import Language, Tenant, TenantSettings
+from app.modules.storefront.presentation.tg_client.captcha import CAPTCHA_CALLBACK_PREFIX
 from app.modules.storefront.presentation.tg_client.keyboards import (
     LANG_CALLBACK_PREFIX,
     PROFILE_BACK_CALLBACK,
@@ -52,6 +56,7 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
 from app.modules.storefront.presentation.tg_client.middlewares import (
     LanguageContext,
     LocaleLoader,
+    StartFlow,
 )
 from app.shared_kernel.infrastructure.generational_cache import (
     GenerationalCache,
@@ -66,6 +71,7 @@ __all__ = [
     "build_client_router",
     "load_language_context",
     "locale_loader",
+    "start_flow",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -230,13 +236,18 @@ def _welcome() -> str:
     return _("Добро пожаловать!")
 
 
-def _profile_text(effective: str, language_name: str, *, screen: str = "profile") -> str:
-    """Round 4: the profile itself has no choice prompt; the tz/lang sub-screens do."""
+def _profile_text(
+    effective: str, language_name: str, *, screen: str = "profile", balance: str | None = None
+) -> str:
+    """Round 4: the profile itself has no choice prompt; the tz/lang sub-screens do.
+    Task-08: the profile also shows the balance in the shop currency."""
     lines = [
         _("Профиль"),
         _("Часовой пояс: {timezone}").format(timezone=effective),
         _("Язык: {language}").format(language=language_name),
     ]
+    if balance is not None:
+        lines.append(_("Баланс: {balance}").format(balance=balance))
     if screen == "tz":
         lines.append(_("Выберите часовой пояс"))
     elif screen == "lang":
@@ -270,21 +281,24 @@ async def _edit_screen(message: Message, text: str, markup: InlineKeyboardMarkup
             raise
 
 
-def build_client_router(
-    session_factory: SessionFactory, i18n: I18n | None, *, default_timezone: str
-) -> Router:
-    """``/start``, language choice and the timezone profile; gettext on the resolved locale."""
-    router = Router(name="tg_client")
+def start_flow(session_factory: SessionFactory, i18n: I18n | None) -> StartFlow:
+    """Regular ``/start`` flow: upsert -> greeting/language choice on the resolved locale.
 
-    async def start(
-        message: Message,
+    Shared by the ``/start`` handler and the captcha middleware (milestone III: a newcomer
+    is registered only after a correct answer). ``payload`` is the raw deep-link argument
+    of ``/start <payload>`` - kept for the future referral mechanics, not used yet.
+    """
+
+    async def flow(
+        *,
+        bot: Bot,
+        user: User,
+        chat_id: int,
         bot_id: UUID,
         tenant_id: UUID,
-        client_language_context: LanguageContext | None = None,
+        client_language_context: LanguageContext | None,
+        payload: str | None,
     ) -> None:
-        user = message.from_user
-        if user is None or message.chat.type != "private":
-            return
         context = client_language_context
         async with session_factory.begin() as session:
             # An explicit language choice is never overwritten by the Telegram code
@@ -310,9 +324,56 @@ def build_client_router(
         with _locale_ctx(i18n, locale):
             if stored:
                 # Round 3: a stored choice hides the language list; change it via Profile.
-                await message.answer(_welcome(), reply_markup=welcome_keyboard())
+                await bot(
+                    SendMessage(chat_id=chat_id, text=_welcome(), reply_markup=welcome_keyboard())
+                )
             else:
-                await message.answer(_greeting(), reply_markup=greeting_keyboard(context.choices))
+                await bot(
+                    SendMessage(
+                        chat_id=chat_id,
+                        text=_greeting(),
+                        reply_markup=greeting_keyboard(context.choices),
+                    )
+                )
+
+    return flow
+
+
+async def clear_captcha_spinner(callback: CallbackQuery) -> None:
+    """Dead captcha buttons of an already registered customer: just ``answer()`` (review W5)."""
+    try:
+        await callback.answer()
+    except TelegramAPIError as error:  # stale query: best effort
+        _log.debug("client_bot_captcha_callback_answer_failed", error=type(error).__name__)
+
+
+def build_client_router(
+    session_factory: SessionFactory, i18n: I18n | None, *, default_timezone: str
+) -> Router:
+    """``/start``, language choice and the timezone profile; gettext on the resolved locale."""
+    router = Router(name="tg_client")
+    flow = start_flow(session_factory, i18n)
+
+    async def start(
+        message: Message,
+        command: CommandObject,
+        bot: Bot,
+        bot_id: UUID,
+        tenant_id: UUID,
+        client_language_context: LanguageContext | None = None,
+    ) -> None:
+        user = message.from_user
+        if user is None or message.chat.type != "private":
+            return
+        await flow(
+            bot=bot,
+            user=user,
+            chat_id=message.chat.id,
+            bot_id=bot_id,
+            tenant_id=tenant_id,
+            client_language_context=client_language_context,
+            payload=command.args or None,
+        )
 
     async def choose_language(
         callback: CallbackQuery,
@@ -389,13 +450,30 @@ def build_client_router(
             locale, effective, language_name = await _profile_view(
                 session, tenant_id, customer, user.language_code, context
             )
+            currency = (
+                await session.execute(
+                    select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+                )
+            ).scalar_one_or_none()
+            amount = (
+                await session.execute(
+                    select(Balance.amount)
+                    .join(Customer, Customer.id == Balance.customer_id)
+                    .where(
+                        Balance.tenant_id == tenant_id,
+                        Customer.tenant_id == tenant_id,
+                        Customer.telegram_user_id == user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            balance = f"{amount if amount is not None else Decimal('0.00'):.2f} {currency or 'RUB'}"
         with _locale_ctx(i18n, locale):
             await _answer(callback)
             if isinstance(callback.message, Message):
                 markup = timezone_keyboard() if screen == "tz" else profile_keyboard()
                 await _edit_screen(
                     callback.message,
-                    _profile_text(effective, language_name, screen=screen),
+                    _profile_text(effective, language_name, screen=screen, balance=balance),
                     markup,
                 )
 
@@ -602,4 +680,13 @@ def build_client_router(
     router.callback_query.register(open_profile_timezones, F.data == PROFILE_TZ_CALLBACK)
     router.callback_query.register(choose_timezone, F.data.startswith(TZ_CALLBACK_PREFIX))
     router.callback_query.register(back_to_greeting, F.data == PROFILE_BACK_CALLBACK)
+    # Milestone III (review W5): a registered customer still sees the captcha buttons he was
+    # sent - the gate lets the press through, here it only clears the spinner (a live
+    # challenge is handled by the middleware before the routers). ``F.message.chat``:
+    # ``CallbackQuery`` has no ``chat`` attribute for ``F.chat`` in aiogram 3.
+    router.callback_query.register(
+        clear_captcha_spinner,
+        F.data.startswith(CAPTCHA_CALLBACK_PREFIX),
+        F.message.chat.type == "private",
+    )
     return router

@@ -4,10 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, Select, delete, func, literal_column, or_, select
+from sqlalchemy import (
+    Boolean,
+    Select,
+    column,
+    delete,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    table,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import ReturningInsert
@@ -29,6 +40,15 @@ __all__ = ["OVERRIDE_SLOT_CONSTRAINT", "IamAdminRepository", "build_override_ups
 
 #: ``UNIQUE NULLS NOT DISTINCT (user_id, permission_id, tenant_id)`` of the ``iam_rbac`` revision.
 OVERRIDE_SLOT_CONSTRAINT = "uq_user_permission_overrides_user_id_permission_id_tenant_id"
+#: ``tenant_id`` columns of the shop's money history tables (BF1, guard of
+#: ``tenant_settings.currency``). Core literals instead of the models: IAM must not import the
+#: billing / orders modules. The names must equal ``__tablename__`` of ``Payment`` /
+#: ``BalanceTransaction`` (billing) and ``Order`` (orders) - ``tests/unit/test_iam_admin_rules.py``
+#: pins them, ``tests/integration/test_iam_admin_service.py`` inserts a real row into each.
+_MONEY_HISTORY_TABLES: Final[tuple[str, ...]] = ("payments", "balance_transactions", "orders")
+_MONEY_HISTORY_TENANT_IDS: Final[tuple[Any, ...]] = tuple(
+    table(name, column("tenant_id")).c.tenant_id for name in _MONEY_HISTORY_TABLES
+)
 
 
 def _locked[S: Select[Any]](stmt: S) -> S:
@@ -204,6 +224,21 @@ class IamAdminRepository:
             .where(Language.is_deleted.is_(False))
         )
         return bool(await self._session.scalar(stmt))
+
+    async def tenant_has_money_history(self, tenant_id: UUID) -> bool:
+        """At least one ``payments`` / ``orders`` / ``balance_transactions`` row of the shop.
+
+        Soft-deleted payments and orders count too: money that moved in the shop currency
+        is history regardless of a later ``is_deleted`` (the ledger has no soft delete
+        at all). One round trip: three ``EXISTS`` columns.
+        """
+        stmt = select(
+            *(
+                select(literal(1)).where(tenant_col == tenant_id).exists()
+                for tenant_col in _MONEY_HISTORY_TENANT_IDS
+            )
+        )
+        return any((await self._session.execute(stmt)).one())
 
     # --- roles / permissions ----------------------------------------------------------
 

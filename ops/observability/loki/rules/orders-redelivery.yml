@@ -1,0 +1,46 @@
+# Loki ruler (tenant `fake`: auth_enabled: false) -> Alertmanager (ruler.alertmanager_url).
+# Source: bot_worker JSON logs (stream label `service` = compose service name).
+# task-10 fix-1: orders.redeliver gave up on an order after REDELIVERY_MAX_ATTEMPTS=10.
+# task-06 (F28 C): files of a paid order were skipped as permanently undeliverable.
+# Runbook: docs/ops/orders-redelivery.md.
+groups:
+  - name: orders-redelivery
+    rules:
+      - alert: OrderRedeliveryAttemptsExhausted
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "order_redelivery_attempts_exhausted" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Order redelivery attempts exhausted (orders.redeliver)"
+          description: >-
+            orders.redeliver logged order_redelivery_attempts_exhausted in the last
+            15 minutes: a paid order dropped out of the redelivery scan after 10
+            attempts. Find order_id in Loki {service="bot_worker"} |=
+            "order_redelivery_attempts_exhausted", check the preceding
+            order_redelivery_attempt_failed / order_redelivery_file_transient events,
+            fix the cause and follow docs/ops/orders-redelivery.md (manual delivery or
+            delivery_attempts reset).
+      - alert: OrderRedeliveryPermanentFilesFailed
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "order_redelivery_permanent_files_failed" [15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Order redelivery skipped files permanently (orders.redeliver)"
+          description: >-
+            orders.redeliver logged order_redelivery_permanent_files_failed in the last
+            15 minutes: Telegram rejected file(s) of a paid order for good, or storage
+            rejects the key(s). Find order_id / keys / sent / attempts in Loki
+            {service="bot_worker"} |= "order_redelivery_permanent_files_failed".
+            sent=0: nothing was delivered and the client got NO notice - the order
+            stays in the redelivery scan (delivered_at IS NULL). The attempts cap
+            (OrderRedeliveryAttemptsExhausted) is for transient failures such as a
+            missing storage object; a permanent failure never resolves by itself -
+            deliver the files manually or refund via ADJUSTMENT per
+            docs/ops/orders-redelivery.md. sent>0: partial delivery - the
+            order is marked delivered and the client got a "contact support" notice.
+            Deliver the missing files manually per docs/ops/orders-redelivery.md
+            (see docs/ops/observability.md).

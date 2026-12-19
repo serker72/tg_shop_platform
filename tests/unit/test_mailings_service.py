@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from structlog.testing import capture_logs
 
 from app.modules.bot_manager.repository import BotRepository
+from app.modules.iam.models import User
 from app.modules.iam.permissions import MAILINGS_MANAGE
 from app.modules.mailings import service as svc
 from app.modules.mailings.models import (
@@ -72,11 +74,12 @@ async def test_create_button_validates_link_url_and_checks_right(env: SimpleName
 
 
 async def test_create_button_stub_type_is_allowed(env: SimpleNamespace) -> None:
+    """contest stays a IV stub; catalog types are validated against entities (task-10)."""
     env.repo.add_button.side_effect = lambda button: button
     button = await env.service.create_button(
-        ACTOR, env.tenant.id, label="Каталог", button_type="category", target_value="42"
+        ACTOR, env.tenant.id, label="Конкурс", button_type="contest", target_value="42"
     )
-    assert button.button_type == "category" and button.target_value == "42"
+    assert button.button_type == "contest" and button.target_value == "42"
 
 
 async def test_create_mailing_requires_own_tenant_bot(env: SimpleNamespace) -> None:
@@ -129,6 +132,30 @@ async def test_create_mailing_saves_media_under_tenant_key(env: SimpleNamespace)
     env.session.commit.assert_awaited_once()
 
 
+async def test_create_mailing_rejects_inactive_or_deleted_creator(env: SimpleNamespace) -> None:
+    """F3: the creator resolver follows the iam convention (is_active AND NOT is_deleted);
+    a filtered-out user is refused with user_not_found, nothing is persisted."""
+    env.bots.get_for_tenant.return_value = SimpleNamespace(id=uuid4())
+    env.repo.buttons_by_ids.return_value = []
+    tenant_result = Mock()
+    tenant_result.one_or_none.return_value = env.tenant
+    creator_result = Mock()
+    creator_result.one_or_none.return_value = None  # inactive/deleted filtered out in SQL
+    env.session.scalars.side_effect = [tenant_result, creator_result]
+    with pytest.raises(EntityNotFoundError) as exc:
+        await env.service.create_mailing(ACTOR, env.tenant.id, text="Hi", bot_id=uuid4())
+    assert exc.value.code == "user_not_found"
+    stmt = env.session.scalars.await_args_list[1].args[0]
+    expected = select(User.id).where(
+        User.telegram_user_id == ACTOR,
+        User.is_active.is_(True),
+        User.is_deleted.is_(False),
+    )
+    assert stmt.compile().string == expected.compile().string
+    env.repo.add.assert_not_awaited()
+    env.session.commit.assert_not_awaited()
+
+
 def _draft(tenant_id: object, snapshot: list[dict[str, object]]) -> Mailing:
     mailing = Mailing(tenant_id=tenant_id, bot_id=uuid4(), text="Hi", created_by=uuid4())
     mailing.id = uuid4()
@@ -165,13 +192,31 @@ async def test_launch_refreshes_snapshot_and_appends_outbox_atomically(
     ]
     env.repo.freeze_recipients.return_value = 7
 
-    launched = await env.service.launch(ACTOR, mailing.id)
+    with capture_logs() as logs:
+        launched = await env.service.launch(ACTOR, mailing.id)
 
     assert launched.status == MAILING_STATUS_QUEUED
     assert launched.total_recipients == 7
+    # F19 R28: the deleted template stays as a tombstone (reported, never delivered).
     assert launched.buttons_snapshot == [
-        {"id": str(button_id), "label": "new", "button_type": "link", "target_value": "https://new"}
+        {
+            "id": str(button_id),
+            "label": "new",
+            "button_type": "link",
+            "target_value": "https://new",
+        },
+        {
+            "id": str(gone_id),
+            "label": "gone",
+            "button_type": "link",
+            "target_value": "https://gone",
+            "dropped": True,
+        },
     ]
+    dropped = [entry for entry in logs if entry["event"] == "mailing_buttons_dropped"]
+    assert len(dropped) == 1
+    assert dropped[0]["count"] == 1
+    assert dropped[0]["button_ids"] == [str(gone_id)]
     env.publisher.publish_transactional.assert_awaited_once_with(mailing.id, env.session)
     env.session.commit.assert_awaited_once()
 
@@ -184,6 +229,23 @@ async def test_relaunch_is_idempotent(env: SimpleNamespace) -> None:
     assert again is mailing
     env.publisher.publish_transactional.assert_not_awaited()
     env.session.commit.assert_not_awaited()
+
+
+async def test_launch_without_deleted_templates_logs_nothing(env: SimpleNamespace) -> None:
+    """F19 R28: no tombstones -> no ``mailing_buttons_dropped`` warning."""
+    button_id = uuid4()
+    entry = {"id": str(button_id), "label": "b", "button_type": "link", "target_value": "https://b"}
+    mailing = _draft(env.tenant.id, [dict(entry)])
+    env.repo.get.return_value = mailing
+    env.repo.buttons_by_ids.return_value = [
+        SimpleNamespace(id=button_id, label="b", button_type="link", target_value="https://b")
+    ]
+    env.repo.freeze_recipients.return_value = 1
+    with capture_logs() as logs:
+        launched = await env.service.launch(ACTOR, mailing.id)
+    assert launched.buttons_snapshot == [entry]
+    assert svc.dropped_button_count(launched.buttons_snapshot) == 0
+    assert not [item for item in logs if item["event"] == "mailing_buttons_dropped"]
 
 
 async def test_launch_requires_permission(env: SimpleNamespace) -> None:
@@ -346,3 +408,19 @@ async def test_update_draft_db_failure_still_deletes_new_key_object(
         )
     new_key = f"mailings/{env.tenant.id}/{mailing.id}/b.jpg"
     env.storage.delete.assert_awaited_once_with(new_key)
+
+
+async def test_launch_rollback_leaves_no_dropped_warning(env: SimpleNamespace) -> None:
+    """TP-3: ``mailing_buttons_dropped`` is logged only after a committed launch."""
+    mailing = _draft(
+        env.tenant.id,
+        [{"id": str(uuid4()), "label": "gone", "button_type": "link", "target_value": "https://g"}],
+    )
+    env.repo.get.return_value = mailing
+    env.repo.buttons_by_ids.return_value = []
+    env.repo.freeze_recipients.side_effect = SQLAlchemyError("boom")
+    with capture_logs() as logs, pytest.raises(DomainError) as exc:
+        await env.service.launch(ACTOR, mailing.id)
+    assert exc.value.code == "mailing_save_failed"
+    env.session.rollback.assert_awaited_once()
+    assert not [entry for entry in logs if entry["event"] == "mailing_buttons_dropped"]

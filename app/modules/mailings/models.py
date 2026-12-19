@@ -50,8 +50,8 @@ __all__ = [
     "MailingDelivery",
 ]
 
-#: Allowed ``mailing_buttons.button_type`` values (DB CHECK); only ``link`` is delivered
-#: in milestone II, the rest are UI stubs resolved by the catalog/contests in III-IV.
+#: Allowed ``mailing_buttons.button_type`` values (DB CHECK); ``link`` opens a URL, the
+#: catalog types are delivered as storefront entry buttons (III), ``contest`` is a IV stub.
 BUTTON_TYPE_LINK: Final = "link"
 MAILING_BUTTON_TYPES: tuple[str, ...] = ("category", "subcategory", "product", "link", "contest")
 #: Allowed ``mailings.media_type`` values (DB CHECK).

@@ -6,6 +6,8 @@ unexport UNBAN
 # ALLOW_ROOT (command-line only, never in .env): the same expand-on-export trap, compared by
 # $(value ...) (no expansion) in root_guard.
 unexport ALLOW_ROOT
+# BUILD (command-line only): the same trap; validated and read via $(value ...) in BUILD_FLAG.
+unexport BUILD
 .DEFAULT_GOAL := help
 
 ENV_FILE ?= .env
@@ -32,7 +34,7 @@ REPORT_MD ?= $(REPORT_DIR)/milestone-$(MILESTONE)-tests.md
 # promtool image = the Prometheus image pinned in docker-compose.obs.yml (single source)
 PROM_DIR := ops/observability/prometheus
 PROMTOOL_IMAGE ?= $(shell sed -n 's/.*PROMETHEUS_IMAGE:-\([^}]*\)}.*/\1/p' docker-compose.obs.yml | head -n1)
-# make ready: how long to wait for /health/ready = 200 of master_bot and bot_worker (seconds)
+# make ready: how long to wait for /health/ready = 200 of master_bot/bot_worker/userbot_worker (seconds)
 READY_TIMEOUT ?= 60
 # Observability stack (docker-compose.obs.yml); uses the same ENV_FILE (ENV_FILE=.env.test for test)
 OBS_COMPOSE = $(COMPOSE) -f docker-compose.obs.yml --env-file $(ENV_FILE)
@@ -96,6 +98,14 @@ endef
 # probes of init-dirs). `id` is resolved via PATH (unit tests stub it). ALLOW_ROOT=1 overrides.
 # Exactly `1` (x1x): empty, `1 1`, `yes` are rejected; $(value) never expands the value.
 ROOT_ALLOWED := $(if $(filter-out x1x,x$(value ALLOW_ROOT)x),0,1)
+# BUILD=1: run targets (up/obs-up/agent-up) rebuild images (dev). Default (empty): reuse images
+# built by make build/obs-build/agent-build (prod order). $(value) never expands the value, so
+# BUILD='$(shell cmd)' is rejected instead of executed (same pattern as ALLOW_ROOT).
+# Exactly `1` or empty (x-wrapping, as ALLOW_ROOT): xx=empty, x1x=`1`; `1 1`, `yes`, `0` rejected.
+ifneq ($(filter-out xx x1x,x$(strip $(value BUILD))x),)
+$(error BUILD must be empty or 1)
+endif
+BUILD_FLAG := $(if $(filter 1,$(value BUILD)),--build)
 # Goal(s) the user asked for, named in the message instead of $@ (init-dirs runs env first;
 # test-integration/obs-up/agent-up reach init-dirs as a prerequisite or via $(MAKE)). Set only by
 # the top-level make and exported to sub-makes. `$` is stripped and the value is simple (:=), so
@@ -126,11 +136,14 @@ vars=$$(sh ops/scripts/version.sh --env) || exit 1; eval "$$vars"; \
 export APP_VERSION APP_COMMIT APP_BUILD_TIME; echo "App version: $$APP_VERSION ($$APP_COMMIT)"
 endef
 
+# version_env of run targets: only with BUILD=1 (the image is rebuilt); plain up reuses images.
+RUN_VERSION_ENV = $(if $(BUILD_FLAG),$(version_env);)
+
 .PHONY: help install env env-check env-role init-dirs env-test version up ready down migrate lint format format-check check \
 	check-dev test test-unit test-unit-dev \
 	test-integration test-integration-down test-alerts test-report clean archive-audit \
-	obs-config obs-up obs-down obs-ps obs-logs obs-bootstrap obs-auth obs-bans obs-validate obs-crowdsec-rekey \
-	agent-config agent-up agent-down agent-logs
+	build obs-build obs-config obs-up obs-down obs-ps obs-logs obs-bootstrap obs-auth obs-bans obs-validate obs-crowdsec-rekey \
+	agent-build agent-config agent-up agent-down agent-logs
 
 # Loads $(1) into the recipe shell (bash expands ${PROJECT_DATA_DIR}-style references).
 # Limitation (same as docker compose interpolation): values must not contain unescaped `$`,
@@ -279,12 +292,29 @@ env-test: ## Generate .env.test from .env (isolated data dirs, shifted ports, mo
 version: ## Print the application version (0.1.<milestone>.<commit>[+dirty])
 	@sh ops/scripts/version.sh
 
-up: ## Build and start the stack in background (image gets the current version), then make ready
+# Prod order: git pull -> make build / obs-build / agent-build -> make up / obs-up / agent-up.
+# Run targets do not rebuild (BUILD=1 rebuilds, dev). If an image is missing, compose builds it
+# automatically on up (sequentially: COMPOSE_PARALLEL_LIMIT=1).
+build: ## Build app images (postgres + shared app image) with version args; before make up (dev: up BUILD=1; missing image is auto-built)
 	@$(version_env); \
-	$(stack_compose) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT)
+	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) -f docker-compose.yml --env-file $(ENV_FILE) build postgres db_update
+
+obs-build: ## Build own obs images (urgentry, caddy); before make obs-up (dev: obs-up BUILD=1; missing image is auto-built)
+	@$(call obs_env,--check); \
+	COMPOSE_PARALLEL_LIMIT=1 $(OBS_COMPOSE) build
+
+agent-build: ## Build all main-stack images incl. docker-events (profile observability); before make agent-up (dev: agent-up BUILD=1; missing image is auto-built)
+	@$(version_env); \
+	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) -f docker-compose.yml --env-file $(ENV_FILE) --profile observability build
+
+# COMPOSE_PARALLEL_LIMIT is exported (not a VAR=1 prefix): stack_compose/agent_compose start
+# with load_env's `test -f`, and a prefix would bind only to that first command, not to compose.
+up: ## Start the stack in background (no rebuild; BUILD=1 rebuilds with the current version), then make ready
+	@$(RUN_VERSION_ENV) \
+	export COMPOSE_PARALLEL_LIMIT=1; $(stack_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory ready ENV_FILE=$(ENV_FILE)
 
-ready: ## Wait for /health/ready = 200 in master_bot and bot_worker (READY_TIMEOUT=60 s)
+ready: ## Wait for /health/ready = 200 in master_bot/bot_worker/userbot_worker (READY_TIMEOUT=60 s)
 	@READY_TIMEOUT=$(READY_TIMEOUT) timeout $$(( $(READY_TIMEOUT) + 60 )) \
 		bash ops/scripts/wait_ready.sh --env-file $(ENV_FILE)
 
@@ -292,7 +322,6 @@ down: ## Stop the stack
 	$(COMPOSE) --env-file $(ENV_FILE) down
 
 migrate: init-dirs ## Apply DB migrations (db_update service); creates bind-mount dirs first
-	@$(version_env); \
 	$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update
 
 .PHONY: superuser
@@ -315,13 +344,12 @@ su_check = $(strip \
 		$(error TG_USERNAME may contain only A-Z a-z 0-9 _ @))))
 
 # Not part of migrate.sh (Q10): run once on the started stack (after make agent-up).
-superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] [FORCE=1]; no rebuild (make agent-up first); rc 0/2, see error_code
-	@$(su_check)$(version_env); \
-	$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update python -m app.entrypoints.cli.superuser \
+superuser: ## Superuser: TG_ID=<id> [TG_USERNAME=<name>] [ACTION=create|revoke] [FORCE=1]; no rebuild (make build first); rc 0/2, see error_code
+	@$(su_check)$(COMPOSE) --env-file $(ENV_FILE) run --rm db_update python -m app.entrypoints.cli.superuser \
 		$(SU_ACTION) --telegram-id '$(TG_ID)' \
 		$(if $(filter revoke,$(SU_ACTION)),$(if $(filter 1,$(FORCE)),--force),$(if $(TG_USERNAME),--username '$(TG_USERNAME)'))
 
-.PHONY: i18n-extract i18n-update i18n-compile
+.PHONY: i18n-extract i18n-update i18n-compile i18n-check
 
 i18n-extract: ## gettext: collect _() strings of app/ into app/locales/messages.pot (Babel)
 	uv run pybabel extract -F babel.cfg --no-location --sort-output -o app/locales/messages.pot .
@@ -341,7 +369,11 @@ format: ## Format code with ruff
 format-check: ## Check formatting (no changes)
 	uv run ruff format --check .
 
-check: test-unit ## Unit tests in Docker (uv not needed on the host)
+i18n-check: ## CI guard (W4 p.10): .po/.mo in sync; fuzzy header / stale .mo fail fast
+	@$(MAKE) --no-print-directory test-unit UNIT_TESTS=tests/unit/test_i18n_catalog.py
+
+check: ## i18n po/mo gate FIRST, then unit tests in Docker (sequential even with -j)
+	@$(MAKE) --no-print-directory i18n-check && $(MAKE) --no-print-directory test-unit
 
 check-dev: lint format-check test-unit-dev ## Lint + format check + unit tests via uv (development)
 
@@ -360,7 +392,7 @@ test: test-unit ## Alias of test-unit (compatibility; uv not needed)
 test-integration: env-test ## Start test infra (TEST_SERVICES) and run integration tests; stack stays up
 	@$(MAKE) --no-print-directory init-dirs ENV_FILE=$(TEST_ENV_FILE)
 	@$(version_env); \
-	$(COMPOSE) --env-file $(TEST_ENV_FILE) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT) $(TEST_SERVICES)
+	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) --env-file $(TEST_ENV_FILE) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT) $(TEST_SERVICES)
 	@$(call load_env,$(TEST_ENV_FILE)); \
 	export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT="$${POSTGRES_PORT_HOST:-5432}" \
 		REDIS_HOST=127.0.0.1 REDIS_PORT="$${REDIS_PORT_HOST:-6379}" \
@@ -455,10 +487,10 @@ obs-crowdsec-rekey: ## Re-register the Caddy bouncer after changing CROWDSEC_BOU
 	$(OBS_COMPOSE) up -d --no-deps --force-recreate --wait --wait-timeout $(WAIT_TIMEOUT) caddy
 
 # --prepare: urgentry bootstrap secrets must be in ENV_FILE before its first start.
-obs-up: init-dirs ## Start observability stack (ENV_FILE=.env.test for test copy), wait for healthy, bootstrap urgentry
+obs-up: init-dirs ## Start observability stack (ENV_FILE=.env.test for test copy), wait healthy, bootstrap urgentry; no rebuild (BUILD=1 rebuilds; missing image is auto-built)
 	@bash ops/scripts/obs_bootstrap.sh --prepare "$(ENV_FILE)"
 	@$(call obs_env,--check); \
-	$(OBS_COMPOSE) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT)
+	COMPOSE_PARALLEL_LIMIT=1 $(OBS_COMPOSE) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory obs-bootstrap ENV_FILE=$(ENV_FILE)
 
 obs-bootstrap: ## Idempotent: urgentry project key via API -> SENTRY_DSN in ENV_FILE
@@ -516,8 +548,8 @@ agent-config: ## Validate main compose (profile observability) + Alloy config (f
 agent-up: init-dirs ## Start the main stack + Alloy (profile observability), wait for healthy
 	@$(agent_tempo_guard)
 	@$(agent_obs_net_guard)
-	@$(version_env); \
-	$(agent_compose) up -d --build --wait --wait-timeout $(WAIT_TIMEOUT)
+	@$(RUN_VERSION_ENV) \
+	export COMPOSE_PARALLEL_LIMIT=1; $(agent_compose) up -d $(BUILD_FLAG) --wait --wait-timeout $(WAIT_TIMEOUT)
 	@$(MAKE) --no-print-directory ready ENV_FILE=$(ENV_FILE)
 
 agent-down: ## Stop only Alloy + docker-events + docker-socket-proxy (the main stack keeps running)

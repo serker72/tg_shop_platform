@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -76,6 +77,10 @@ class _ProfileSession:
         if names == ["language_code"]:
             stored = self._customer[1] if self._customer is not None else None
             return SimpleNamespace(scalar_one_or_none=lambda: stored)
+        if names == ["currency"]:  # task-08: the profile balance line
+            return SimpleNamespace(scalar_one_or_none=lambda: "RUB")
+        if names == ["amount"]:
+            return SimpleNamespace(scalar_one_or_none=lambda: Decimal("0.00"))
         raise AssertionError(f"unexpected select: {names}")
 
 
@@ -191,6 +196,7 @@ async def test_profile_shows_customer_timezone_and_language(
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:topup",
         "profile:lang",
         "profile:tz",
         "profile:back",
@@ -229,6 +235,7 @@ async def test_preset_choice_is_saved_with_tenant_scope_and_rerendered(
     markup = _edits(mock)[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:topup",
         "profile:lang",
         "profile:tz",
         "profile:back",
@@ -312,11 +319,14 @@ async def test_back_returns_the_greeting(monkeypatch: pytest.MonkeyPatch) -> Non
     await _feed(_dispatcher(_Activity(), (None, "lv")), cast(Bot, mock), _callback("profile:back"))
     assert calls == []
     edits = _edits(mock)
-    # Round 3: a stored language hides the list; the greeting keeps only Profile.
+    # Round 3: a stored language hides the list; the greeting keeps Catalog + Profile.
     assert edits and edits[0].text == WELCOME
     markup = edits[0].reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
-    assert [row[0].callback_data for row in markup.inline_keyboard] == ["profile:open"]
+    assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:open",
+        "profile:open",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -403,6 +413,7 @@ async def test_profile_language_choice_saves_and_returns(
     markup = edit.reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:topup",
         "profile:lang",
         "profile:tz",
         "profile:back",
@@ -516,7 +527,46 @@ async def test_language_list_back_renders_the_profile(monkeypatch: pytest.Monkey
     markup = edit.reply_markup
     assert isinstance(markup, InlineKeyboardMarkup)
     assert [row[0].callback_data for row in markup.inline_keyboard] == [
+        "sf:topup",
         "profile:lang",
         "profile:tz",
         "profile:back",
     ]
+
+
+async def test_profile_offers_topup_button_under_balance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F18: «Пополнить баланс» is the first profile row, right under the balance line."""
+    _fake_repo(monkeypatch, (None, "ru"))
+    mock = AsyncMock()
+    activity = _Activity()
+    dispatcher = _dispatcher(activity, (None, "ru"))
+    await _feed(dispatcher, cast(Bot, mock), _callback("profile:open"))
+    edit = _edits(mock)[-1]
+    assert "0.00" in (edit.text or "")  # the balance line stays above the buttons
+    markup = edit.reply_markup
+    assert isinstance(markup, InlineKeyboardMarkup)
+    topup = markup.inline_keyboard[0][0]
+    assert topup.text == "Пополнить баланс"
+    assert topup.callback_data == "sf:topup"
+    # F18 click-log: the press is recorded with the button text, like the other profile rows.
+    click = Update(
+        update_id=2,
+        callback_query=CallbackQuery(
+            id="cb2",
+            from_user=USER,
+            chat_instance="ci",
+            data="sf:topup",
+            message=Message(
+                message_id=1,
+                date=datetime.now(UTC),
+                chat=PRIVATE,
+                text="profile",
+                reply_markup=markup,
+            ),
+        ),
+    )
+    await _feed(dispatcher, cast(Bot, mock), click)
+    assert activity.events[-1].button == "Пополнить баланс"
+    assert activity.events[-1].callback_data == "sf:topup"

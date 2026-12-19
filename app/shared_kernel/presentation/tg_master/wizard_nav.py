@@ -32,7 +32,12 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 
 __all__ = [
+    "bot_of",
     "list_handler",
+    "menu_button",
+    "confirm_nav_row",
+    "nav_menu_row",
+    "nav_texts_getter",
     "nav_wizard_texts",
     "register_menu_opener",
     "register_reset_cleanup",
@@ -71,9 +76,56 @@ async def run_reset_cleanups(manager: DialogManager) -> None:
             _log.warning("wizard_reset_cleanup_failed", exc_info=True)
 
 
+def bot_of(manager: Any) -> Any | None:
+    """Current Bot for a DialogManager across harnesses.
+
+    On the real aiogram-dialog ``DialogManager`` the bot is ALWAYS available as
+    ``manager.middleware_data["bot"]``: ``ManagerImpl.middleware_data`` returns the aiogram
+    handler ``data`` and ``Dispatcher.feed_update`` puts ``"bot"`` into every update. The
+    ``getattr(manager, "bot", None)`` fallback exists ONLY for test fakes (e.g.
+    ``SimpleNamespace(bot=AsyncMock(), middleware_data={...})`` without ``"bot"``) - never rely
+    on it in production code. ``middleware_data`` itself is read defensively, so fakes without
+    the attribute do not raise. Returns ``None`` when neither source has a bot.
+    """
+    data = getattr(manager, "middleware_data", None) or {}
+    return data.get("bot") or getattr(manager, "bot", None)
+
+
 def nav_wizard_texts() -> dict[str, str]:
     """Merge into the getter of every wizard window (dialog-level getter is enough)."""
-    return {"wiz_back": _("Назад"), "wiz_list": _("В список"), "wiz_menu": _("В меню")}
+    return {
+        "wiz_back": _("Назад"),
+        "wiz_list": _("В список"),
+        "wiz_menu": _("В меню"),
+        "btn_no": _("Нет"),
+    }
+
+
+async def nav_texts_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, str]:
+    """Dialog-level getter: supplies the nav texts to every window of a non-wizard dialog."""
+    return nav_wizard_texts()
+
+
+def menu_button() -> Button:
+    """«В меню» for non-wizard windows: no per-window cleanup — ``open_main_menu`` runs
+    the reset registry (items/mailings/userbot previews, timers, login) before RESET_STACK."""
+    return Button(Format("{wiz_menu}"), id="wiz_menu", on_click=_menu_handler(None))
+
+
+def nav_menu_row(back: Any = None) -> Row:
+    """Bottom row ``[Назад][В меню]`` of non-wizard windows (no «В список»).
+    ``back`` is the existing «Назад» widget of the window; last widget of the Window.
+    ``back=None`` (windows without «Назад») renders a single ``[В меню]`` row.
+    """
+    buttons: list[Any] = [] if back is None else [back]
+    buttons.append(menu_button())
+    return Row(*buttons)
+
+
+def confirm_nav_row(no_state: Any, widget_id: str) -> Row:
+    """Bottom row ``[Нет][В меню]`` of a confirm window (F27): «Нет» returns to ``no_state``
+    and changes nothing; the second button is the shared «В меню». Last widget of the Window."""
+    return nav_menu_row(SwitchTo(Format("{btn_no}"), id=widget_id, state=no_state))
 
 
 def wizard_back(state: Any, *, id: str = "wiz_back") -> SwitchTo:

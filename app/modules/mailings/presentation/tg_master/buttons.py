@@ -1,8 +1,10 @@
 """Tenant-scoped mailing button templates (task 13b).
 
 Every getter/handler re-checks ``mailings.manage`` and the tenant scope on the server
-(the service does it); ``when`` is render-only. Only ``link`` buttons are delivered in
-milestone II - the other types are created as stubs marked "available later".
+(the service does it); ``when`` is render-only. ``link`` buttons open a URL; the catalog
+types (``category``/``subcategory``/``product``) are delivered as storefront entry buttons
+(task-10) and are revalidated against live catalog entities at creation and delivery;
+``contest`` stays a milestone IV stub.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from aiogram_dialog.widgets.text import Format
 from app.core.i18n import gettext as _
 from app.modules.iam.presentation.tg_master.common import load_tenant
 from app.modules.mailings.models import BUTTON_TYPE_LINK, MAILING_BUTTON_TYPES
+from app.modules.mailings.presentation.tg_master.mailings import START_DATA_TENANT_KEY
 from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG
 from app.modules.mailings.service import MailingService
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
@@ -28,10 +31,11 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
-    set_notice,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back_button,
     wizard_nav_row,
@@ -47,7 +51,7 @@ def _uuid(value: object) -> UUID:
 
 def _tenant(manager: DialogManager) -> UUID:
     data = manager.start_data
-    return _uuid(data.get("tenant_id") if isinstance(data, dict) else None)
+    return _uuid(data.get(START_DATA_TENANT_KEY) if isinstance(data, dict) else None)
 
 
 async def _service(manager: DialogManager) -> MailingService:
@@ -80,8 +84,7 @@ def _type_label(button_type: str) -> str:
 
 
 def _row_label(label: str, button_type: str) -> str:
-    base = f"{label} · {_type_label(button_type)}"
-    return base if button_type == BUTTON_TYPE_LINK else base + _(" · доступно позже")
+    return f"{label} · {_type_label(button_type)}"
 
 
 async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -106,7 +109,7 @@ async def choose_button(callback: CallbackQuery, widget: Any, manager: DialogMan
         if not any(b.id == button_id for b in buttons):
             raise EntityNotFoundError("Not found", code="mailing_button_not_found")
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["pending_button"] = button_id.hex
     await manager.switch_to(MailingButtonsSG.card)
@@ -130,7 +133,7 @@ async def keep_label(callback: CallbackQuery, button: Button, manager: DialogMan
 async def type_chosen(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     button_type = str(getattr(manager, "item_id", ""))
     if button_type not in MAILING_BUTTON_TYPES:
-        await callback.answer(_error(DomainError(code="invalid_button_type")))
+        await callback.answer(_error(DomainError(code="invalid_button_type")), show_alert=True)
         return
     manager.dialog_data["draft_type"] = button_type
     await manager.switch_to(MailingButtonsSG.create_target)
@@ -177,15 +180,15 @@ async def _apply_target(manager: DialogManager, value: str) -> None:
                 target_value=value,
             )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     if edit_id:
         # Round 4: after a successful edit return to the button card, not the list.
         _clear_edit_draft(manager)
-        set_notice(manager, _("Кнопка обновлена."))
+        await notice_and_alert(manager, _("Кнопка обновлена."), alert=False)
         await manager.switch_to(MailingButtonsSG.card)
     else:
-        set_notice(manager, _("Кнопка создана."))
+        await notice_and_alert(manager, _("Кнопка создана."), alert=False)
         await manager.switch_to(MailingButtonsSG.list)
 
 
@@ -236,7 +239,7 @@ async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogMan
     """
     pending = manager.dialog_data.get("pending_button")
     if not pending:
-        await callback.answer(_error(DomainError(code="mailing_button_not_found")))
+        await callback.answer(_error(DomainError(code="mailing_button_not_found")), show_alert=True)
         return
     try:
         service = await _service(manager)
@@ -245,7 +248,7 @@ async def enter_edit(callback: CallbackQuery, button: Button, manager: DialogMan
         if row is None:
             raise EntityNotFoundError("Not found", code="mailing_button_not_found")
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["edit_button"] = pending
     manager.dialog_data["draft_label"] = row.label
@@ -260,10 +263,10 @@ async def delete_confirmed(callback: CallbackQuery, button: Button, manager: Dia
         pending = manager.dialog_data.get("pending_button")
         await service.delete_button(actor_id(manager), _tenant(manager), _uuid(pending))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("pending_button", None)
-    set_notice(manager, _("Кнопка удалена."))
+    await notice_and_alert(manager, _("Кнопка удалена."), alert=False)
     await manager.switch_to(MailingButtonsSG.list)
 
 
@@ -291,7 +294,7 @@ async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     link = data.get("draft_type") == BUTTON_TYPE_LINK
     prompt = _("Отправьте ссылку (http/https):")
     if not link:
-        prompt = _("Отправьте ID цели (заглушка, доступно в следующих версиях):")
+        prompt = _("Отправьте ID цели:")
     if edit:
         prompt = (
             _("Текущая цель: {target}").format(target=data.get("draft_target", ""))
@@ -372,7 +375,7 @@ def buttons_dialog() -> Dialog:
                 page_size=0,
             ),
             Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            Cancel(Format("{back_root}")),
+            nav_menu_row(Cancel(Format("{back_root}"))),
             state=MailingButtonsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
@@ -429,7 +432,7 @@ def buttons_dialog() -> Dialog:
                 state=MailingButtonsSG.confirm_delete,
                 when="can_mutate",
             ),
-            SwitchTo(back, id="back", state=MailingButtonsSG.list),
+            nav_menu_row(SwitchTo(back, id="back", state=MailingButtonsSG.list)),
             state=MailingButtonsSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -437,7 +440,7 @@ def buttons_dialog() -> Dialog:
         Window(
             Format("{notice}{prompt}"),
             Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
-            SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list),
+            nav_menu_row(SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list)),
             state=MailingButtonsSG.confirm_delete,
             getter=confirm_getter,
         ),

@@ -8,7 +8,7 @@ status ``QUEUED`` and the ``bot.mailings`` command in the shared outbox
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
@@ -19,9 +19,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.i18n import DEFAULT_LOCALE
 from app.modules.bot_manager.models import Bot
 from app.modules.bot_manager.repository import BotRepository
-from app.modules.iam.models import Tenant, User
+from app.modules.catalog.repository import (
+    CategoryRepository,
+    ProductRepository,
+    SubcategoryRepository,
+)
+from app.modules.iam.models import Language, Tenant, TenantSettings, User
 from app.modules.iam.permissions import MAILINGS_MANAGE
 from app.modules.mailings.models import (
     BUTTON_TYPE_LINK,
@@ -39,23 +45,51 @@ from app.shared_kernel.domain.exceptions import (
     EntityNotFoundError,
     ValidationError,
 )
+from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.domain.tenant import TenantScope
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    tenant_log_idempotency_key,
+)
+from app.shared_kernel.presentation.telegram_text import (
+    CAPTION_MAX_CHARS as CAPTION_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import (
+    TEXT_MAX_CHARS as TEXT_MAX_CHARS,
+)
+from app.shared_kernel.presentation.telegram_text import utf16_len
 
 #: Telegram server-side upload limits (photo 10 MB, other media 50 MB).
 PHOTO_MAX_BYTES: Final = 10 * 1024 * 1024
 MEDIA_MAX_BYTES: Final = 50 * 1024 * 1024
-#: Telegram text limits: 4096 chars without media, 1024 caption with media (F8).
-TEXT_MAX_CHARS: Final = 4096
-CAPTION_MAX_CHARS: Final = 1024
+# W5 п.14: Telegram text limits (4096 text / 1024 caption, UTF-16 code units)
+# are re-exported from shared_kernel.
 #: Button label limit (Telegram inline button text, bytes) and target length (F15).
 LABEL_MAX_BYTES: Final = 64
 TARGET_MAX_CHARS: Final = 2048
+#: Catalog button types resolved against real entities (task-10); ``contest`` stays a IV stub.
+CATALOG_BUTTON_TYPES: Final[tuple[str, ...]] = ("category", "subcategory", "product")
+_CATALOG_REPOSITORIES: dict[str, Any] = {
+    "category": CategoryRepository,
+    "subcategory": SubcategoryRepository,
+    "product": ProductRepository,
+}
 
 _log = structlog.get_logger(__name__)
 
 
 class _Permissions(Protocol):
     async def require(self, actor: int, slug: str, tenant_id: UUID | None = None) -> object: ...
+
+
+def _log_title(mailing: Mailing) -> str:
+    """``mailings`` has no title column: the log title is the first line of the text."""
+    lines = (mailing.text or "").strip().splitlines()
+    return lines[0].strip()[:80] if lines else ""
 
 
 def button_snapshot(button: MailingButton) -> dict[str, Any]:
@@ -68,8 +102,25 @@ def button_snapshot(button: MailingButton) -> dict[str, Any]:
     }
 
 
-def validate_button_target(button_type: str, target_value: str) -> str:
-    """``link`` - strict http/https URL; other types - non-empty ID stubs (III-IV)."""
+#: F19 (R28): a template deleted after the draft was saved drops out of delivery, but its
+#: snapshot entry stays as a tombstone with this key so the launch warning, the creator
+#: report and the Master Bot card can show the count (no schema change: JSONB only).
+SNAPSHOT_DROPPED_KEY: Final = "dropped"
+
+
+def is_dropped_button(entry: Mapping[str, Any]) -> bool:
+    """``True`` for a launch-time tombstone (template deleted) - never delivered."""
+    return entry.get(SNAPSHOT_DROPPED_KEY) is True
+
+
+def dropped_button_count(snapshot: Sequence[Mapping[str, Any]]) -> int:
+    """Number of tombstones in a ``buttons_snapshot`` (F19 report / card line)."""
+    return sum(1 for entry in snapshot if is_dropped_button(entry))
+
+
+def validate_button_target_format(button_type: str, target_value: str) -> str:
+    """Format-only checks: ``link`` - strict http/https URL; catalog types - UUID;
+    ``contest`` - a non-empty stub (IV)."""
     value = target_value.strip()
     if not value:
         raise ValidationError("Button target is empty", code="invalid_button_target")
@@ -87,6 +138,77 @@ def validate_button_target(button_type: str, target_value: str) -> str:
             raise ValidationError(
                 "Link button needs an http(s) URL", code="invalid_button_url"
             ) from None
+    if button_type in CATALOG_BUTTON_TYPES:
+        try:
+            UUID(value)
+        except ValueError:
+            raise ValidationError(
+                "Button target must be a catalog entity UUID", code="invalid_button_target"
+            ) from None
+    return value
+
+
+async def _catalog_button_row(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> Any:
+    """Live tenant-scoped catalog row of a button target; ``None`` when invalid.
+
+    Scoped read through the catalog repository (tenant filter in SQL, tombstones
+    excluded); an inactive row counts as unavailable (task-10 p.1/p.4).
+    """
+    if button_type not in CATALOG_BUTTON_TYPES:
+        return None
+    try:
+        target_id = UUID(target_value.strip())
+    except ValueError:
+        return None
+    repo = _CATALOG_REPOSITORIES[button_type](session)
+    rows = await repo.list_by_ids(TenantScope(tenant_id), [target_id])
+    row = rows[0] if rows else None
+    if row is None or not row.is_active or row.is_deleted:
+        return None
+    return row
+
+
+async def catalog_button_target_exists(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> bool:
+    """Delivery-time revalidation of a snapshot button (task-10 p.4)."""
+    return await _catalog_button_row(session, tenant_id, button_type, target_value) is not None
+
+
+async def resolve_catalog_button_name(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> str | None:
+    """Localized entity name for the Master Bot preview (shop default language)."""
+    row = await _catalog_button_row(session, tenant_id, button_type, target_value)
+    if row is None:
+        return None
+    default = await session.scalar(
+        select(TenantSettings.default_language_code).where(TenantSettings.tenant_id == tenant_id)
+    )
+    if default is None:
+        default = await session.scalar(
+            select(Language.code).where(
+                Language.is_default.is_(True),
+                Language.is_active.is_(True),
+                Language.is_deleted.is_(False),
+            )
+        )
+    lang = default or DEFAULT_LOCALE
+    return get_localized(row.name_i18n, lang, lang) or "—"
+
+
+async def validate_button_target(
+    session: AsyncSession, tenant_id: UUID, button_type: str, target_value: str
+) -> str:
+    """Format + live scoped existence check for catalog targets (task-10 p.1)."""
+    value = validate_button_target_format(button_type, target_value)
+    if button_type in CATALOG_BUTTON_TYPES:
+        if await _catalog_button_row(session, tenant_id, button_type, value) is None:
+            raise ValidationError(
+                "Button target does not exist in this shop", code="invalid_button_target"
+            )
     return value
 
 
@@ -94,11 +216,15 @@ def _validate_text(text: str, media_type: str) -> None:
     if not text.strip():
         raise ValidationError("Mailing text is empty", code="invalid_mailing_text")
     limit = CAPTION_MAX_CHARS if media_type != "text" else TEXT_MAX_CHARS
-    if len(text) > limit:
+    # W5 п.14: UTF-16 code units - an emoji-heavy text that passes len() would
+    # still be rejected by Telegram at send time.
+    if utf16_len(text) > limit:
         raise ValidationError("Mailing text is too long", code="invalid_mailing_text")
 
 
-def _validate_button_fields(label: str, button_type: str, target_value: str) -> tuple[str, str]:
+async def _validate_button_fields(
+    session: AsyncSession, tenant_id: UUID, label: str, button_type: str, target_value: str
+) -> tuple[str, str]:
     label = label.strip()
     if not label:
         raise ValidationError("Button label is empty", code="invalid_button_label")
@@ -106,7 +232,7 @@ def _validate_button_fields(label: str, button_type: str, target_value: str) -> 
         raise ValidationError("Button label is too long", code="invalid_button_label")
     if button_type not in MAILING_BUTTON_TYPES:
         raise ValidationError("Unknown button type", code="invalid_button_type")
-    return label, validate_button_target(button_type, target_value)
+    return label, await validate_button_target(session, tenant_id, button_type, target_value)
 
 
 class MailingService:
@@ -117,6 +243,7 @@ class MailingService:
         permissions: _Permissions,
         publisher: MailingPublisher,
         storage: StorageService,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self.session = session
         self.permissions = permissions
@@ -124,6 +251,36 @@ class MailingService:
         self.storage = storage
         self.repo = MailingRepository(session)
         self.bots = BotRepository(session)
+        #: Tenant log source (milestone III, stream ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
+
+    async def _publish_started(self, actor: int, mailing: Mailing) -> None:
+        """``mailing_started`` into ``tenant.logs`` INSIDE the launch transaction (the audience
+        is frozen right before: ``audience_count`` = recipients). No publisher / no enabled
+        channel -> nothing.
+        """
+        if self._tenant_log is None:
+            return
+        from app.modules.iam.models import User
+
+        username = await self.session.scalar(
+            select(User.telegram_user_name).where(User.telegram_user_id == actor)
+        )
+        await self._tenant_log.publish(
+            self.session,
+            tenant_id=mailing.tenant_id,
+            stream=LogStream.OPS,
+            event_type=TenantLogEventType.MAILING_STARTED,
+            payload={
+                "mailing_id": str(mailing.id),
+                "title": _log_title(mailing),
+                "audience_count": mailing.total_recipients,
+                "actor_display": log_display(username=username, telegram_id=actor),
+            },
+            idempotency_key=tenant_log_idempotency_key(
+                TenantLogEventType.MAILING_STARTED, mailing.id
+            ),
+        )
 
     async def _require(self, actor: int, tenant_id: UUID, *, write: bool = False) -> Tenant:
         await self.permissions.require(actor, MAILINGS_MANAGE, tenant_id)
@@ -155,7 +312,9 @@ class MailingService:
         self, actor: int, tenant_id: UUID, *, label: str, button_type: str, target_value: str
     ) -> MailingButton:
         await self._require(actor, tenant_id, write=True)
-        label, target = _validate_button_fields(label, button_type, target_value)
+        label, target = await _validate_button_fields(
+            self.session, tenant_id, label, button_type, target_value
+        )
         async with self._transaction():
             return await self.repo.add_button(
                 MailingButton(
@@ -181,7 +340,9 @@ class MailingService:
         button = await self.repo.get_button(tenant_id, button_id)
         if button is None:
             raise EntityNotFoundError("Button not found", code="mailing_button_not_found")
-        label, target = _validate_button_fields(label, button_type, target_value)
+        label, target = await _validate_button_fields(
+            self.session, tenant_id, label, button_type, target_value
+        )
         async with self._transaction():
             button.label = label
             button.button_type = button_type
@@ -243,7 +404,13 @@ class MailingService:
         elif media is not None:
             raise ValidationError("Unexpected media for text mailing", code="invalid_media")
         creator_id = (
-            await self.session.scalars(select(User.id).where(User.telegram_user_id == actor))
+            await self.session.scalars(
+                select(User.id).where(
+                    User.telegram_user_id == actor,
+                    User.is_active.is_(True),
+                    User.is_deleted.is_(False),
+                )
+            )
         ).one_or_none()
         if creator_id is None:
             raise EntityNotFoundError("User not found", code="user_not_found")
@@ -394,8 +561,30 @@ class MailingService:
             await self.repo.count_for_tenant(tenant_id),
         )
 
+    async def count_invalid_buttons(self, mailing: Mailing) -> int:
+        """Live count of snapshot catalog buttons whose target is unavailable NOW (F19 card).
+
+        The delivery-time counter lives only in the creator report; the Master Bot card
+        re-runs the same scoped check against the current catalog rows.
+        """
+        count = 0
+        for entry in mailing.buttons_snapshot:
+            if is_dropped_button(entry):
+                continue
+            button_type = str(entry.get("button_type", ""))
+            if button_type in CATALOG_BUTTON_TYPES and not await catalog_button_target_exists(
+                self.session, mailing.tenant_id, button_type, str(entry.get("target_value", ""))
+            ):
+                count += 1
+        return count
+
     async def launch(self, actor: int, mailing_id: UUID) -> Mailing:
-        """Atomically: snapshot + total_recipients + QUEUED + outbox command; idempotent."""
+        """Atomically: snapshot + total_recipients + QUEUED + outbox command; idempotent.
+
+        F19 (R28): templates deleted (or recreated with another id) after the draft was
+        saved become tombstones in ``buttons_snapshot`` + a ``mailing_buttons_dropped``
+        warning (after the commit) instead of disappearing silently.
+        """
         mailing = await self.repo.get(mailing_id, for_update=True)
         if mailing is None:
             raise EntityNotFoundError("Mailing not found", code="mailing_not_found")
@@ -407,12 +596,20 @@ class MailingService:
             raise DomainError(
                 "Transactional outbox is unavailable", code="transactional_outbox_required"
             )
+        dropped: list[dict[str, Any]] = []
         async with self._transaction():
-            # Refresh the snapshot from the CURRENT templates; deleted ones drop out.
+            # Refresh the snapshot from the CURRENT templates; deleted ones become
+            # tombstones (kept for the report, never delivered - F19 R28).
             ids = [UUID(entry["id"]) for entry in mailing.buttons_snapshot]
             current = {b.id: b for b in await self.repo.buttons_by_ids(mailing.tenant_id, ids)}
+            dropped = [
+                entry for entry in mailing.buttons_snapshot if UUID(entry["id"]) not in current
+            ]
             mailing.buttons_snapshot = [
-                button_snapshot(current[bid]) for bid in ids if bid in current
+                button_snapshot(current[UUID(entry["id"])])
+                if UUID(entry["id"]) in current
+                else {**entry, SNAPSHOT_DROPPED_KEY: True}
+                for entry in mailing.buttons_snapshot
             ]
             mailing.total_recipients = await self.repo.freeze_recipients(
                 mailing.id, mailing.tenant_id
@@ -420,12 +617,38 @@ class MailingService:
             mailing.status = MAILING_STATUS_QUEUED
             await self.session.flush()
             await self.publisher.publish_transactional(mailing.id, self.session)
+            # Tenant log event: same transaction as the RUN_MAILING command.
+            await self._publish_started(actor, mailing)
             _log.info(
                 "mailing_queued",
                 mailing_id=str(mailing.id),
                 total_recipients=mailing.total_recipients,
             )
-            return mailing
+        # TP-3: emitted only after the launch transaction committed - a rollback never
+        # leaves a false "buttons dropped" warning behind.
+        if dropped:
+            _log.warning(
+                "mailing_buttons_dropped",
+                mailing_id=str(mailing.id),
+                tenant_id=str(mailing.tenant_id),
+                count=len(dropped),
+                button_ids=[str(entry["id"]) for entry in dropped],
+                labels=[str(entry.get("label", "")) for entry in dropped],
+            )
+        return mailing
 
 
-__all__ = ["MEDIA_MAX_BYTES", "PHOTO_MAX_BYTES", "MailingService", "button_snapshot"]
+__all__ = [
+    "CATALOG_BUTTON_TYPES",
+    "MEDIA_MAX_BYTES",
+    "PHOTO_MAX_BYTES",
+    "MailingService",
+    "SNAPSHOT_DROPPED_KEY",
+    "button_snapshot",
+    "catalog_button_target_exists",
+    "dropped_button_count",
+    "is_dropped_button",
+    "resolve_catalog_button_name",
+    "validate_button_target",
+    "validate_button_target_format",
+]

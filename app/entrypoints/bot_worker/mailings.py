@@ -7,6 +7,11 @@ batches with short transactions (F9) - no DB transaction is held across a networ
 Transient failures (network / Telegram server / storage / Redis / DB) use a bounded
 requeue (attempt counter in headers, cap 3); after the cap the remaining PENDING rows and
 the mailing become FAILED and the creator is notified. An ambiguous outcome is never SENT.
+
+Catalog buttons (task-10, F19 R29) are delivered with the mailing-only ``sf:mc:``/``sf:ms:``/
+``sf:mp:`` callbacks: the client bot renders them as a NEW message, the mailing itself is
+never edited. Templates deleted before launch stay in the snapshot as ``dropped`` tombstones
+(F19 R28): never delivered, reported to the creator as «Пропущено удалённых кнопок».
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import gettext as gettext_module
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, cast
 from uuid import UUID, uuid4
@@ -42,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.i18n import DEFAULT_LOCALE, I18N_DOMAIN, LOCALES_DIR
+from app.entrypoints.bot_worker.rate_limit import MailingRateLimiter as MailingRateLimiter
 from app.modules.bot_manager.models import Bot as ShopBot
 from app.modules.bot_manager.proxy_repository import ProxyRepository
 from app.modules.iam.models import TenantSettings, User
@@ -56,8 +62,19 @@ from app.modules.mailings.models import (
 )
 from app.modules.mailings.publisher import MAILING_QUEUE
 from app.modules.mailings.repository import MailingRepository
+from app.modules.mailings.service import (
+    catalog_button_target_exists,
+    dropped_button_count,
+    is_dropped_button,
+)
 from app.shared_kernel.domain.storage import StorageService, StorageUnavailableError
 from app.shared_kernel.infrastructure.telegram_session import build_bot_session
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    tenant_log_idempotency_key,
+)
 
 MAILING_DLQ: Final = "bot.mailings.dlq"
 MAILING_QUEUE_ARGUMENTS: Final[dict[str, Any]] = {
@@ -102,61 +119,76 @@ class _Customer(Protocol):
     def telegram_user_id(self) -> int: ...
 
 
-class MailingRateLimiter:
-    """Distributed sliding-window per-bot rate (R2-a, atomic Lua, pattern redis_scripts).
+#: Per-bot sliding-window limiter of the delivery (R2-a) lives in ``rate_limit.py`` since
+#: tenant-log-streams W3 (``tokens`` for albums); the mailings behaviour is unchanged.
 
-    One sorted set per ``telegram_bot_id`` shared by every replica: ZREMRANGEBYSCORE drops
-    entries older than the window, ZCARD counts the rest; under the limit the send is
-    recorded (ZADD), otherwise the script returns the wait until the oldest entry leaves
-    the window. Atomic - no read/modify race between replicas. Redis errors propagate and
-    follow the transient policy. The window allows a short burst up to the limit; the
-    sustained rate stays at ``MAILING_RATE_PER_SECOND`` (headroom below Telegram ~30/s).
+#: task-10 p.2 + F19 R29: mailing-only ``sf:m*`` callbacks (<= 64 bytes). The storefront
+#: prefixes ``sf:c:``/``sf:sub:`` are NOT used: they edit the clicked message in place and
+#: would overwrite the mailing; ``sf:mp:`` already was mailing-only (task-10). The list
+#: entries carry the page marker ``:0`` (first page, clamped to 1 by the service): a
+#: rendered storefront screen always has pages >= 1, so the client bot can tell the
+#: mailing button press from pagination / F7 re-entry on the entry screen.
+_CATALOG_CALLBACKS: Final[dict[str, str]] = {
+    "category": "sf:mc:{hex}:0",
+    "subcategory": "sf:ms:{hex}:0",
+    "product": "sf:mp:{hex}",
+}
+
+
+async def mailing_keyboard(
+    snapshot: Sequence[dict[str, Any]],
+    *,
+    target_exists: Callable[[str, str], Awaitable[bool]] | None = None,
+    mailing_id: UUID | None = None,
+) -> tuple[InlineKeyboardMarkup | None, int]:
+    """Delivery keyboard from the snapshot; returns (markup, skipped_invalid_count).
+
+    ``link`` stays a URL button; catalog types become ``sf:mc:``/``sf:ms:``/``sf:mp:``
+    callbacks after a live tenant-scoped revalidation (task-10 p.2/p.4). An invalid
+    catalog target is skipped with a warning - the mailing never fails; ``contest`` stays
+    a IV stub dropped silently as before. Launch-time tombstones (template deleted, F19
+    R28) are never delivered and are not counted as invalid. Every callback_data is
+    <= 64 bytes by construction.
     """
-
-    _LUA: Final = (
-        "local key = KEYS[1] "
-        "local now = tonumber(ARGV[1]) "
-        "local window = tonumber(ARGV[2]) "
-        "local limit = tonumber(ARGV[3]) "
-        "redis.call('ZREMRANGEBYSCORE', key, 0, now - window) "
-        "local count = redis.call('ZCARD', key) "
-        "if count >= limit then "
-        "  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES') "
-        "  return math.ceil((tonumber(oldest[2]) + window - now) * 1000) "
-        "end "
-        "redis.call('ZADD', key, now, ARGV[4]) "
-        "redis.call('PEXPIRE', key, math.ceil(window * 1000) + 1000) "
-        "return 0"
-    )
-
-    def __init__(self, redis: Redis, rate_per_second: int, *, window_seconds: float = 1.0) -> None:
-        self._script = redis.register_script(self._LUA)
-        self._rate = rate_per_second
-        self._window = window_seconds
-
-    async def acquire(self, telegram_bot_id: int) -> None:
-        while True:
-            now = time.time()
-            # Lua number returns are truncated to integers by Redis: the script returns
-            # the wait in whole milliseconds, converted back to seconds here.
-            delay_ms = await self._script(
-                keys=[f"ml:rate:{telegram_bot_id}"],
-                args=[now, self._window, self._rate, f"{now}:{uuid4().hex}"],
+    rows: list[list[InlineKeyboardButton]] = []
+    skipped = 0
+    for entry in snapshot:
+        if is_dropped_button(entry):
+            continue
+        button_type = str(entry.get("button_type", ""))
+        if button_type == "link":
+            rows.append([InlineKeyboardButton(text=entry["label"], url=entry["target_value"])])
+            continue
+        template = _CATALOG_CALLBACKS.get(button_type)
+        if template is None:
+            continue
+        target = str(entry.get("target_value", ""))
+        try:
+            target_hex = UUID(target).hex
+        except ValueError:
+            target_hex = ""
+        valid = (
+            bool(target_hex)
+            and target_exists is not None
+            and await target_exists(button_type, target)
+        )
+        if not valid:
+            skipped += 1
+            _log.warning(
+                "mailing_button_skipped",
+                mailing_id=str(mailing_id) if mailing_id is not None else None,
+                button_type=button_type,
+                target_value=target,
             )
-            delay = float(delay_ms) / 1000.0
-            if delay <= 0:
-                return
-            await asyncio.sleep(min(delay, self._window) + 0.005)
-
-
-def mailing_keyboard(snapshot: Sequence[dict[str, Any]]) -> InlineKeyboardMarkup | None:
-    """Only ``link`` buttons reach a real mailing; other types are UI stubs (II)."""
-    rows = [
-        [InlineKeyboardButton(text=entry["label"], url=entry["target_value"])]
-        for entry in snapshot
-        if entry.get("button_type") == "link"
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+            continue
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=entry["label"], callback_data=template.format(hex=target_hex)
+                )
+            ]
+        )
+    return (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None), skipped
 
 
 def _extract_file_id(message: Message, media_type: str) -> str | None:
@@ -173,7 +205,9 @@ def _extract_file_id(message: Message, media_type: str) -> str | None:
 
 
 BotFactory = Callable[[str, str | None], Any]
-ReportSender = Callable[[Settings, int, Mailing, str], Awaitable[None]]
+#: (settings, creator_tg_id, mailing, locale, skipped_buttons, dropped_buttons) -
+#: skipped_buttons by task-10 p.4, dropped_buttons by F19 R28.
+ReportSender = Callable[..., Awaitable[None]]
 
 
 def _default_bot_factory(token: str, proxy_url: str | None) -> Bot:
@@ -273,8 +307,43 @@ async def send_to_customer(
     return None
 
 
+def _report_text(
+    translation: gettext_module.NullTranslations,
+    mailing: Mailing,
+    *,
+    skipped_buttons: int = 0,
+    dropped_buttons: int = 0,
+) -> str:
+    """Creator report: counters + optional lines for dropped (launch, F19) and invalid
+    (delivery, task-10) buttons - both lines only when the counter is non-zero."""
+    text = translation.gettext(
+        "Рассылка завершена ({status}): отправлено {sent}, заблокировано {blocked}, "
+        "ошибок {failed} из {total}."
+    ).format(
+        status=mailing.status,
+        sent=mailing.sent_count,
+        blocked=mailing.blocked_count,
+        failed=mailing.failed_count,
+        total=mailing.total_recipients,
+    )
+    if dropped_buttons:
+        text += " " + translation.gettext("Пропущено удалённых кнопок: {count}.").format(
+            count=dropped_buttons
+        )
+    if skipped_buttons:
+        text += " " + translation.gettext("Пропущено невалидных кнопок: {count}.").format(
+            count=skipped_buttons
+        )
+    return text
+
+
 async def _send_report(
-    settings: Settings, telegram_user_id: int, mailing: Mailing, locale: str
+    settings: Settings,
+    telegram_user_id: int,
+    mailing: Mailing,
+    locale: str,
+    skipped_buttons: int = 0,
+    dropped_buttons: int = 0,
 ) -> None:
     """T4-a / R6-a: direct send via a dedicated Master Bot session, creator locale."""
     token = settings.telegram.master_bot_token
@@ -290,15 +359,8 @@ async def _send_report(
     translation = gettext_module.translation(
         I18N_DOMAIN, str(LOCALES_DIR), languages=[locale, DEFAULT_LOCALE], fallback=True
     )
-    text = translation.gettext(
-        "Рассылка завершена ({status}): отправлено {sent}, заблокировано {blocked}, "
-        "ошибок {failed} из {total}."
-    ).format(
-        status=mailing.status,
-        sent=mailing.sent_count,
-        blocked=mailing.blocked_count,
-        failed=mailing.failed_count,
-        total=mailing.total_recipients,
+    text = _report_text(
+        translation, mailing, skipped_buttons=skipped_buttons, dropped_buttons=dropped_buttons
     )
     bot = Bot(token.get_secret_value(), session=build_bot_session(proxy_url))
     try:
@@ -313,7 +375,13 @@ async def _notify_creator(
     *,
     settings: Settings,
     report_sender: ReportSender | None,
+    skipped_buttons: int = 0,
+    dropped_buttons: int | None = None,
 ) -> None:
+    """Creator report (COMPLETED and FAILED alike); ``dropped_buttons`` defaults to the
+    launch-time tombstones of the snapshot (F19 R28) - derived here, in one place."""
+    if dropped_buttons is None:
+        dropped_buttons = dropped_button_count(mailing.buttons_snapshot)
     row = (
         await session.execute(
             select(User.telegram_user_id, TenantSettings.default_language_code)
@@ -325,7 +393,9 @@ async def _notify_creator(
         return
     creator_tg_id, locale = row[0], row[1] or DEFAULT_LOCALE
     try:
-        await (report_sender or _send_report)(settings, creator_tg_id, mailing, locale)
+        await (report_sender or _send_report)(
+            settings, creator_tg_id, mailing, locale, skipped_buttons, dropped_buttons
+        )
     except Exception as exc:
         _log.warning("mailing_report_failed", mailing_id=str(mailing.id), error=type(exc).__name__)
 
@@ -341,6 +411,7 @@ async def process_mailing(
     report_sender: ReportSender | None = None,
     metrics: MailingsMetrics | None = None,
     owner: UUID | None = None,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> str:
     """Claim -> PENDING batches -> COMPLETED/FAILED + report. Returns the terminal result.
 
@@ -361,6 +432,9 @@ async def process_mailing(
     if bot_row is None or bot_row.is_deleted:
         await repo.fail_remaining_pending(mailing.id, "bot_unavailable", owner=owner)
         counts, updated = await repo.finish(mailing.id, MAILING_STATUS_FAILED, owner=owner)
+        await _publish_finished(
+            tenant_log, session, mailing, MAILING_STATUS_FAILED, counts, updated
+        )
         await session.commit()
         if not updated:  # W1: lost the claim -> no duplicate report/metric
             return "skipped"
@@ -377,7 +451,15 @@ async def process_mailing(
     # storage.get is outside the send loop; StorageUnavailableError -> transient policy.
     media_bytes = await storage.get(mailing.media_ref) if mailing.media_ref else None
     media_filename = mailing.media_ref.rsplit("/", 1)[-1] if mailing.media_ref else "file"
-    keyboard = mailing_keyboard(mailing.buttons_snapshot)
+
+    async def _target_exists(button_type: str, target_value: str) -> bool:
+        return await catalog_button_target_exists(
+            session, mailing.tenant_id, button_type, target_value
+        )
+
+    keyboard, skipped_buttons = await mailing_keyboard(
+        mailing.buttons_snapshot, target_exists=_target_exists, mailing_id=mailing.id
+    )
     bot = bot_factory(bot_row.encrypted_token, proxy_url)
     fatal = False
     last_beat = time.monotonic()
@@ -436,6 +518,8 @@ async def process_mailing(
         await repo.fail_remaining_pending(mailing.id, "invalid_token", owner=owner)
     status = MAILING_STATUS_FAILED if fatal else MAILING_STATUS_COMPLETED
     counts, updated = await repo.finish(mailing.id, status, owner=owner)
+    # Tenant log event in the SAME transaction as the final counts (lost claim -> nothing).
+    await _publish_finished(tenant_log, session, mailing, status, counts, updated)
     await session.commit()
     if not updated:  # W1: a takeover finished it first -> no duplicate report/metric
         return "skipped"
@@ -450,7 +534,13 @@ async def process_mailing(
         failed=counts.get(DELIVERY_STATUS_FAILED, 0),
     )
     _apply_counts(mailing, status, counts)
-    await _notify_creator(session, mailing, settings=settings, report_sender=report_sender)
+    await _notify_creator(
+        session,
+        mailing,
+        settings=settings,
+        report_sender=report_sender,
+        skipped_buttons=skipped_buttons,
+    )
     return status
 
 
@@ -462,6 +552,48 @@ def _apply_counts(mailing: Mailing, status: str, counts: dict[str, int]) -> None
     mailing.failed_count = counts.get(DELIVERY_STATUS_FAILED, 0)
 
 
+def _mailing_title(mailing: Mailing) -> str:
+    """``mailings`` has no title column: the log title is the first line of the text
+    (<= 80 chars); a ``title`` / ``name`` attribute wins when a model adds one later.
+    """
+    title = getattr(mailing, "title", None) or getattr(mailing, "name", None)
+    if title:
+        return str(title)
+    lines = (getattr(mailing, "text", "") or "").strip().splitlines()
+    return lines[0].strip()[:80] if lines else ""
+
+
+async def _publish_finished(
+    tenant_log: TenantLogPublisher | None,
+    session: AsyncSession,
+    mailing: Mailing,
+    status: str,
+    counts: Mapping[str, int],
+    updated: bool,
+) -> None:
+    """``mailing_finished`` into ``tenant.logs`` (stream ``ops``) INSIDE the transaction that
+    fixed the final counts (before its commit). No publisher / lost claim / no enabled
+    channel -> nothing; the delivery result never depends on it.
+    """
+    if tenant_log is None or not updated:
+        return
+    await tenant_log.publish(
+        session,
+        tenant_id=mailing.tenant_id,
+        stream=LogStream.OPS,
+        event_type=TenantLogEventType.MAILING_FINISHED,
+        payload={
+            "mailing_id": str(mailing.id),
+            "title": _mailing_title(mailing),
+            "sent": counts.get(DELIVERY_STATUS_SENT, 0),
+            "failed": counts.get(DELIVERY_STATUS_FAILED, 0),
+            "blocked": counts.get(DELIVERY_STATUS_BLOCKED, 0),
+            "status": status,
+        },
+        idempotency_key=tenant_log_idempotency_key(TenantLogEventType.MAILING_FINISHED, mailing.id),
+    )
+
+
 async def _fail_exhausted(
     session_factory: async_sessionmaker[AsyncSession],
     mailing_id: UUID,
@@ -470,6 +602,7 @@ async def _fail_exhausted(
     report_sender: ReportSender | None,
     metrics: MailingsMetrics | None,
     owner: UUID,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> None:
     """After the transient cap: remaining PENDING -> FAILED, mailing FAILED + report."""
     async with session_factory() as session:
@@ -484,6 +617,9 @@ async def _fail_exhausted(
             return
         await repo.fail_remaining_pending(mailing_id, "transient_attempts_exhausted", owner=owner)
         counts, updated = await repo.finish(mailing_id, MAILING_STATUS_FAILED, owner=owner)
+        await _publish_finished(
+            tenant_log, session, mailing, MAILING_STATUS_FAILED, counts, updated
+        )
         await session.commit()
         if not updated:  # W1: no row fenced -> skip report/metric (no duplicate)
             return
@@ -508,6 +644,7 @@ def register_mailing_consumer(
     bot_factory: BotFactory = _default_bot_factory,
     report_sender: ReportSender | None = None,
     metrics: MailingsMetrics | None = None,
+    tenant_log: TenantLogPublisher | None = None,
 ) -> Callable[[dict[str, Any], RabbitMessage], Awaitable[None]]:
     """One durable shared-queue subscriber per replica (competing consumers).
 
@@ -539,6 +676,7 @@ def register_mailing_consumer(
                     report_sender=report_sender,
                     metrics=metrics,
                     owner=owner,
+                    tenant_log=tenant_log,
                 )
         except TRANSIENT_ERRORS as exc:
             if metrics:
@@ -554,6 +692,7 @@ def register_mailing_consumer(
                     report_sender=report_sender,
                     metrics=metrics,
                     owner=owner,
+                    tenant_log=tenant_log,
                 )
                 return
             _log.warning(

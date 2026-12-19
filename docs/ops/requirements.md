@@ -103,7 +103,7 @@ urgentry, Tempo, Loki, Prometheus, Alertmanager, Grafana, Caddy, CrowdSec.
   Alertmanager — `ALERTMANAGER_RETENTION` 720h.
 - TLS в Caddy, CrowdSec и компакция Loki нагружают CPU — поэтому не 1 ядро.
 
-## Лимиты памяти (уточнено после задач 2026-11-14)
+## Лимиты памяти (уточнено 2026-12-19: пер-сервисные лимиты приложений, добавлен userbot_worker)
 
 Лимиты задаются `mem_limit` через переменные `*_MEM_LIMIT` (`.env.example`). Факт — после
 пересоздания, в простое (`docker stats --no-stream`, dev-хост, после правок ревью).
@@ -114,7 +114,7 @@ urgentry, Tempo, Loki, Prometheus, Alertmanager, Grafana, Caddy, CrowdSec.
 | redis | 512m, `maxmemory` 256mb, `noeviction` | 6 МБ |
 | rabbitmq | 768m, watermark 400 MiB absolute | 139 МБ |
 | minio / minio_init (разовый) | 512m / 128m (`MINIO_INIT_MEM_LIMIT`) | 89 МБ / — |
-| db_update (разовый) / master_bot / bot_worker | 384m (`APP_MEM_LIMIT`) | — / 118 / 118 МБ |
+| db_update (разовый) / master_bot / bot_worker / userbot_worker | 768m (`DB_UPDATE_MEM_LIMIT`) / по 512m (`MASTER_BOT_MEM_LIMIT`, `BOT_WORKER_MEM_LIMIT`, `USERBOT_WORKER_MEM_LIMIT`) | — / 301 / 273–275 / 294 МБ |
 | alloy | 512m (`memory_limiter` 200 MiB) | 144 МБ |
 | docker-socket-proxy | 64m (`DOCKER_SOCKET_PROXY_MEM_LIMIT`) | 17 МБ |
 | docker-events | 32m (`DOCKER_EVENTS_MEM_LIMIT`) | 12 МБ |
@@ -131,10 +131,10 @@ PostgreSQL укладывается в `PG_MEM_LIMIT` и в худшем слу�
 
 | Хост | Сумма `mem_limit` | RAM (старт / рекомендуемо) |
 |---|---|---|
-| VPS 1, постоянные сервисы | 5216 MiB ≈ 5.1 ГБ | 8 / 16 ГБ |
-| VPS 1 во время `db_update` (+384m) и `minio_init` (+128m) | 5728 MiB ≈ 5.6 ГБ | 8 / 16 ГБ |
+| VPS 1, постоянные сервисы | 5984 MiB ≈ 5.8 ГБ | 8 / 16 ГБ |
+| VPS 1 во время `db_update` (+768m) и `minio_init` (+128m) | 6880 MiB ≈ 6.7 ГБ | 8 / 16 ГБ |
 | VPS 2 | 3200 MiB ≈ 3.1 ГБ | 2 ГБ + swap 2 ГБ / 4 ГБ |
-| Staging (VPS 1 + VPS 2 на одном хосте) | 8416 MiB ≈ 8.2 ГБ (с разовыми — 8.7 ГБ) | 4 ГБ + swap 2 ГБ / 8 ГБ |
+| Staging (VPS 1 + VPS 2 на одном хосте) | 9184 MiB ≈ 9.0 ГБ (с разовыми — 9.8 ГБ) | 4 ГБ + swap 2 ГБ / 8 ГБ |
 
 **Лимиты — это потолки с overcommit, а не резерв.** Сумма может превышать RAM (VPS 2 и Staging
 на старте): запас дают swap и то, что сервисы не достигают пика одновременно (в простое VPS 2 ≈

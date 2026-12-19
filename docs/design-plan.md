@@ -251,7 +251,7 @@ app/modules/catalog/
 
 
 8. `tenant_settings`: Настройки магазинов.
-* `id` (uuid), tenant_id (Unique, uuid), is_store_open (boolean), is_buy_enabled (boolean), is_refill_enabled (boolean), is_referral_enabled (boolean), is_notifications_enabled (boolean),
+* `id` (uuid), tenant_id (Unique, uuid), is_store_open (boolean), is_buy_enabled (boolean), is_refill_enabled (boolean), is_referral_enabled (boolean), is_captcha_enabled (boolean), is_notifications_enabled (boolean),
 default_language_code (String), support_chat_id (bigint), news_chat_id (bigint), faq (jsonb), extra (jsonb).
 
 
@@ -601,6 +601,7 @@ UPDATE partman.part_config pc
 * Реализация корзины покупателя.
 * BTCPay Server, CryptoBot и Binance пополняют внутренний баланс идемпотентно; подтверждение пополнения не оплачивает заказ и не выдаёт товар.
 * Заказ мгновенно оплачивается с внутреннего баланса без временных резервов. В одной БД-транзакции проверяются средства, записывается заказ и проводится списание через леджер. Для товара с ограниченным запасом в той же транзакции проданные единицы переводятся в `SOLD` и сохраняется их связь с заказом. Если покупку нельзя выполнить целиком, ни одно из этих изменений не сохраняется.
+* Расхождение с ТЗ rev3 (§17 — только BTCPay): состав III согласован как CryptoBot + Binance + BTCPay — каноническая заметка в [delivery-milestones.md](delivery-milestones.md), Этап III (решения task-01/09).
 
 #### Этап 7. Маркетинг, Поддержка и Деплой
 
@@ -639,3 +640,36 @@ UPDATE partman.part_config pc
 * Дашборд, тренды, сводки и разбивки — только текстом в Master Bot (деревья, прогресс-бары, моноширинные таблицы), с выбором периода или ручным вводом диапазона и срезом по магазину либо `Section → Category → Subcategory → Product`. Telegram Mini App вне объёма работ.
 * После реализации всех таблиц и модулей — перенос данных старого бота: аудит legacy БД и полная карта полей, разработка и тестирование скрипта, тестовый прогон и сверка на финальной схеме. Успешный перенос и сверка — обязательный критерий IV до выкладки в production. Это не миграции схемы Alembic и не ранний Этап 0 ТЗ.
 * См. [состав и результат этапа IV](delivery-milestones.md#этап-iv-расширенные-модули-и-готовность-к-промышленной-эксплуатации). При расхождении с ТЗ применяются конкретные согласованные требования IV из локального файла `.tasks/tg-shop-platform-tasks/PLAN.md`, который не отслеживается Git.
+
+## Конвенция отказов в диалогах Master Bot (BF2/BF3; F5, F6, F9, F27)
+
+- **Модальный alert — только для callback-кнопок** (`callback.answer(text, show_alert=True)`):
+  отказ по кнопке → alert, успех → toast. В Bot API `show_alert` есть только у
+  `answerCallbackQuery`; у `Message.answer` его нет (aiogram 3.31).
+- **Отказ на текстовый ввод → notice в окне + одно reply-сообщение на ввод пользователя**
+  (`Message.reply(..., allow_sending_without_reply=True)`, дедуп по `message_id` в рамках
+  апдейта). Реализуется общими helper'ами `shared_kernel/presentation/tg_master/common.py`
+  (`notice_and_alert`, `mutate`, `input_popup`); «голый» `set_notice` в текстовых вводах
+  запрещён гардом `tests/unit/test_notice_popups_guard.py`.
+- **Верный ввод — без сообщений** (окно просто перерисовывается; `alert=False` → no-op).
+- **Confirm-окна** — общий `confirm_nav_row(no_state, widget_id)` (`wizard_nav.py`): ряд
+  [Да][Нет][В меню] (метка «Нет» из `nav_wizard_texts`); корневые окна — [Назад] без «В меню»
+  (метка «Закрыть» заменена на «Назад», F20 5a).
+- **Отказы окна загрузки единиц** логируются с причиной (`catalog_item_upload_rejected`,
+  task-01 R6) — см. [ops/master-bot-catalog.md](ops/master-bot-catalog.md).
+
+## IA меню Master Bot (решение 17.12, вариант A — F20)
+
+Правило информационной архитектуры главного меню Master Bot:
+
+- «Настройки» — только платформенные конфигурации: системные настройки, «Binance (платформа)»
+  (ключи API, курсы, тумблер), «Платформенные ключи Telegram» (`api_id`/`api_hash`), глобальная
+  модерация. Операции с деньгами и адресами в «Настройки» не входят.
+- Операционные разделы (Магазины, Сотрудники, Роли, Логи, Прокси, Внешние группы) — верхний
+  уровень меню; Owner-операции Binance (withdraw / redeem / convert / allowlist) — отдельный
+  верхний раздел «Операции», видимый и доступный только суперадмину (`is_superuser`, серверный
+  гейт в каждом окне).
+- Карточка магазина: «💳 Платежные системы» → окно выбора провайдера (BTCPay / CryptoBot /
+  Binance) → окно параметров; «Назад» из параметров ведёт в список провайдеров.
+- Новое окно Master Bot с рядом [Назад][В меню] добавляется в матрицу
+  `tests/unit/test_menu_button.py` (счётчик окон меняется осознанно, числом в отчёте задачи).

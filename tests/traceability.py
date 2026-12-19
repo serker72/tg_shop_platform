@@ -68,8 +68,9 @@ _ITEMS: tuple[Requirement, ...] = (
         "Финансовая неизменяемость",
         "Баланс и бухгалтерия: все операции фиксируются в неизменяемом журнале, повторная оплата "
         "одного и того же исключена.",
-        "Не входит в веху I: Этап III «Торговый контур».",
-        "deferred",
+        "Веха III task-08: test_purchase_service.py (append-only леджер, UNIQUE reference, "
+        "balance==SUM(ledger), аудит в транзакции), test_billing_orders_models.py / "
+        "test_orders_billing_models.py (схема). Возвраты/кейсы — IV.",
     ),
     Requirement(
         "R7",
@@ -317,8 +318,9 @@ _ITEMS: tuple[Requirement, ...] = (
         "ограничивает выдачу вместе с глобальным лимитом; освобождение юзербот-прокси "
         "переводит его в карантин без автоматического возврата; назначение и занятость "
         "видны в панели.",
-        "Веха II: задача 13a — purpose/max_bindings/reserved_by, изоляция пулов, UI и "
-        "метрики; реальные сессии юзерботов — веха III (task-03).",
+        "Веха II: задача 13a — purpose/max_bindings, изоляция пулов, UI и метрики; "
+        "резервирование userbot — маркер reserved_by (веха II), с вехи III (task-03, "
+        "cutover W6) занятость определяется живой сессией tenant_userbot_sessions.proxy_id.",
     ),
     Requirement(
         "S-II.17",
@@ -508,6 +510,147 @@ _ITEMS: tuple[Requirement, ...] = (
         "docs/reports/milestone-II-demo.md (по образцу MAN-UI вехи I); авто-часть учтена "
         "в S-II.13/S-II.15.",
         "manual",
+    ),
+    Requirement(
+        "R-III.1",
+        "Торговый контур: каталог, витрина, покупка",
+        "Каталог управляется в Master Bot с правами и tenant-изоляцией; витрина продаёт "
+        "товары с оплатой из баланса; покупка атомарна, леджер идемпотентен.",
+        "Веха III: task-04 — схема (test_catalog_models.py); task-05 — админка каталога "
+        "(test_catalog_admin.py, test_dialog_catalog.py, test_catalog_service.py); "
+        "task-07 — витрина (test_storefront_service.py, test_storefront_catalog.py); "
+        "task-08 — покупка/леджер (test_purchase_service.py, test_storefront_purchase.py); "
+        "BTCPay — task-09.",
+    ),
+    Requirement(
+        "R-III.4",
+        "Мультиязычность каталога (задел под IV)",
+        "Локализуемые поля каталога — JSONB {lang: text}; запись идёт в ключ дефолтного "
+        "языка магазина, чтение — через get_localized; включение переводов в IV не "
+        "требует миграций таблиц каталога.",
+        "Веха III: test_localization.py (get_localized), test_catalog_models.py (JSONB "
+        "i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в дефолтный "
+        "ключ), test_storefront_service.py / test_storefront_catalog.py (чтение витрины "
+        "через get_localized). UI переводов и автоперевод — IV.",
+    ),
+    Requirement(
+        "S-III.1",
+        "Сценарий: покупка с внутреннего баланса",
+        "Покупка N единиц одной позиции атомарна: баланс проверяется и списывается через "
+        "неизменяемый леджер в одной транзакции, конечные единицы переходят в SOLD; "
+        "unlimited-товар выдаёт одну единицу без SOLD (quantity=1); при нехватке средств "
+        "предлагается пополнение; сбой click-log не ломает покупку.",
+        "Веха III task-08: test_purchase_service.py (атомарность, конкурентная покупка, "
+        "SKIP LOCKED vs админ-блокировка, EXPLAIN purchase_pick, unlimited, S5), "
+        "test_storefront_purchase.py (UI покупки/баланса). Пополнение — task-09.",
+    ),
+    Requirement(
+        "R-III.2",
+        "Пополнение баланса через BTCPay (polling)",
+        "Инвойс создаётся через BTCPay Greenfield и подтверждается поллингом без вебхуков: "
+        "PENDING→PAID зачисляется через неизменяемый леджер в одной транзакции с outbox "
+        "billing.events (idempotency_key=payment); EXPIRED/FAILED без кредита; ключи "
+        "магазина зашифрованы; пополнение не оплачивает заказ.",
+        "Веха III task-09: test_btcpay_provider.py (mock httpx: успех/таймаут/4xx/5xx, "
+        "статусы, fee-округление), test_billing_payments.py (идемпотентный PAID, "
+        "атомарность с outbox, EXPIRED, polling, tenant-изоляция, шифрование, FK RESTRICT), "
+        "test_storefront_topup.py (UI), test_shared_outbox.py (relay billing.events), "
+        "test_orders_billing_models.py (model_check).",
+    ),
+    Requirement(
+        "R-III.3",
+        "Внешние Telegram-уведомления в подключённые группы",
+        "Внешние Telegram-уведомления: подтверждённое администратором подключение группы, "
+        "отзыв согласия, tenant-изоляция, сессия и прокси 1:1, одна активная задача на "
+        "сессию, ошибки ограничений платформы отрабатываются без обхода.",
+        "Веха III task-03: test_userbot_ui.py (подключение/отзыв согласия, tenant-изоляция), "
+        "test_userbot_mailings.py (доставка, одна активная задача на сессию, лимиты платформы), "
+        "test_userbot_fixes.py / test_userbot_fixes2.py / test_userbot_w4.py (lease, access_hash, "
+        "чистка черновиков). Живой номер Telethon — ручная приёмка.",
+    ),
+    Requirement(
+        "S-III.2",
+        "Сценарий: пополнение через CryptoBot/Binance/BTCPay без двойного зачисления",
+        "CryptoBot, Binance и BTCPay Server работают через PaymentProvider для пополнения "
+        "баланса. Повторный txid или webhook не зачисляет средства повторно; пополнение само "
+        "по себе не оплачивает заказ и не выдаёт товар. Операции Binance ограничены allowlist, "
+        "фиксированным egress, ролями и аудитом.",
+        "Веха III task-01/09: test_billing_payments.py, test_storefront_topup.py (BTCPay); "
+        "test_billing_cryptobot.py (CryptoBot); test_binance_topup.py (Binance txid); "
+        "test_binance_ops.py (allowlist, роли, аудит); test_storefront_gateway.py (единый UX). "
+        "Провайдеры (mock httpx): test_btcpay_provider.py, test_cryptobot_provider.py, "
+        "test_binance_provider.py, test_binance_ops_provider.py.",
+    ),
+    Requirement(
+        "S-III.3",
+        "Сценарий: внешнее уведомление в подтверждённую группу",
+        "Подключение группы подтверждается администратором, отзыв согласия прекращает "
+        "отправку; отправка идёт в рамках tenant через сессию с прокси 1:1; одна активная "
+        "задача на сессию; ограничения платформы отрабатываются без обхода.",
+        "Веха III task-03: test_userbot_mailings.py (доставка и лимиты), test_userbot_ui.py "
+        "(подтверждение/отзыв), test_userbot_w4.py (lease/разблокировка зависших сессий). "
+        "Живой номер Telethon — ручная приёмка.",
+    ),
+    Requirement(
+        "S-III.4",
+        "Сценарий: локализуемый каталог без миграций при включении IV",
+        "Локализуемые поля каталога — JSONB {lang: text}; запись идёт в ключ дефолтного "
+        "языка магазина, чтение — всегда через get_localized; включение переводов и "
+        "автоперевода в IV не требует миграций таблиц каталога и переписывания запросов.",
+        "Веха III task-04/05/07: test_localization.py (get_localized), test_catalog_models.py "
+        "(JSONB i18n-схема), test_catalog_admin.py / test_catalog_service.py (запись в "
+        "дефолтный ключ), test_storefront_service.py / test_storefront_catalog.py (чтение "
+        "витрины через get_localized).",
+    ),
+    Requirement(
+        "R-III.5",
+        "Просмотр только своего стока (stock.view_own)",
+        "Право stock.view_own (группа «Сток», per-shop) даёт продавцу просмотр только "
+        "своих загруженных единиц стока: списки/пагинация и карточка по ID фильтруются "
+        "по автору (uploaded_by) в SQL, чужие и legacy-единицы отдаются как "
+        "item_not_found. stock.view или is_superuser — весь сток; удаление/экспорт и "
+        "покупательская витрина не фильтруются; uploaded_by — FK users.id "
+        "ON DELETE SET NULL, legacy NULL без бэкфилла.",
+        "Веха III stock-view-own: test_stock_view_own.py (видимость, SQL-фильтр до "
+        "окна, item_not_found, SET NULL, заполнение uploaded_by), "
+        "test_stock_view_own_migration.py (ring: право+выдачи+колонка+индекс, "
+        "guard-счётчики), test_catalog_items_service.py (OR-гейт, юнит), "
+        "test_catalog_models.py (model_check с users).",
+    ),
+    Requirement(
+        "R-III.6",
+        "Каптча при первом входе в клиентский бот",
+        "Новый клиент при первом /start (для магазина включён тумблер) проходит проверку "
+        "картинкой с арифметическим примером до регистрации: 6 кнопок со случайной позицией "
+        "ответа и одноразовыми токенами, неверный ответ перегенерирует задание, после трёх "
+        "ошибок подряд — блокировка на 5 минут; payload /start сохраняется и передаётся в "
+        "штатную регистрацию, остальные сообщения и кнопки блокируются с напоминанием; "
+        "зарегистрированные клиенты проходят без проверки.",
+        "Веха III captcha-first-start: tests/unit/test_captcha.py (генерация, случайная "
+        "позиция ответа, middleware-гейт, Redis fail-open/fail-closed), "
+        "tests/integration/test_captcha.py (TTL/одноразовость/cooldown, existence-SELECT, "
+        "ring миграции tenant_captcha).",
+    ),
+    Requirement(
+        "R-III.7",
+        "3 TG-потока логов тенанта + счётчик покупок",
+        "«Логи магазина» в Master Bot: три потока (clients|catalog|ops) с chat_id, опциональным "
+        "топиком и флагом включения (UNIQUE(tenant, stream)), «Тест-отправка» (при пустом "
+        "LOG_BOT_TOKEN — «сервис-бот логов не настроен»); покупка → сообщение с номером покупки "
+        "(COUNT по tenant+customer, включая текущую), загрузка стока/модерация → одно сообщение "
+        "на пакет, настройки/изменения → сообщения; выключенный поток ничего не получает; "
+        "rate-limit без потери, RetryAfter → задержка и доставка, недоступная группа одного "
+        "тенанта не блокирует другого; permanent-ошибка → авто-выключение канала + уведомление "
+        "админу, сетевой сбой — нет; текст >4096 разбит, caption ≤1024.",
+        "Веха III tenant-log-streams: tests/unit/test_tenant_log_events.py, "
+        "test_tenant_log_wiring.py, test_tenant_log_consumer.py, "
+        "test_tenant_log_outbox_serialization.py, test_dialogs_log_channels.py; "
+        "tests/integration/test_tenant_log_events.py, test_tenant_log_sources.py, "
+        "test_tenant_log_consumer.py, test_tenant_log_migration.py, "
+        "test_tenant_log_staff_delete.py, test_tenant_log_limiter_redis.py; точечные маркеры: "
+        "test_purchase_service.py (номера покупок), test_shared_outbox.py (relay tenant.logs), "
+        "test_master_bot.py (test_dialog_log_channels_real_db), unit test_scheduler_runtime.py. "
+        "Живые отправки в Telegram — ручная приёмка (acceptance-iii-checklist §18).",
     ),
     Requirement(
         "DEF-BACKUP",

@@ -68,6 +68,13 @@ def test_create_never_forces() -> None:
     assert "--force" not in cli_line(make_superuser("TG_ID=7", "FORCE=1"))
 
 
+def test_no_version_env_in_run_recipe() -> None:
+    """compose run does not build: APP_* build args are useless here (build/run split)."""
+    line = cli_line(make_superuser("TG_ID=5"))
+    assert "version.sh" not in line
+    assert "APP_VERSION" not in line
+
+
 @pytest.mark.parametrize(
     "params",
     [

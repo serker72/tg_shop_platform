@@ -39,8 +39,9 @@ class TimestampMixin:
     """Audit timestamps maintained by the database itself.
 
     ``created_at`` is set by the server on INSERT; ``updated_at`` on INSERT and
-    refreshed by SQLAlchemy on every UPDATE (``onupdate`` is client-side, so
-    bulk ``UPDATE`` statements bypass it - they must set the column explicitly).
+    refreshed by SQLAlchemy on every UPDATE. ``onupdate`` is client-side, but
+    Core ``update()`` statements DO apply column onupdate defaults - to keep
+    ``updated_at`` untouched, set it explicitly (``updated_at=Table.c.updated_at``).
 
     ``eager_defaults=True`` makes the flush fetch server-generated values with
     ``INSERT/UPDATE ... RETURNING``. Without it ``updated_at`` stays expired after an

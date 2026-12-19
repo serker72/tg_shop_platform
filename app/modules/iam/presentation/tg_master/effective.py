@@ -48,20 +48,24 @@ from app.modules.iam.presentation.tg_master.staff import parse_telegram_id
 from app.modules.iam.presentation.tg_master.states import EffectiveSG
 from app.modules.iam.service import PermissionService
 from app.modules.iam.snapshot import DecisionSource
+from app.shared_kernel.presentation.pager import (
+    PagerScrollingGroup,
+    pager_row,
+    pager_state,
+)
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose_heading,
     denied_text,
     error_text,
     nav_texts,
+    notice_and_alert,
     resolve,
-    set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import (
-    PagerScrollingGroup,
-    pager_row,
-    pager_state,
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    nav_menu_row,
+    nav_texts_getter,
 )
 
 __all__ = ["PAGE_LIMIT", "effective_dialog", "paginate"]
@@ -98,7 +102,7 @@ def _allowed(manager: DialogManager) -> bool:
 async def _guard(callback: CallbackQuery, manager: DialogManager) -> bool:
     if _allowed(manager):
         return True
-    await callback.answer(denied_text())
+    await callback.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -350,7 +354,7 @@ async def on_shop(callback: CallbackQuery, widget: Any, manager: DialogManager, 
         return
     found = await load_tenant(manager, item)
     if found is None or found[0].is_deleted:
-        set_notice(manager, error_text("tenant_not_found"))
+        await notice_and_alert(manager, error_text("tenant_not_found"))
         return
     manager.dialog_data["tenant_id"] = str(found[0].id)
     manager.dialog_data["page"] = 0
@@ -374,7 +378,7 @@ def effective_dialog() -> Dialog:
             text,
             _pager("ef"),
             SwitchTo(Format("{btn_shops}"), id="ef_shops", state=EffectiveSG.tenant, when="ok"),
-            Cancel(Format("{btn_back}")),
+            nav_menu_row(Cancel(Format("{btn_back}"))),
             state=EffectiveSG.list,
             parse_mode=ParseMode.HTML,
             getter=general_getter,
@@ -395,6 +399,7 @@ def effective_dialog() -> Dialog:
                 hide_on_single_page=True,
             ),
             Button(Format("{btn_general}"), id="ef_t_general", on_click=on_general),
+            nav_menu_row(),
             state=EffectiveSG.tenant,
             parse_mode=ParseMode.HTML,
             getter=tenants_getter,
@@ -404,8 +409,10 @@ def effective_dialog() -> Dialog:
             _pager("efs"),
             SwitchTo(Format("{btn_shops}"), id="efs_shops", state=EffectiveSG.tenant),
             Button(Format("{btn_general}"), id="efs_general", on_click=on_general),
+            nav_menu_row(),
             state=EffectiveSG.shop,
             parse_mode=ParseMode.HTML,
             getter=shop_getter,
         ),
+        getter=nav_texts_getter,
     )

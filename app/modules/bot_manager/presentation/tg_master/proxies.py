@@ -48,16 +48,17 @@ from app.modules.bot_manager.proxy_service import (
 from app.modules.iam.permissions import PROXIES_MANAGE
 from app.modules.iam.snapshot import PermissionSnapshot
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    notice_and_alert,
     resolve,
-    set_notice,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back,
     wizard_back_button,
@@ -235,7 +236,7 @@ async def _choose(
     except ValueError:
         return
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data.pop("pending", None)
     manager.dialog_data.pop("edit", None)
@@ -275,11 +276,11 @@ async def _arm(callback: CallbackQuery, widget: Any, manager: DialogManager, ite
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     action = _actions(proxy).get(item_id)
     if action is None:
-        await callback.answer(_("Карточка прокси устарела. Повторите действие."))
+        await callback.answer(_("Карточка прокси устарела. Повторите действие."), show_alert=True)
         return
     manager.dialog_data["pending"] = {
         "token": uuid4().hex,
@@ -327,7 +328,7 @@ async def _apply(
         or pending["id"] != manager.dialog_data.get("proxy_id")
         or pending["action"] not in {"ban", "activate"}
     ):
-        await callback.answer(_("Карточка прокси устарела. Повторите действие."))
+        await callback.answer(_("Карточка прокси устарела. Повторите действие."), show_alert=True)
         return
     manager.dialog_data.pop("pending")
     service = await _service(manager)
@@ -337,9 +338,9 @@ async def _apply(
         action = service.ban if pending["action"] == "ban" else service.activate
         await action(proxy_id, actor_id(manager), expected=expected)
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
     else:
-        set_notice(manager, _("Статус прокси обновлён."))
+        await notice_and_alert(manager, _("Статус прокси обновлён."), alert=False)
     await manager.switch_to(ProxiesSG.card)
 
 
@@ -347,7 +348,7 @@ async def _add(callback: CallbackQuery, widget: Button, manager: DialogManager) 
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     if manager.dialog_data.get("pool_purpose") not in PROXY_PURPOSES:
         await manager.switch_to(ProxiesSG.types)
@@ -391,7 +392,7 @@ async def _pick_purpose(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     manager.dialog_data["pool_purpose"] = (
         PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
@@ -469,7 +470,7 @@ async def _save_label(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     manager.dialog_data["label"] = value
     if manager.dialog_data.get("purpose") == PROXY_PURPOSE_USERBOT:
@@ -484,7 +485,7 @@ async def _save_capacity(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     await _advance_with_capacity(manager, value)
 
@@ -500,7 +501,7 @@ async def _use_global_capacity(
     try:
         await (await _service(manager)).require_manage(actor_id(manager))
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     await _advance_with_capacity(manager, await _global_capacity(manager))
 
@@ -513,7 +514,9 @@ async def _advance_with_capacity(manager: DialogManager, value: int) -> None:
 async def _bad_capacity(
     message: Message, widget: ManagedTextInput[int], manager: DialogManager, error: ValueError
 ) -> None:
-    set_notice(manager, _("Введите положительное число: только цифры, без пробелов и знаков."))
+    await notice_and_alert(
+        manager, _("Введите положительное число: только цифры, без пробелов и знаков.")
+    )
 
 
 def _looks_like_proxy_or_credential_url(text: str) -> bool:
@@ -556,7 +559,7 @@ async def _bad_label(
             deleted = False
         if not deleted:
             notice += "\n" + _("Не удалось удалить сообщение. Удалите его вручную.")
-    set_notice(manager, notice)
+    await notice_and_alert(manager, notice)
 
 
 async def _receive_url(message: Message, widget: MessageInput, manager: DialogManager) -> None:
@@ -564,7 +567,7 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
         if not await message.delete():
             raise ValueError("Message not deleted")
     except (ClientDecodeError, TelegramAPIError, ValueError):
-        set_notice(
+        await notice_and_alert(
             manager, _("Не удалось удалить сообщение. Удалите его вручную и повторите ввод.")
         )
         return
@@ -585,11 +588,11 @@ async def _receive_url(message: Message, widget: MessageInput, manager: DialogMa
             ),
         )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
         return
     except Exception:
         _log.warning("proxy_url_input_failed")
-        set_notice(manager, _("Не удалось выполнить действие."))
+        await notice_and_alert(manager, _("Не удалось выполнить действие."))
         return
     for key in ("label", "capacity", "purpose"):
         manager.dialog_data.pop(key, None)
@@ -618,7 +621,7 @@ async def _edit_purpose_view(dialog_manager: DialogManager, **_kwargs: Any) -> d
 async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
     edit = manager.dialog_data.pop("edit", None)
     if not edit or edit.get("purpose") not in PROXY_PURPOSES:
-        set_notice(manager, _("Карточка прокси устарела. Повторите действие."))
+        await notice_and_alert(manager, _("Карточка прокси устарела. Повторите действие."))
         await manager.switch_to(ProxiesSG.card)
         return
     service = await _service(manager)
@@ -639,12 +642,12 @@ async def _apply_edit(manager: DialogManager, *, max_bindings: int) -> None:
             expected=expected,
         )
     except DomainError as error:
-        set_notice(manager, _error(error))
+        await notice_and_alert(manager, _error(error))
     else:
         if original in PROXY_PURPOSES and original != edit["purpose"]:
             manager.dialog_data["pool_purpose"] = edit["purpose"]
             await _reset_pool_page(manager)
-        set_notice(manager, _("Параметры прокси обновлены."))
+        await notice_and_alert(manager, _("Параметры прокси обновлены."), alert=False)
     await manager.switch_to(ProxiesSG.card)
 
 
@@ -656,7 +659,7 @@ async def _edit_purpose(
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     purpose = PROXY_PURPOSE_STORE_BOT if item_id == "store" else PROXY_PURPOSE_USERBOT
     manager.dialog_data["edit"] = {
@@ -712,7 +715,7 @@ async def _use_edit_global_capacity(
         await _current(manager)  # re-check read access and existence; purpose may differ
         value = await _global_capacity(manager)
     except DomainError as error:
-        await callback.answer(_error(error))
+        await callback.answer(_error(error), show_alert=True)
         return
     await _apply_edit(manager, max_bindings=value)
 
@@ -763,7 +766,7 @@ def proxies_dialog() -> Dialog:
             ),
             _type_picker(),
             Button(Format("{add}"), id="add", on_click=_add, when="can_add"),
-            SwitchTo(Format("{back}"), id="types", state=ProxiesSG.types),
+            nav_menu_row(SwitchTo(Format("{back}"), id="types", state=ProxiesSG.types)),
             # Old pool messages still send __cancel__; when only hides the button.
             Cancel(Format("{back}"), when=lambda *_: False),
             state=ProxiesSG.list,
@@ -782,7 +785,7 @@ def proxies_dialog() -> Dialog:
                 )
             ),
             SwitchTo(Format("{edit}"), id="edit", state=ProxiesSG.edit_purpose),
-            Button(Format("{back}"), id="list", on_click=_back_from_card),
+            nav_menu_row(Button(Format("{back}"), id="list", on_click=_back_from_card)),
             state=ProxiesSG.card,
             getter=_card,
             parse_mode=ParseMode.HTML,
@@ -790,7 +793,7 @@ def proxies_dialog() -> Dialog:
         Window(
             Format("{text}"),
             _type_picker(),
-            SwitchTo(Format("{back}"), id="list", state=ProxiesSG.types),
+            nav_menu_row(SwitchTo(Format("{back}"), id="list", state=ProxiesSG.types)),
             state=ProxiesSG.add_purpose,
             getter=_types_view,
             parse_mode=ParseMode.HTML,
@@ -862,7 +865,7 @@ def proxies_dialog() -> Dialog:
                     on_click=_edit_purpose,
                 )
             ),
-            SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.edit_purpose,
             getter=_edit_purpose_view,
             parse_mode=ParseMode.HTML,
@@ -882,7 +885,7 @@ def proxies_dialog() -> Dialog:
                 on_click=_use_edit_global_capacity,
                 when="use_global_capacity",
             ),
-            SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(SwitchTo(Format("{back}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.edit_capacity,
             getter=_edit_capacity_view,
             parse_mode=ParseMode.HTML,
@@ -896,7 +899,7 @@ def proxies_dialog() -> Dialog:
                 items="confirmation",
                 on_click=_apply,
             ),
-            SwitchTo(Format("{no}"), id="card", state=ProxiesSG.card),
+            nav_menu_row(SwitchTo(Format("{no}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.confirm,
             getter=_confirmation,
             parse_mode=ParseMode.HTML,

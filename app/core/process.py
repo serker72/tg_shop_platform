@@ -203,14 +203,17 @@ async def run_service(
     from app.core.scheduler import SCHEDULER_HEARTBEAT
     from app.core.telemetry import init_telemetry, shutdown_telemetry
     from app.entrypoints.master_bot.logs import MasterBotLogsProvider
+    from app.modules.billing.ioc import BillingProvider
     from app.modules.bot_manager.ioc import BotManagerProvider
     from app.modules.bot_manager.metrics import OutageState, ProxyPoolState
     from app.modules.bot_manager.pool_metrics import POOL_POLL_INTERVAL_SECONDS, ProxyPoolMonitor
     from app.modules.bot_manager.proxy_health import OutageMonitor
     from app.modules.bot_manager.worker import WORKER_HEARTBEAT
+    from app.modules.catalog.ioc import CatalogProvider
     from app.modules.iam.ioc import IamProvider
     from app.modules.logging.ioc import LoggingProvider
     from app.modules.mailings.ioc import MailingsProvider
+    from app.modules.orders.ioc import OrdersProvider
     from app.modules.system.ioc import SystemProvider
     from app.shared_kernel.infrastructure.providers import (
         DatabaseProvider,
@@ -224,6 +227,8 @@ async def run_service(
     sentry_enabled = init_sentry(settings, component=name)
     # Before the container: the engine/broker capture the tracer provider when built.
     init_telemetry(settings, service_name=name)
+    from app.modules.userbot.ioc import UserbotProvider
+
     container = make_async_container(
         DatabaseProvider(),
         RedisProvider(),
@@ -234,6 +239,10 @@ async def run_service(
         IamProvider(),
         BotManagerProvider(),
         MailingsProvider(),
+        CatalogProvider(),
+        BillingProvider(),
+        UserbotProvider(),
+        OrdersProvider(),
         SystemProvider(),
         context={Settings: settings},
     )

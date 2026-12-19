@@ -306,6 +306,7 @@ def test_make_up_single_host_overlay_args(
     assert len(ups) == 1, (calls, proc.stderr)
     assert ("compose.single-host.yml" in ups[0]) is overlay
     assert f"--env-file {env_file}" in ups[0]
+    assert "--build" not in ups[0]
     if single_host == "1":
         assert "network inspect stubproj_obs_default" in calls
     assert ("WARN: obs-стек не поднят" in proc.stderr) is warn

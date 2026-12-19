@@ -21,6 +21,10 @@ from app.core.scheduler import (
     SchedulerStats,
     TaskRegistry,
 )
+from app.entrypoints.bot_worker.billing import (
+    declare_billing_topology,
+    register_billing_consumer,
+)
 from app.entrypoints.bot_worker.commands import (
     InMemoryCommandDeduplicator,
     declare_bot_command_topology,
@@ -30,20 +34,37 @@ from app.entrypoints.bot_worker.mailings import (
     declare_mailing_topology,
     register_mailing_consumer,
 )
+from app.entrypoints.bot_worker.tenant_logs import (
+    TenantLogConsumer,
+    declare_tenant_log_topology,
+    register_tenant_log_consumer,
+)
+from app.modules.billing.publisher import BILLING_EVENTS_QUEUE
+from app.modules.billing.tasks import register_billing_tasks
 from app.modules.bot_manager.commands import BOT_COMMAND_EXCHANGE, BOT_COMMAND_FANOUT
 from app.modules.bot_manager.tasks import register_proxy_tasks
 from app.modules.bot_manager.worker import BotWorker
 from app.modules.mailings.metrics import MailingsMetrics
 from app.modules.mailings.publisher import MAILING_QUEUE
+from app.modules.orders.tasks import register_orders_tasks
+from app.modules.userbot.publisher import USERBOT_QUEUE
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.outbox import OUTBOX_QUEUE, SharedOutboxRelay
+from app.shared_kernel.infrastructure.tenant_log_events import TENANT_LOG_QUEUE, TenantLogPublisher
 
 BOT_RUNTIME_READINESS = "bot_runtime"
 
 #: Every queue the single production relay must fetch (task-18 step 14 regression):
 #: bot.commands (fanout via ``exchanges``) AND bot.mailings (durable shared queue,
 #: direct publish). Omitting bot.mailings left mailing outbox rows unclaimed forever.
-RELAY_QUEUES: Final = (OUTBOX_QUEUE, MAILING_QUEUE)
+#: ``tenant.logs`` (milestone III, tenant-log-streams W1): publisher gate + consumer (W3).
+RELAY_QUEUES: Final = (
+    OUTBOX_QUEUE,
+    MAILING_QUEUE,
+    BILLING_EVENTS_QUEUE,
+    USERBOT_QUEUE,
+    TENANT_LOG_QUEUE,
+)
 
 
 @asynccontextmanager
@@ -107,13 +128,43 @@ async def scheduler_component(
     register_proxy_tasks(
         registry, broker, settings=settings, session_factory=session_factory, redis=redis
     )
+    outbox_broker = await ctx.container.get(OutboxBroker)
+    register_billing_tasks(
+        registry,
+        broker,
+        settings=settings,
+        session_factory=session_factory,
+        outbox=outbox_broker,
+        tenant_log=TenantLogPublisher(outbox_broker),
+    )
+    # task-10 §7: redelivery of paid-but-undelivered orders (same rules as billing).
+    register_orders_tasks(
+        registry,
+        broker,
+        settings=settings,
+        session_factory=session_factory,
+        storage=await ctx.container.get(StorageService),
+        redis=redis,
+    )
     stats = SchedulerStats()
     ctx.metrics.registry.register(SchedulerCollector(stats, registry.names))
     # RabbitBroker.__aenter__ only connects; it does not start subscribers.
     # Declare the DLQ and register the command consumer before broker.start(),
     # which is the point where FastStream activates delivery.
+    # D1 (fix-plan 3): the log bot session of the tenant log consumer is closed AFTER the broker
+    # stop (LIFO of the exit stack) - ``stop`` drains the in-flight deliveries, which must not
+    # hit a closed aiohttp session (dead letter) or reopen it (leak). A no-op until the consumer
+    # is registered.
+    tenant_log_consumer: TenantLogConsumer | None = None
+
+    async def close_log_bot(*_: object) -> None:
+        if tenant_log_consumer is not None:
+            async with asyncio.timeout(3):
+                await tenant_log_consumer.aclose()
+
     async with AsyncExitStack() as broker_stack:
         if worker is None:
+            broker_stack.push_async_exit(close_log_bot)
             await broker_stack.enter_async_context(broker)
         else:
 
@@ -122,6 +173,8 @@ async def scheduler_component(
                     await broker.stop()
 
             # Register before connect, including cancellation during the first connection.
+            # LIFO: ``broker.stop()`` runs first, ``close_log_bot`` after it (D1).
+            broker_stack.push_async_exit(close_log_bot)
             broker_stack.push_async_exit(close_broker)
             await broker.connect()
         await declare_bot_command_topology(broker)
@@ -135,9 +188,25 @@ async def scheduler_component(
             settings=settings,
             storage=await ctx.container.get(StorageService),
             metrics=MailingsMetrics(ctx.metrics.registry),
+            tenant_log=TenantLogPublisher(outbox_broker),
+        )
+        # Billing events (task-09): durable shared queue + DLQ, registered before
+        # broker.start() and NOT gated by bot_runtime (same rule as mailings).
+        await declare_billing_topology(broker)
+        register_billing_consumer(broker, session_factory=session_factory, settings=settings)
+        # Tenant log streams (milestone III, W1/W3): durable queue + DLQ declared before
+        # broker.start(); the consumer is not gated by bot_runtime either.
+        await declare_tenant_log_topology(broker)
+        # (W3) per-chat limiter, RetryAfter wait, permanent-error auto-disable of the channel.
+        tenant_log_consumer = register_tenant_log_consumer(
+            broker,
+            session_factory=session_factory,
+            storage=await ctx.container.get(StorageService),
+            redis=redis,
+            settings=settings,
         )
         relay = SharedOutboxRelay(
-            outbox_broker=await ctx.container.get(OutboxBroker),
+            outbox_broker=outbox_broker,
             rabbit_broker=broker,
             engine=await ctx.container.get(AsyncEngine),
             queues=RELAY_QUEUES,

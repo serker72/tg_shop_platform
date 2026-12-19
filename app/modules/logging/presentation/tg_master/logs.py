@@ -32,9 +32,21 @@ from app.modules.logging.query import (
     ActivityScope,
     Order,
 )
+from app.modules.logging.results import (
+    RESULT_ANY,
+    RESULT_CHOICES,
+    RESULT_ICONS,
+    RESULT_NONE,
+    RESULT_VALUES,
+    result_label,
+)
 from app.modules.logging.time_display import project_for_display
-from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
-from app.shared_kernel.presentation.tg_master.pager import pager_row, pager_state
+from app.shared_kernel.presentation.pager import pager_row, pager_state
+from app.shared_kernel.presentation.tg_master.common import (
+    actor_id,
+    resolve,
+)
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 from app.shared_kernel.timezones import (
     AmbiguousLocalTimeError,
     NonexistentLocalTimeError,
@@ -49,6 +61,15 @@ CATEGORIES = {
     "period": ("period", "start_at", "end_at"),
     "actions": ("action_type",),
     "moderators": ("moderator",),
+    "results": ("result",),
+}
+#: Filter editor buttons of the «Результат» category -> ``dialog_data["result"]`` (BF2 P4).
+RESULT_BUTTONS = {
+    "result_any": RESULT_ANY,
+    "result_none": RESULT_NONE,
+    "result_captcha": "captcha",
+    "result_maintenance": "maintenance",
+    "result_success": "success",
 }
 CHOICES = {"shop", "bot", "staff", "visitor", "moderator"}
 EXAMPLES = {
@@ -79,6 +100,8 @@ def _titles() -> dict[str, str]:
         "period": _("Период"),
         "actions": _("Действие"),
         "moderators": _("Модератор"),
+        "results": _("Результат"),
+        "result": _("Результат"),
         "shop": _("Магазин"),
         "bot": _("Бот магазина"),
         "master": _("Master Bot"),
@@ -128,14 +151,11 @@ def _line(row: ActivityRow, master: int | None, timezone: str) -> str:
         if utc_fallback
         else shown_at.strftime("%d.%m %H:%M:%S")
     )
-    return " | ".join(
-        (
-            timestamp,
-            _html(bot, 32, 64),
-            _html(user, 32, 64),
-            _html(action, 48, 88),
-        )
-    )
+    parts = [timestamp, _html(bot, 32, 64), _html(user, 32, 64), _html(action, 48, 88)]
+    if a.result:
+        # BF2 P4: the outcome marker is a separate 5th segment, only when the row has one.
+        parts.append(_html(result_label(a.result), 24, 48))
+    return " | ".join(parts)
 
 
 async def _require(manager: DialogManager) -> ActivityScope:
@@ -280,6 +300,17 @@ async def _filter(
             "Посетитель и выбранный бот или магазин относятся к разным магазинам: "
             "пересечение пусто."
         )
+    if "result" in values:
+        # BF2 P4: captcha / maintenance - the exact value; any / none - the presence of a result.
+        value = str(values["result"])
+        if value not in RESULT_CHOICES:
+            raise ValueError("invalid result filter")
+        if value in RESULT_VALUES:
+            kwargs["result"] = value
+            labels["result"] = result_label(value)
+        else:
+            kwargs["result_present"] = value == RESULT_ANY
+            labels["result"] = _("есть") if value == RESULT_ANY else _("нет")
     start, end = _dates(values)
     return ActivityFilter(start_at=start, end_at=end, **kwargs), labels
 
@@ -332,9 +363,14 @@ def _buttons() -> dict[str, str]:
         "24h": _("24 ч"),
         "7d": _("7 д"),
         "30d": _("30 д"),
+        "result_any": _("Только с результатом"),
+        "result_none": _("Без результата"),
+        "result_captcha": RESULT_ICONS["captcha"] + " " + _("captcha"),
+        "result_maintenance": RESULT_ICONS["maintenance"] + " " + _("maintenance"),
+        "result_success": RESULT_ICONS["success"] + " " + _("success"),
         # The choices window keeps arrows: «Назад» there is its return button (caption clash).
-        "prev": "←",
-        "next": "→",
+        "prev": _("←"),
+        "next": _("→"),
     }
 
 
@@ -685,6 +721,9 @@ async def _edit(callback: CallbackQuery, button: Button, manager: DialogManager)
             return
         _clear(draft, "bots")
         draft["bot_kind"] = "master"
+    elif category == "results" and key in RESULT_BUTTONS:
+        _clear(draft, "results")
+        draft["result"] = RESULT_BUTTONS[key]
     elif category == "period" and key in PERIODS:
         _clear(draft, "period")
         draft["period"] = key
@@ -787,9 +826,10 @@ def logs_dialog() -> Dialog:
             Format("{screen}"),
             Row(_button("bots"), _button("users")),
             Row(_button("period"), _button("actions")),
-            Row(_button("moderators")),
+            Row(_button("results"), _button("moderators")),
             Row(_button("apply"), _button("cancel")),
             Row(_button("clear")),
+            nav_menu_row(),
             state=LogsSG.filters,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -803,8 +843,16 @@ def logs_dialog() -> Dialog:
             Row(_button("24h"), _button("7d"), _button("30d"), when="cat_period"),
             Row(_button("start_at"), _button("end_at"), when="cat_period"),
             Row(_button("action_type"), when="cat_actions"),
+            Row(_button("result_any"), _button("result_none"), when="cat_results"),
+            Row(
+                _button("result_success"),
+                _button("result_captcha"),
+                _button("result_maintenance"),
+                when="cat_results",
+            ),
             Row(_button("moderator"), when="cat_moderators"),
             Row(_button("clear"), _button("return")),
+            nav_menu_row(),
             state=LogsSG.category,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -822,6 +870,7 @@ def logs_dialog() -> Dialog:
             ),
             Row(_button("prev", when="choice_prev"), _button("next", when="choice_next")),
             _button("return"),
+            nav_menu_row(),
             state=LogsSG.choices,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
@@ -830,10 +879,12 @@ def logs_dialog() -> Dialog:
             Format("{screen}"),
             MessageInput(_input, content_types=ContentType.TEXT),
             Button(Format("{cancel}"), id="return", on_click=_edit),
+            nav_menu_row(),
             state=LogsSG.input,
             getter=_editor_getter,
             parse_mode=ParseMode.HTML,
         ),
+        getter=nav_texts_getter,
     )
 
 

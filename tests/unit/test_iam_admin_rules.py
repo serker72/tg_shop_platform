@@ -19,6 +19,7 @@ from app.modules.iam import admin_service as svc
 from app.modules.iam.admin_repository import OVERRIDE_SLOT_CONSTRAINT, build_override_upsert
 from app.modules.iam.cache import InvalidationResult
 from app.modules.iam.metrics import CacheInvalidationFailures
+from app.modules.iam.models import SHOP_CURRENCIES
 from app.modules.iam.permissions import GLOBAL_PERMISSIONS, PRODUCTS_VIEW
 from app.shared_kernel.domain.exceptions import (
     EntityAlreadyExistsError,
@@ -246,6 +247,83 @@ def test_tenant_settings_validation() -> None:
         with pytest.raises(ValidationError) as info:
             svc.validate_tenant_settings(bad)
         assert info.value.code == svc.INVALID_SETTINGS
+
+
+def test_tenant_settings_currency_validation() -> None:
+    """BF1: only :data:`SHOP_CURRENCIES` members; anything else is ``invalid_currency``."""
+    assert svc.TENANT_SETTINGS_FIELDS["currency"] == "currency"
+    for code in SHOP_CURRENCIES:
+        assert svc.validate_tenant_settings({"currency": code}) == {"currency": code}
+    for bad in ("GBP", "usd", "", None, 1, True, ["RUB"]):
+        with pytest.raises(ValidationError) as info:
+            svc.validate_tenant_settings({"currency": bad})
+        assert info.value.code == svc.INVALID_CURRENCY
+
+
+async def test_currency_change_blocked_by_money_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    service, repo = _tenant_service(monkeypatch, order)
+    settings = repo.get_tenant_settings.return_value
+    settings.currency = "RUB"
+    repo.tenant_has_money_history.return_value = True
+    with pytest.raises(ValidationError) as info:
+        await service.update_settings(1, uuid4(), {"currency": "USD"})
+    assert info.value.code == svc.CURRENCY_LOCKED
+    assert settings.currency == "RUB"
+    assert order == []  # a refused change is not audited
+
+
+async def test_currency_change_without_money_history_is_audited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, repo = _tenant_service(monkeypatch, [])
+    settings = repo.get_tenant_settings.return_value
+    settings.currency = "RUB"
+    repo.tenant_has_money_history.return_value = False
+    records: list[dict[str, Any]] = []
+
+    async def _audit(*args: Any, **kw: Any) -> None:
+        # bound as a method: args == (self, actor, action)
+        records.append({"actor": args[1], "action": args[2], **kw})
+
+    monkeypatch.setattr(svc._AdminService, "_audit", _audit)
+    await service.update_settings(7, uuid4(), {"currency": "USD", "is_store_open": False})
+    assert settings.currency == "USD"
+    repo.tenant_has_money_history.assert_awaited_once()
+    assert records[0]["action"] == "iam.tenant.settings_update"
+    assert records[0]["actor"] == 7
+    assert records[0]["before"] == {"currency": "RUB", "is_store_open": True}
+    assert records[0]["after"] == {"currency": "USD", "is_store_open": False}
+
+
+async def test_same_currency_is_noop_without_money_history_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, repo = _tenant_service(monkeypatch, [])
+    repo.get_tenant_settings.return_value.currency = "EUR"
+    repo.tenant_has_money_history.return_value = True
+    with pytest.raises(svc._NoChange):
+        await service.update_settings(1, uuid4(), {"currency": "EUR"})
+    repo.tenant_has_money_history.assert_not_awaited()
+
+
+def test_money_history_tables_follow_the_model_names() -> None:
+    """BF1 (1): the Core literals of the currency guard are the ``__tablename__`` of the money
+    models (IAM does not import billing / orders - a renamed table is caught here)."""
+    from app.modules.billing.models import BalanceTransaction, Payment
+    from app.modules.iam.admin_repository import (
+        _MONEY_HISTORY_TABLES,
+        _MONEY_HISTORY_TENANT_IDS,
+    )
+    from app.modules.orders.models import Order
+
+    assert _MONEY_HISTORY_TABLES == (
+        Payment.__tablename__,
+        BalanceTransaction.__tablename__,
+        Order.__tablename__,
+    )
+    assert [c.table.name for c in _MONEY_HISTORY_TENANT_IDS] == list(_MONEY_HISTORY_TABLES)
+    assert all(c.name == "tenant_id" for c in _MONEY_HISTORY_TENANT_IDS)
 
 
 def test_permission_slug_format() -> None:

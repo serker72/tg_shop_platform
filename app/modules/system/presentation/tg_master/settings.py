@@ -41,11 +41,12 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     register_error_texts,
     register_stale_cache_texts,
     resolve,
-    set_notice,
 )
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 
 __all__ = ["FIELDS", "SettingsSG", "parse_value", "settings_dialog"]
 
@@ -86,6 +87,7 @@ def _error_messages() -> dict[str, str]:
         "system_settings_missing": _(
             "Системные настройки не инициализированы. Обратитесь к администратору."
         ),
+        "invalid_moderation_flag": _("Некорректное значение флага модерации."),
     }
 
 
@@ -133,6 +135,10 @@ def _field_title(field: str) -> str:
 def _texts() -> dict[str, Any]:
     return {
         **nav_texts(),
+        "can_global": False,
+        "btn_global_moderation": _("Глобальная модерация"),
+        "btn_binance": _("Binance (платформа)"),
+        "btn_userbot_platform": _("Платформенные ключи Telegram"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
@@ -146,10 +152,15 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     except DomainError as error:
         return {**data, "allowed": False, "text": compose(dialog_manager, error_text(error.code))}
     on = bool(settings.is_maintenance_mode)
+    global_on = bool(getattr(settings, "global_requires_moderation", False))
+    is_super = snapshot_of(dialog_manager).is_superuser
     lines = [
         _("Системные настройки"),
         "",
         _("Технические работы: {state}").format(state=_("включены") if on else _("выключены")),
+        _("Глобальная модерация: {state}").format(
+            state=_("включена") if global_on else _("выключена")
+        ),
         f"{_field_title('ttl')}: {settings.iam_cache_ttl_seconds}",
         f"{_field_title('ua')}: {settings.user_activity_retention_months}",
         f"{_field_title('audit')}: {settings.audit_logs_retention_months}",
@@ -158,8 +169,12 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     return {
         **data,
         "allowed": True,
+        "can_global": is_super,
         "text": compose_heading(dialog_manager, lines[0], *lines[1:]),
         "btn_maintenance": _("Выключить техработы") if on else _("Включить техработы"),
+        "btn_global_moderation": (
+            _("Выключить глобальную модерацию") if global_on else _("Включить глобальную модерацию")
+        ),
     }
 
 
@@ -223,7 +238,7 @@ async def edit_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
 
 
 async def _deny(callback: CallbackQuery) -> None:
-    await callback.answer(denied_text())
+    await callback.answer(denied_text(), show_alert=True)
 
 
 async def _on_maintenance(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -233,7 +248,7 @@ async def _on_maintenance(callback: CallbackQuery, button: Button, manager: Dial
     try:
         settings = await (await resolve(manager, SystemSettingsService)).get()
     except DomainError as error:
-        await callback.answer(error_text(error.code))
+        await callback.answer(error_text(error.code), show_alert=True)
         return
     manager.dialog_data[TARGET_KEY] = not bool(settings.is_maintenance_mode)
     await manager.switch_to(SettingsSG.confirm)
@@ -246,13 +261,57 @@ async def _on_confirm(callback: CallbackQuery, button: Button, manager: DialogMa
     target = manager.dialog_data.pop(TARGET_KEY, None)
     if not isinstance(target, bool):
         # Repeated / forged "Yes" or lost FSM data: never guess the target state.
-        set_notice(manager, _("Некорректное действие, повторите."))
+        await notice_and_alert(manager, _("Некорректное действие, повторите."))
         await manager.switch_to(SettingsSG.main)
         return
     enabled = target
     actor = actor_id(manager)
     await mutate(manager, SystemSettingsService, lambda s: s.set_maintenance(actor, enabled))
     await manager.switch_to(SettingsSG.main)
+
+
+async def _on_global_moderation(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    if not snapshot_of(manager).is_superuser:  # server-side, not just visibility
+        await _deny(callback)
+        return
+    try:
+        settings = await (await resolve(manager, SystemSettingsService)).get()
+    except DomainError as error:
+        await callback.answer(error_text(error.code), show_alert=True)
+        return
+    enabled = not bool(getattr(settings, "global_requires_moderation", False))
+    actor = actor_id(manager)
+    await mutate(
+        manager, SystemSettingsService, lambda s: s.set_global_requires_moderation(actor, enabled)
+    )
+    await manager.switch_to(SettingsSG.main)
+
+
+async def _on_binance_platform(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """task-01b: platform Binance credentials - superuser only, server-side."""
+    if not snapshot_of(manager).is_superuser:
+        await _deny(callback)
+        return
+    from app.modules.billing.presentation.tg_master.states import BinancePlatformSG
+
+    await manager.start(BinancePlatformSG.menu)
+
+
+async def _on_userbot_platform(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """IA menu A (F20): the platform Telegram keys are a platform configuration -> «Настройки»
+    (moved from «Внешние группы»); superuser only, server-side."""
+    if not snapshot_of(manager).is_superuser:
+        await _deny(callback)
+        return
+    from app.modules.userbot.presentation.tg_master.states import UserbotPlatformSG
+
+    await manager.start(UserbotPlatformSG.menu)
 
 
 async def _on_edit(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -283,7 +342,7 @@ async def _on_input(message: Message, widget: MessageInput, manager: DialogManag
     value = parse_value(field, message.text)
     if value is None:
         low, high = FIELDS[field]
-        set_notice(
+        await notice_and_alert(
             manager,
             _("Некорректное значение: нужно целое число от {low} до {high}.").format(
                 low=low, high=high
@@ -294,7 +353,7 @@ async def _on_input(message: Message, widget: MessageInput, manager: DialogManag
         try:
             current = await (await resolve(manager, SystemSettingsService)).get()
         except DomainError as error:
-            set_notice(manager, error_text(error.code))
+            await notice_and_alert(manager, error_text(error.code))
             return
         stored = (
             current.user_activity_retention_months
@@ -323,7 +382,7 @@ async def _on_retention_confirm(
     manager.dialog_data.pop(RETENTION_KEY, None)
     if pending is None:
         # Repeated / forged "Yes" or lost FSM data: never guess the value.
-        set_notice(manager, _("Некорректное действие, повторите."))
+        await notice_and_alert(manager, _("Некорректное действие, повторите."))
         await manager.switch_to(SettingsSG.main)
         return
     field, value = pending
@@ -353,6 +412,24 @@ def settings_dialog() -> Dialog:
                     Button(Format(f"{{btn_{field}}}"), id=field, on_click=_on_edit, when="allowed")
                     for field in FIELDS
                 ),
+                Button(
+                    Format("{btn_global_moderation}"),
+                    id="global_moderation",
+                    on_click=_on_global_moderation,
+                    when="can_global",
+                ),
+                Button(
+                    Format("{btn_binance}"),
+                    id="binance_platform",
+                    on_click=_on_binance_platform,
+                    when="can_global",
+                ),
+                Button(
+                    Format("{btn_userbot_platform}"),
+                    id="userbot_platform",
+                    on_click=_on_userbot_platform,
+                    when="can_global",
+                ),
             ),
             Cancel(Format("{btn_back}")),
             state=SettingsSG.main,
@@ -363,15 +440,15 @@ def settings_dialog() -> Dialog:
             Format("{text}"),
             Row(
                 Button(Format("{btn_yes}"), id="yes", on_click=_on_confirm, when="allowed"),
-                SwitchTo(Format("{btn_no}"), id="no", state=SettingsSG.main),
             ),
+            nav_menu_row(SwitchTo(Format("{btn_no}"), id="no", state=SettingsSG.main)),
             state=SettingsSG.confirm,
             getter=confirm_getter,
         ),
         Window(
             Format("{text}"),
             MessageInput(_on_input, content_types=[ContentType.TEXT]),
-            SwitchTo(Format("{btn_back}"), id="back", state=SettingsSG.main),
+            nav_menu_row(SwitchTo(Format("{btn_back}"), id="back", state=SettingsSG.main)),
             state=SettingsSG.edit,
             getter=edit_getter,
             parse_mode=ParseMode.HTML,
@@ -385,9 +462,10 @@ def settings_dialog() -> Dialog:
                     on_click=_on_retention_confirm,
                     when="allowed",
                 ),
-                Button(Format("{btn_no}"), id="ret_no", on_click=_on_retention_cancel),
             ),
+            nav_menu_row(Button(Format("{btn_no}"), id="ret_no", on_click=_on_retention_cancel)),
             state=SettingsSG.retention_confirm,
             getter=retention_confirm_getter,
         ),
+        getter=nav_texts_getter,
     )

@@ -21,6 +21,7 @@ from app.modules.iam.models import (
     Role,
     RolePermission,
     Tenant,
+    TenantLogChannel,
     TenantModerator,
     TenantSettings,
     User,
@@ -49,6 +50,7 @@ IAM_TABLES = (
     "languages",
     "tenants",
     "tenant_settings",
+    "tenant_log_channels",
     "permissions",
     "roles",
     "role_permissions",
@@ -66,6 +68,7 @@ IAM_MODELS = (
     Language,
     Tenant,
     TenantSettings,
+    TenantLogChannel,
     Permission,
     Role,
     RolePermission,
@@ -99,9 +102,11 @@ SETTINGS_DEFAULT_COLUMNS = (
     "is_buy_enabled",
     "is_refill_enabled",
     "is_referral_enabled",
+    "is_captcha_enabled",
     "is_notifications_enabled",
     "faq",
     "extra",
+    "currency",
 )
 
 
@@ -331,7 +336,9 @@ async def test_tenant_settings_defaults(session: AsyncSession) -> None:
     query = text(f"SELECT {columns} FROM tenant_settings WHERE tenant_id = :t")  # noqa: S608
     orm_row = (await session.execute(query, {"t": orm_tenant.id})).one()
     raw_row = (await session.execute(query, {"t": raw_tenant.id})).one()
-    assert tuple(orm_row) == tuple(raw_row) == (False, True, True, False, True, {}, {})
+    assert (
+        tuple(orm_row) == tuple(raw_row) == (False, True, True, False, False, True, {}, {}, "RUB")
+    )
 
 
 # --- RBAC --------------------------------------------------------------------------------
@@ -773,6 +780,9 @@ def test_models_match_migrations(migrated_scratch_db: tuple[str, Query]) -> None
         "ck_languages_code_format",
         "ck_languages_default_is_live",
         "ck_tenants_slug_format",
+        "ck_tenant_settings_currency",
+        "ck_tenant_log_channels_stream",
+        "ck_tenant_log_channels_thread_positive",
         "ck_permissions_slug_format",
         "ck_roles_slug_format",
         "ck_roles_system_is_live",

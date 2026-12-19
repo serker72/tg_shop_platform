@@ -38,6 +38,7 @@ from typing import Any, Final
 from uuid import UUID
 
 import structlog
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +50,7 @@ from app.modules.iam.metrics import (
 from app.modules.iam.models import (
     PERMISSION_SLUG_PATTERN,
     ROLE_SLUG_PATTERN,
+    SHOP_CURRENCIES,
     TENANT_SLUG_MAX_LENGTH,
     TENANT_SLUG_PATTERN,
     Role,
@@ -79,12 +81,21 @@ from app.shared_kernel.domain.exceptions import (
     ValidationError,
 )
 from app.shared_kernel.infrastructure.base_repository import BaseRepository
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    unique_log_key,
+)
 from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
     "CONFLICT",
+    "CURRENCY_LOCKED",
     "EXPIRES_AT_NOT_IN_FUTURE",
     "GLOBAL_PERMISSION_TENANT_OVERRIDE",
+    "INVALID_CURRENCY",
     "INVALID_EXPIRES_AT",
     "INVALID_NAME",
     "INVALID_ROLE_SLUG",
@@ -134,9 +145,12 @@ __all__ = [
 
 # --- error codes ---------------------------------------------------------------------
 CONFLICT: Final = "conflict"
+#: ``tenant_settings.currency`` is frozen once the shop has money history (BF1).
+CURRENCY_LOCKED: Final = "currency_locked"
 EXPIRES_AT_NOT_IN_FUTURE: Final = "expires_at_not_in_future"
 GLOBAL_PERMISSION_TENANT_OVERRIDE: Final = "global_permission_tenant_override"
 MODERATOR_HAS_GLOBAL_ACCESS: Final = "moderator_has_global_access"
+INVALID_CURRENCY: Final = "invalid_currency"
 INVALID_EXPIRES_AT: Final = "invalid_expires_at"
 INVALID_NAME: Final = "invalid_name"
 INVALID_ROLE_SLUG: Final = "invalid_role_slug"
@@ -170,8 +184,10 @@ TENANT_SETTINGS_FIELDS: Final[Mapping[str, str]] = {
     "is_buy_enabled": "bool",
     "is_refill_enabled": "bool",
     "is_referral_enabled": "bool",
+    "is_captcha_enabled": "bool",
     "is_notifications_enabled": "bool",
     "default_language_code": "language",
+    "currency": "currency",
     "support_chat_id": "chat",
     "news_chat_id": "chat",
 }
@@ -310,7 +326,11 @@ def validate_expires_at(expires_at: datetime | None, now: datetime) -> None:
 
 
 def validate_tenant_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
-    """Known fields with the right types; language existence is checked by the service."""
+    """Known fields with the right types; language existence is checked by the service.
+
+    ``currency`` (BF1) must be one of :data:`~app.modules.iam.models.SHOP_CURRENCIES`;
+    anything else (``None`` included) is ``invalid_currency``.
+    """
     unknown = sorted(set(changes) - set(TENANT_SETTINGS_FIELDS))
     if unknown:
         raise ValidationError(f"Unknown settings: {unknown}", code=INVALID_SETTINGS)
@@ -326,6 +346,10 @@ def validate_tenant_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
                 and value != 0
                 and -_BIGINT_MAX < value < _BIGINT_MAX
             )
+        elif kind == "currency":
+            ok = isinstance(value, str) and value in SHOP_CURRENCIES
+            if not ok:
+                raise ValidationError(f"Unknown currency {value!r}", code=INVALID_CURRENCY)
         else:
             ok = value is None or (isinstance(value, str) and bool(value))
         if not ok:
@@ -367,6 +391,49 @@ def _jsonable(value: Any) -> Any:
 # --- base -----------------------------------------------------------------------------
 
 
+#: Audit actions that are tenant log events (milestone III, stream ``ops``) -> (event type,
+#: action verb). Tenant / self-service / log-channel actions are deliberately NOT mapped.
+_LOG_EVENTS: Final[Mapping[str, tuple[TenantLogEventType, str]]] = {
+    "iam.tenant.settings_update": (TenantLogEventType.SETTINGS_CHANGE, "update"),
+    "iam.user.create": (TenantLogEventType.STAFF_CHANGE, "add"),
+    "iam.user.activate": (TenantLogEventType.STAFF_CHANGE, "activate"),
+    "iam.user.deactivate": (TenantLogEventType.STAFF_CHANGE, "disable"),
+    "iam.user.delete": (TenantLogEventType.STAFF_CHANGE, "remove"),
+    "iam.user.restore": (TenantLogEventType.STAFF_CHANGE, "restore"),
+    "iam.moderator.assign": (TenantLogEventType.STAFF_CHANGE, "assign_moderator"),
+    "iam.moderator.unassign": (TenantLogEventType.STAFF_CHANGE, "unassign_moderator"),
+    "iam.role.create": (TenantLogEventType.ROLE_CHANGE, "create"),
+    "iam.role.rename": (TenantLogEventType.ROLE_CHANGE, "rename"),
+    "iam.role.change_slug": (TenantLogEventType.ROLE_CHANGE, "change_slug"),
+    "iam.role.activate": (TenantLogEventType.ROLE_CHANGE, "activate"),
+    "iam.role.deactivate": (TenantLogEventType.ROLE_CHANGE, "deactivate"),
+    "iam.role.delete": (TenantLogEventType.ROLE_CHANGE, "delete"),
+    "iam.role.set_permissions": (TenantLogEventType.ROLE_CHANGE, "set_permissions"),
+    "iam.user_role.assign": (TenantLogEventType.ROLE_CHANGE, "assign_role"),
+    "iam.user_role.revoke": (TenantLogEventType.ROLE_CHANGE, "revoke_role"),
+    "iam.override.upsert": (TenantLogEventType.ROLE_CHANGE, "upsert_override"),
+    "iam.override.remove": (TenantLogEventType.ROLE_CHANGE, "remove_override"),
+}
+
+
+def _role_log_details(
+    verb: str, before: Mapping[str, Any] | None, after: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Compact changed fields of a ``role_change`` (no state dumps)."""
+    prev, nxt = before or {}, after or {}
+    if verb == "set_permissions":
+        granted, revoked = set(nxt.get("permissions") or ()), set(prev.get("permissions") or ())
+        return {"granted": sorted(granted - revoked), "revoked": sorted(revoked - granted)}
+    if verb == "create":
+        return {"permissions": sorted(nxt.get("permissions") or ())}
+    if verb in ("rename", "change_slug", "activate", "deactivate"):
+        key = {"rename": "name", "change_slug": "slug"}.get(verb, "is_active")
+        return {key: nxt.get(key)}
+    if verb in ("assign_role", "revoke_role"):
+        return {"role": (nxt or prev).get("role")}
+    return {k: v for k, v in (nxt or prev).items() if k != "concurrent_update"}
+
+
 class _AdminService:
     """Shared plumbing: authorization, audit, transaction, invalidation after commit.
 
@@ -384,6 +451,7 @@ class _AdminService:
         clock: Callable[[], datetime] = _utcnow,
         invalidation_failures: CacheInvalidationFailures = iam_cache_invalidation_failures_total,
         on_language_change: Callable[[], Awaitable[None]] | None = None,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self._session = session
         self._permissions = permissions
@@ -392,6 +460,8 @@ class _AdminService:
         self._clock = clock
         self._failures = invalidation_failures
         self._on_language_change = on_language_change
+        #: Tenant log source (milestone III, stream ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
         self._noop = False
         #: Result of the last mutating call: ``False`` -> Redis did not confirm the
         #: invalidation (change stored, stale permissions possible until the TTL).
@@ -449,7 +519,9 @@ class _AdminService:
         tenant_id: UUID | None = None,
         before: Mapping[str, Any] | None = None,
         after: Mapping[str, Any] | None = None,
+        log_tenants: list[UUID] | None = None,
     ) -> None:
+        payload = {"before": _jsonable(before), "after": _jsonable(after)}
         await self._audit_logger.record(
             self._session,
             AuditEvent(
@@ -459,10 +531,135 @@ class _AdminService:
                 actor_id=actor_telegram_id,
                 entity_type=entity_type,
                 entity_id=entity_id,
-                payload={"before": _jsonable(before), "after": _jsonable(after)},
+                payload=payload,
                 result="success",
             ),
         )
+        # Tenant log hook: ONLY the mapped audit actions (see ``_LOG_EVENTS``) become events.
+        mapped = _LOG_EVENTS.get(action)
+        if mapped is None or self._tenant_log is None or entity_id is None:
+            return
+        await self._publish_log(
+            *mapped,
+            actor_telegram_id=actor_telegram_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            tenant_id=tenant_id,
+            before=payload["before"],
+            after=payload["after"],
+            log_tenants=log_tenants,
+        )
+
+    async def _log_tenants(
+        self, entity_type: str, entity_id: UUID, tenant_id: UUID | None
+    ) -> list[UUID]:
+        """Shops a logged action belongs to: the audit tenant, else (staff / role definitions
+        are global) every shop the affected staff member is assigned to via ``tenant_moderators``
+        (a role: the shops of the staff holding it). No shop -> no event: there is no
+        platform-wide log channel.
+        """
+        if tenant_id is not None:
+            return [tenant_id]
+        if entity_type == "user":
+            rows = await self._session.scalars(
+                select(TenantModerator.tenant_id)
+                .join(Tenant, Tenant.id == TenantModerator.tenant_id)
+                .where(TenantModerator.user_id == entity_id, Tenant.is_deleted.is_(False))
+                .distinct()
+            )
+        elif entity_type == "role":
+            rows = await self._session.scalars(
+                select(TenantModerator.tenant_id)
+                .join(UserRole, UserRole.user_id == TenantModerator.user_id)
+                .join(Tenant, Tenant.id == TenantModerator.tenant_id)
+                .where(UserRole.role_id == entity_id, Tenant.is_deleted.is_(False))
+                .distinct()
+            )
+        else:
+            return []
+        return list(rows)
+
+    async def _log_person(self, *, user_id: UUID | None, telegram_id: int | None) -> str:
+        """``@username`` / ``id <telegram_id>`` of a staff user (by id or Telegram id)."""
+        stmt = select(User.telegram_user_name, User.telegram_user_id)
+        if user_id is not None:
+            stmt = stmt.where(User.id == user_id)
+        else:
+            stmt = stmt.where(User.telegram_user_id == telegram_id)
+        row = (await self._session.execute(stmt)).one_or_none()
+        return log_display(
+            username=row[0] if row is not None else None,
+            telegram_id=row[1] if row is not None else telegram_id,
+        )
+
+    async def _publish_log(
+        self,
+        event_type: TenantLogEventType,
+        verb: str,
+        *,
+        actor_telegram_id: int,
+        entity_type: str,
+        entity_id: UUID,
+        tenant_id: UUID | None,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+        log_tenants: list[UUID] | None = None,
+    ) -> None:
+        """Append ``settings_change`` / ``role_change`` / ``staff_change`` to ``tenant.logs``
+        inside the caller's transaction; one event per affected shop (unique key each).
+        """
+        if self._tenant_log is None:
+            return
+        # A2 (fix-plan 1): ``iam.user.delete`` removes the ``tenant_moderators`` rows BEFORE the
+        # audit - such callers resolve the shops first and pass them in.
+        tenants = (
+            log_tenants
+            if log_tenants is not None
+            else await self._log_tenants(entity_type, entity_id, tenant_id)
+        )
+        if not tenants:
+            return
+        actor_display = await self._log_person(telegram_id=actor_telegram_id, user_id=None)
+        state: Mapping[str, Any] = after if after is not None else (before or {})
+        if event_type is TenantLogEventType.SETTINGS_CHANGE:
+            payload: dict[str, Any] = {
+                "changes": {
+                    key: {"before": (before or {}).get(key), "after": value}
+                    for key, value in (after or {}).items()
+                },
+                "actor_display": actor_display,
+            }
+        elif event_type is TenantLogEventType.STAFF_CHANGE:
+            payload = {
+                "action": verb,
+                "staff_display": await self._log_person(user_id=entity_id, telegram_id=None),
+                "details": {k: v for k, v in state.items() if k != "timezone"},
+                "actor_display": actor_display,
+            }
+        else:
+            title = str(entity_id)
+            if entity_type == "role":
+                name = await self._session.scalar(select(Role.name).where(Role.id == entity_id))
+                if name:
+                    title = str(name)
+            else:
+                title = await self._log_person(user_id=entity_id, telegram_id=None) or title
+            payload = {
+                "action": verb,
+                "entity_type": entity_type,
+                "entity_title": title,
+                "details": _role_log_details(verb, before, after),
+                "actor_display": actor_display,
+            }
+        for log_tenant in tenants:
+            await self._tenant_log.publish(
+                self._session,
+                tenant_id=log_tenant,
+                stream=LogStream.OPS,
+                event_type=event_type,
+                payload=payload,
+                idempotency_key=unique_log_key(event_type),
+            )
 
     def _ensure_clean_session(self) -> None:
         for name in ("new", "dirty", "deleted"):
@@ -733,10 +930,48 @@ class TenantAdminService(_AdminService):
         await self._invalidate(everything=True)
         return tenant
 
+    async def set_requires_moderation(
+        self, actor_telegram_id: int, tenant_id: UUID, enabled: bool
+    ) -> Tenant:
+        """Shop-level moderation flag (``tenants.requires_moderation``); ``tenants.manage``.
+
+        The effective moderation is global OR this flag: a global True cannot be turned
+        off here (the UI shows a forced-on indicator). Audit ``settings_change``."""
+        async with self._transaction():
+            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            if not isinstance(enabled, bool):
+                raise ValidationError("enabled must be bool", code=INVALID_SETTINGS)
+            tenant = await self._live_tenant(tenant_id, for_update=True)
+            if tenant.requires_moderation == enabled:
+                raise _NoChange
+            before = tenant.requires_moderation
+            tenant.requires_moderation = enabled
+            await self._session.flush()
+            await self._audit(
+                actor_telegram_id,
+                "settings_change",
+                entity_type="tenant",
+                entity_id=tenant.id,
+                tenant_id=tenant_id,
+                before={"requires_moderation": before},
+                after={"requires_moderation": enabled},
+            )
+        return tenant
+
     async def update_settings(
         self, actor_telegram_id: int, tenant_id: UUID, changes: Mapping[str, Any]
     ) -> TenantSettings:
-        """Flags, ``default_language_code`` (live language or ``None``) and chat ids."""
+        """Flags, ``default_language_code`` (live language or ``None``), ``currency`` and
+        chat ids.
+
+        ``currency`` (BF1): the same value is a no-op; a change is refused with
+        :data:`CURRENCY_LOCKED` while the shop has at least one payment, order or balance
+        transaction (soft-deleted rows included). The change is audited like every other
+        field (``before`` / ``after`` carry the ``currency`` key). Serialization (fix-wave A1):
+        the settings row is locked ``FOR UPDATE`` here and money transactions read the
+        currency ``FOR SHARE`` (``billing.currency_lock``), so a payment / ledger write and
+        a currency change serialize on the row.
+        """
         async with self._transaction():
             await self._authorize(actor_telegram_id, TENANTS_MANAGE)
             values = validate_tenant_settings(changes)
@@ -747,6 +982,11 @@ class TenantAdminService(_AdminService):
             values = {k: v for k, v in values.items() if getattr(settings, k) != v}
             if not values:
                 raise _NoChange
+            if "currency" in values and await self._repo.tenant_has_money_history(tenant_id):
+                raise ValidationError(
+                    "Currency is locked: the shop has payments, orders or balance transactions",
+                    code=CURRENCY_LOCKED,
+                )
             code = values.get("default_language_code")
             if code is not None and not await self._repo.language_is_live(code):
                 raise ValidationError(f"Unknown language {code!r}", code=LANGUAGE_NOT_FOUND)
@@ -914,6 +1154,8 @@ class UserAdminService(_AdminService):
             ensure_not_self(actor, user)
             ensure_superuser_protected(actor, user)
             before = _user_state(user)
+            # A2: the shops are resolved BEFORE the assignments are physically removed.
+            log_tenants = await self._log_tenants("user", user.id, None)
             removed = await self._repo.delete_user_assignments(user.id)
             await BaseRepository(self._session, User).soft_delete(user)
             await self._audit(
@@ -923,6 +1165,7 @@ class UserAdminService(_AdminService):
                 entity_id=user.id,
                 before=before,
                 after={**_user_state(user), "removed": removed},
+                log_tenants=log_tenants,
             )
         await self._invalidate([telegram_user_id])
 

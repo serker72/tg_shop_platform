@@ -11,12 +11,16 @@ ARG URGENTRY_COMMIT=9df72c5115458a00b3fba2cac189d2f458d24470
 ARG URGENTRY_BUILD_TAGS=netgo,osusergo
 # Go module sources. proxy.golang.org redirects zip downloads to storage.googleapis.com, which
 # hangs or answers 403 "not available in your location" in some regions. goproxy.cn goes first,
-# "," moves on to the next source on 404/410 only, then direct VCS (same mirrors as
-# ops/observability/caddy/Dockerfile). Checksums stay verified: GOSUMDB=sum.golang.org.
-# Never set GOSUMDB=off / GONOSUMDB here.
-ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
+# "|" moves on to the next source on ANY error (network errors/timeouts too), then direct VCS
+# (same mirrors as ops/observability/caddy/Dockerfile). Checksums stay verified:
+# GOSUMDB=sum.golang.org. Never set GOSUMDB=off / GONOSUMDB here.
+ARG GOPROXY=https://goproxy.cn|https://proxy.golang.org|direct
 ARG GOSUMDB=sum.golang.org
 ENV GOPROXY=${GOPROXY} GOSUMDB=${GOSUMDB}
+# Soft memory limit of the Go toolchain (build OOM protection on small hosts); override with
+# --build-arg GO_BUILD_MEMLIMIT=... if needed.
+ARG GO_BUILD_MEMLIMIT=512MiB
+ENV GOMEMLIMIT=${GO_BUILD_MEMLIMIT}
 RUN apk add --no-cache git
 WORKDIR /build
 RUN git clone --depth 1 --branch "${URGENTRY_VERSION}" https://github.com/urgentry/urgentry.git . \

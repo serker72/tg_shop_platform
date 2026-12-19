@@ -10,6 +10,7 @@ from app.modules.iam.service import PermissionService
 from app.modules.mailings.publisher import MailingPublisher
 from app.modules.mailings.service import MailingService
 from app.shared_kernel.domain.storage import StorageService
+from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
 
 
 class MailingsProvider(Provider):
@@ -26,9 +27,14 @@ class MailingsProvider(Provider):
         permissions: PermissionService,
         publisher: MailingPublisher,
         storage: StorageService,
+        outbox_broker: OutboxBroker,
     ) -> MailingService:
         return MailingService(
-            session, permissions=permissions, publisher=publisher, storage=storage
+            session,
+            permissions=permissions,
+            publisher=publisher,
+            storage=storage,
+            tenant_log=TenantLogPublisher(outbox_broker),
         )
 
 

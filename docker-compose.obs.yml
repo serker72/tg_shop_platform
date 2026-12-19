@@ -210,10 +210,11 @@ services:
       context: ./ops/observability/urgentry
       args:
         # Go module mirrors (see .env.example: URGENTRY_BUILD_GOPROXY/GOSUMDB)
-        GOPROXY: ${URGENTRY_BUILD_GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}
+        GOPROXY: ${URGENTRY_BUILD_GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}
         GOSUMDB: ${URGENTRY_BUILD_GOSUMDB:-sum.golang.org}
     image: ${PROJECT_NAME:-tg_shop_platform}-obs-urgentry:v0.2.11
-    pull_policy: build
+    # Local image: never pull; a missing image is auto-built by compose (make obs-build builds it).
+    pull_policy: never
     restart: unless-stopped
     logging: *logging
     environment:
@@ -315,7 +316,8 @@ services:
         GOPROXY: ${CADDY_BUILD_GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}
         GOSUMDB: ${CADDY_BUILD_GOSUMDB:-sum.golang.org}
     image: ${PROJECT_NAME:-tg_shop_platform}-obs-caddy:2.10.2-crowdsec-v0.13.0
-    pull_policy: build
+    # Local image: never pull; a missing image is auto-built by compose (make obs-build builds it).
+    pull_policy: never
     restart: unless-stopped
     logging: *logging
     environment:

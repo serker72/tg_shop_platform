@@ -190,6 +190,21 @@ async def test_launch_freezes_pending_and_is_idempotent(
 
 
 @pytest.mark.req("R-II.19")
+@pytest.mark.parametrize("flag", ["is_active", "is_deleted"])
+async def test_create_mailing_rejects_inactive_or_deleted_creator(
+    session: AsyncSession, engine: AsyncEngine, flag: str
+) -> None:
+    """F3: a deactivated/soft-deleted user no longer resolves as the mailing creator."""
+    env = await _setup(session)
+    setattr(env.user, flag, flag == "is_deleted")
+    await session.flush()
+    service = _service(session, engine)
+    with pytest.raises(EntityNotFoundError) as exc:
+        await service.create_mailing(ACTOR, env.tenant.id, text="Hello", bot_id=env.bot.id)
+    assert exc.value.code == "user_not_found"
+
+
+@pytest.mark.req("R-II.19")
 async def test_snapshot_survives_template_deletion(
     session: AsyncSession, engine: AsyncEngine
 ) -> None:

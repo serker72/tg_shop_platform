@@ -100,7 +100,9 @@ def test_rbac_stock_permissions_migration_ring(scratch_db: tuple[str, Query]) ->
     assert query(CUSTOM_SLUGS) == [("products.edit",)]  # manual stock.manage link is gone
     assert query(COUNTS) == BEFORE
 
-    run_alembic(url, command.upgrade, "head")
+    # Re-upgrade to THIS revision (not head): later revisions (stock_view_own) add
+    # more system-role links, the historical AFTER counts belong to 20261214_1200.
+    run_alembic(url, command.upgrade, REVISION)
     assert query(LINKS) == EXPECTED_LINKS  # system roles only: no new slugs for shop_custom
     assert query(CUSTOM_SLUGS) == [("products.edit",)]  # re-upgrade does not re-grant
     assert query(COUNTS) == AFTER

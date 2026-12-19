@@ -149,6 +149,8 @@ def _settings() -> Any:
         ),
         observability=SimpleNamespace(heartbeat_ttl_seconds=30),
         proxy=SimpleNamespace(proxy_quarantine_days=7),
+        billing=SimpleNamespace(invoice_poll_seconds=60),
+        orders=SimpleNamespace(redelivery_poll_seconds=300),
     )
 
 
@@ -178,6 +180,7 @@ async def test_rehabilitate_subscriber_via_broker(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("production", [False, True])
+@pytest.mark.req("R-III.7")
 async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch: pytest.MonkeyPatch, production: bool
 ) -> None:
@@ -208,7 +211,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         task = None
 
         def __init__(self, **kwargs: Any) -> None:
-            assert calls == ["topology", "mailing_topology", "mailing_consumer"]
+            assert calls == [
+                "topology",
+                "mailing_topology",
+                "mailing_consumer",
+                "billing_topology",
+                "billing_consumer",
+                "tenant_log_topology",
+                "tenant_log_consumer",
+            ]
 
         async def start(self) -> None:
             calls.append("relay_start")
@@ -223,6 +234,34 @@ async def test_scheduler_component_runs_without_runtime_adapter(
     monkeypatch.setattr(component_mod, "register_bot_command_consumer", unexpected)
     monkeypatch.setattr(component_mod, "declare_mailing_topology", declare_mailings)
     monkeypatch.setattr(component_mod, "register_mailing_consumer", register_mailings)
+
+    async def declare_billing(*args: Any) -> None:
+        calls.append("billing_topology")
+
+    def register_billing(*args: Any, **kwargs: Any) -> None:
+        calls.append("billing_consumer")
+
+    monkeypatch.setattr(component_mod, "declare_billing_topology", declare_billing)
+
+    async def declare_tenant_logs(*args: Any) -> None:
+        calls.append("tenant_log_topology")
+
+    monkeypatch.setattr(component_mod, "declare_tenant_log_topology", declare_tenant_logs)
+    monkeypatch.setattr(component_mod, "register_billing_consumer", register_billing)
+
+    # A7/B9 + D1 (fix-plan 3): the shutdown order - ``broker.stop()`` (in-flight deliveries)
+    # BEFORE ``aclose`` of the log bot session, the latter exactly once.
+    shutdown: list[str] = []
+
+    async def aclose() -> None:
+        shutdown.append("aclose")
+
+    def register_tenant_logs(*args: Any, **kwargs: Any) -> Any:
+        # W3: the tenant.logs consumer is registered right after its topology, before the relay.
+        calls.append("tenant_log_consumer")
+        return SimpleNamespace(aclose=aclose)  # A7/B9: closed on shutdown
+
+    monkeypatch.setattr(component_mod, "register_tenant_log_consumer", register_tenant_logs)
     monkeypatch.setattr(component_mod, "SharedOutboxRelay", Relay)
 
     class Container:
@@ -256,6 +295,15 @@ async def test_scheduler_component_runs_without_runtime_adapter(
 
     killer = sigterm_when(started)
     async with TestRabbitBroker(broker):
+        # ``TestRabbitBroker`` replaces ``broker.stop`` with a mock: wrap THAT one (the component
+        # calls it through ``broker.__aexit__``) to record the shutdown order.
+        patched_stop = broker.stop
+
+        async def stop_spy(*args: Any, **kwargs: Any) -> Any:
+            shutdown.append("stop")
+            return await patched_stop(*args, **kwargs)
+
+        monkeypatch.setattr(broker, "stop", stop_spy)
         with capture_logs() as logs:
             code = await asyncio.wait_for(
                 serve_components(ctx, [component_mod.scheduler_component]), timeout=WAIT_TIMEOUT
@@ -268,10 +316,16 @@ async def test_scheduler_component_runs_without_runtime_adapter(
         "topology",
         "mailing_topology",
         "mailing_consumer",
+        "billing_topology",
+        "billing_consumer",
+        "tenant_log_topology",
+        "tenant_log_consumer",
         "relay_start",
         "relay_stop",
     ]
     assert ctx.supervisor.failed == []
+    assert shutdown.count("aclose") == 1  # A7/B9: the log bot session is closed once
+    assert shutdown.index("stop") < shutdown.index("aclose")  # D1: in-flight drained first
     assert (
         metrics.registry.get_sample_value(
             "scheduler_runs_total", {"task": "proxy.rehabilitate", "result": "published"}

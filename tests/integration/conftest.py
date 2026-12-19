@@ -19,6 +19,7 @@ connecting and verifies ``current_database()`` after connecting (see ``_guards``
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
@@ -30,9 +31,11 @@ from typing import Any, cast
 
 import psycopg
 import pytest
+import structlog
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Table, make_url, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -64,6 +67,26 @@ __all__ = [
 #: Tables ``clean_db`` never truncates: Alembic bookkeeping and the ``system_settings``
 #: singleton row inserted by the migration (TRUNCATE would delete it for good).
 CLEAN_DB_PRESERVED_TABLES: frozenset[str] = frozenset({"alembic_version", "system_settings"})
+
+#: Bounded attempts of the ``clean_db`` teardown transaction on transient lock contention.
+CLEAN_DB_TEARDOWN_ATTEMPTS = 3
+#: SQLSTATEs retried by the teardown: ``40P01`` deadlock_detected (PostgreSQL already
+#: rolled the victim transaction back) and ``55P03`` lock_not_available (our lock_timeout).
+_TEARDOWN_RETRY_SQLSTATES = frozenset({"40P01", "55P03"})
+
+_log = structlog.get_logger(__name__)
+
+
+def _error_sqlstate(error: DBAPIError) -> str | None:
+    """SQLSTATE of the wrapped driver error (asyncpg/psycopg expose ``sqlstate``)."""
+    orig = error.orig
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
+
+def _log_teardown_retry(attempt: int, sqlstate: str | None) -> None:
+    """W5-fix B8: the retry warning, extracted so a unit test can assert it (capsys)."""
+    _log.warning("clean_db_teardown_retry", attempt=attempt, sqlstate=sqlstate)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = ROOT / "alembic.ini"
@@ -238,6 +261,17 @@ async def clean_db(
     truncates all its partitions as well, so pg_partman children need no separate handling.
     Tables created by the test itself are the test's responsibility. No model tables ->
     no-op.
+
+    The teardown transaction is retried up to :data:`CLEAN_DB_TEARDOWN_ATTEMPTS` times on
+    ``40P01``/``55P03``. Root cause of the rare flaky ``DeadlockDetected``: the test stack
+    runs the pg_partman background worker on the test database (``pg_partman_bgw.dbname``,
+    hourly ``run_maintenance``), which takes ACCESS EXCLUSIVE on the partitioned parents
+    (``audit_logs``, ``user_activity``) while creating partitions, in ``part_config`` order.
+    ``TRUNCATE`` locks the same parents in ``Base.metadata`` order, so the two multi-table
+    lock sequences can rarely form a cycle; PostgreSQL then aborts one of them. Retrying is
+    safe and deterministic: the deadlock victim's transaction is already rolled back by
+    PostgreSQL, and TRUNCATE + reseed (``ON CONFLICT DO NOTHING`` / ``SET DEFAULT``) is
+    idempotent; the hourly maintenance finishes in milliseconds, so the next attempt passes.
     """
     assert_clean_db_compatible(request.fixturenames)
     yield engine
@@ -251,13 +285,22 @@ async def clean_db(
         return
     preparer = engine.dialect.identifier_preparer
     names = ", ".join(preparer.format_table(table) for table in tables)
-    async with engine.begin() as connection:
-        await connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        await connection.execute(text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
-        await connection.execute(text(reset_system_settings_sql()))
-        await connection.execute(text(reseed_languages_sql()))
-        for statement in reseed_rbac_sql():
-            await connection.execute(text(statement))
+    for attempt in range(1, CLEAN_DB_TEARDOWN_ATTEMPTS + 1):
+        try:
+            async with engine.begin() as connection:
+                await connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+                await connection.execute(text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
+                await connection.execute(text(reset_system_settings_sql()))
+                await connection.execute(text(reseed_languages_sql()))
+                for statement in reseed_rbac_sql():
+                    await connection.execute(text(statement))
+            break
+        except DBAPIError as error:
+            retryable = _error_sqlstate(error) in _TEARDOWN_RETRY_SQLSTATES
+            if attempt >= CLEAN_DB_TEARDOWN_ATTEMPTS or not retryable:
+                raise
+            _log_teardown_retry(attempt, _error_sqlstate(error))
+            await asyncio.sleep(0.2 * attempt)
 
 
 def reseed_languages_sql() -> str:
@@ -343,6 +386,14 @@ def run_alembic(url: str, action: Callable[[Config, str], None], revision: str) 
 
 #: Keys owned by the permission cache - the only keys the fixture ever touches.
 REDIS_TEST_KEY_PATTERN = "user:*"
+#: One-shot purchase confirmation tokens (task-08) - cleaned before/after each test.
+PURCHASE_CONFIRM_KEY_PATTERN = "purchase:confirm:*"
+TOPUP_INPUT_KEY_PATTERN = "topup:input:*"
+#: Binance txid-input markers and cross-worker top-up guards (task-01b fix-1).
+TOPUP_TXID_KEY_PATTERN = "topup:txid:*"
+TOPUP_INFLIGHT_KEY_PATTERN = "topup:inflight:*"
+#: Anti-starvation skip markers of orders.redeliver (task-10 fix-2, W5 п.16а).
+REDELIVERY_SKIP_KEY_PATTERN = "order:redeliver:skip:*"
 #: Redis database reserved for tests; ``ops/scripts/env_test.sh`` writes ``REDIS_DB`` = 15.
 REDIS_TEST_DB = 15
 
@@ -353,7 +404,15 @@ async def _drop_permission_keys(client: Any) -> None:
 
     keys = [
         key
-        for pattern in (REDIS_TEST_KEY_PATTERN, SETTINGS_KEY_PATTERN)
+        for pattern in (
+            REDIS_TEST_KEY_PATTERN,
+            SETTINGS_KEY_PATTERN,
+            PURCHASE_CONFIRM_KEY_PATTERN,
+            TOPUP_INPUT_KEY_PATTERN,
+            TOPUP_TXID_KEY_PATTERN,
+            TOPUP_INFLIGHT_KEY_PATTERN,
+            REDELIVERY_SKIP_KEY_PATTERN,
+        )
         async for key in client.scan_iter(match=pattern, count=500)
     ]
     keys.append(GLOBAL_GENERATION_KEY.encode())
@@ -368,8 +427,10 @@ async def redis_client(settings: Settings) -> AsyncIterator[Any]:
     Guards before any connection: ``PROJECT_ENVIRONMENT=test`` + ``*_test`` database (same
     rule as PostgreSQL) and ``REDIS_DB`` equal to the test database number
     (:data:`REDIS_TEST_DB`, written by ``ops/scripts/env_test.sh``) - the dev cache is never
-    touched. Only the cache keys (``user:*``, ``perms:gen``, ``settings:*``) are removed, before and
-    after the test; no ``FLUSHDB`` / ``FLUSHALL``.
+    touched. Only the cache keys (``user:*``, ``perms:gen``, ``settings:*``,
+    ``purchase:confirm:*``, ``topup:input:*`` / ``topup:txid:*`` / ``topup:inflight:*``,
+    ``order:redeliver:skip:*``) are removed, before and after the test;
+    no ``FLUSHDB`` / ``FLUSHALL``.
     """
     from redis.exceptions import RedisError
 

@@ -542,3 +542,46 @@ async def test_activity_query_explain_uses_bounded_query(session: AsyncSession) 
     filter.bot_id = 987654
     indexed = await repository.explain(filter, scope=ActivityScope(frozenset(), all_tenants=True))
     assert "Index Cond" in repr(indexed) and "telegram_bot_id" in repr(indexed)
+
+
+async def test_activity_result_filter_exact_presence_and_export(
+    session: AsyncSession, tmp_path: Path
+) -> None:
+    """BF2 P4: exact result values, presence filters; the export keeps ``result=``."""
+    repo = ActivityQueryRepository(session)
+    now = datetime.now(UTC)
+    session.add_all(
+        UserActivity(
+            created_at=now - timedelta(seconds=1),
+            telegram_bot_id=9301,
+            telegram_user_id=1,
+            action_type="command",
+            result=result,
+        )
+        for result in (None, "captcha", "maintenance")
+    )
+    await session.flush()
+    scope = ActivityScope(frozenset(), all_tenants=True)
+    bounds: dict[str, Any] = {
+        "start_at": now - timedelta(minutes=1),
+        "end_at": now + timedelta(minutes=1),
+    }
+
+    async def total(**extra: Any) -> int:
+        return (await repo.search(ActivityFilter(**bounds, **extra), "newest", scope=scope)).total
+
+    assert await total() == 3
+    assert await total(result="captcha") == 1
+    assert await total(result="maintenance") == 1
+    assert await total(result_present=True) == 2
+    assert await total(result_present=False) == 1
+    exported = await export_txt(
+        ActivityFilter(**bounds, result="captcha"),
+        repository=repo,
+        logs_dir=tmp_path,
+        scope=scope,
+        timezone="UTC",
+    )
+    body = exported.read_text(encoding="utf-8")
+    assert body.count("result=captcha") == 1
+    assert "result=maintenance" not in body

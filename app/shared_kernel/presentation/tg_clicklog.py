@@ -2,8 +2,10 @@
 
 Used by the Master Bot (``app/entrypoints/master_bot/middlewares.py``) and the client bot
 (``app/modules/storefront/presentation/tg_client/middlewares.py``): the update description
-never carries free user text, the maintenance flag/result keys are the same for every bot.
-``send_stub`` raises Telegram API errors as is - callers decide their own best-effort policy.
+never carries free user text, the maintenance flag/result keys are the same for every bot,
+captcha button presses are masked (``sf:captcha:*`` / button ``*``: neither the one-shot token
+nor the pressed number reach the click-log). ``send_stub`` raises Telegram API errors as is -
+callers decide their own best-effort policy.
 """
 
 from __future__ import annotations
@@ -14,12 +16,20 @@ from aiogram import Bot
 from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
 __all__ = [
+    "CAPTCHA_CALLBACK_MASK",
     "MAINTENANCE_BLOCKED_KEY",
     "MAINTENANCE_RESULT",
     "TEXT_MARKER",
     "describe_update",
     "send_stub",
 ]
+
+#: ``callback_data`` of the first-/start captcha buttons (``sf:captcha:<one-shot token>``) -
+#: never stored raw: both the token and the pressed number stay out of the click-log.
+CAPTCHA_CALLBACK_PREFIX: Final = "sf:captcha:"
+CAPTCHA_CALLBACK_MASK: Final = "sf:captcha:*"
+#: ``button`` of a masked captcha press (the pressed number is not recorded either).
+CAPTCHA_BUTTON_MASK: Final = "*"
 
 #: ``data`` flag set by a maintenance middleware when it blocked the update.
 MAINTENANCE_BLOCKED_KEY: Final = "maintenance_blocked"
@@ -65,6 +75,8 @@ def describe_update(update: Update) -> tuple[str, str | None, str | None]:
     """
     if update.callback_query is not None:
         cb = update.callback_query
+        if cb.data is not None and cb.data.startswith(CAPTCHA_CALLBACK_PREFIX):
+            return "callback", CAPTCHA_CALLBACK_MASK, CAPTCHA_BUTTON_MASK
         button = _callback_button(cb)
         if button is None:
             button = (cb.data or "")[:32] or None

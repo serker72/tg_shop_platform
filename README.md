@@ -41,7 +41,7 @@
 | Production VPS 2 (наблюдаемость) | 2 / 4 | 2 ГБ + swap 2 ГБ / 4 ГБ | 30 / 80+ ГБ SSD |
 
 Значения — старт / рекомендуемо; это оценка по замеру в простое, без нагрузочного теста.
-Сумма `mem_limit` (VPS 1 ≈ 5.1–5.6 ГБ, VPS 2 ≈ 3.1 ГБ, Staging ≈ 8.2 ГБ) — потолки с overcommit:
+Сумма `mem_limit` (VPS 1 ≈ 5.8–6.7 ГБ, VPS 2 ≈ 3.1 ГБ, Staging ≈ 9.0 ГБ) — потолки с overcommit:
 она может превышать RAM, запас дают swap и неодновременные пики.
 Подробнее — [docs/ops/requirements.md](docs/ops/requirements.md).
 
@@ -111,8 +111,8 @@ install -d -o tgshop -g tgshop /opt/tg_shop_platform /opt/tg_shop_platform_data 
    ([docs/ops/git-workflow.md](docs/ops/git-workflow.md)), теги сдачи `v…` —
    [docs/ops/versioning.md](docs/ops/versioning.md).
 
-   Без тега майлстоуна сборка образа (`make up`/`make agent-up`) падает — см.
-   [docs/ops/versioning.md](docs/ops/versioning.md).
+   Без тега майлстоуна сборка образа (`make build`/`make agent-build`, а также `make up BUILD=1`)
+   падает — см. [docs/ops/versioning.md](docs/ops/versioning.md).
 
 3. **Создать `.env`:**
 
@@ -164,28 +164,39 @@ install -d -o tgshop -g tgshop /opt/tg_shop_platform /opt/tg_shop_platform_data 
 6. **Стек мониторинга:**
 
    ```bash
+   make obs-build
    make obs-up
    ```
 
    Поднимает Loki, Prometheus, Alertmanager, Grafana, Tempo, urgentry, Caddy, CrowdSec, создаёт сеть
    `<PROJECT_NAME>_obs_default`, администратора urgentry и записывает в `.env` `SENTRY_DSN`.
+   Собственные образы (urgentry, Caddy) собирает `make obs-build` (прод-порядок: сборка до
+   запуска); при отсутствии образа compose автособерёт его при запуске (последовательно,
+   `COMPOSE_PARALLEL_LIMIT=1`). В dev допустимо `make obs-up BUILD=1` (пересборка при запуске).
 
 7. **Приложение + агент сбора:**
 
    ```bash
+   make agent-build   # сборка образов основного стека (прод-порядок: сборка отдельно от запуска)
    make agent-up
    make superuser TG_ID=<ваш Telegram id>   # первый суперпользователь (вход в Master Bot)
    ```
 
-   Собирает образ, поднимает основной стек и Alloy (профиль `observability`), подключает их к
-   сети мониторинга и вызывает `make ready`. Отдельный `make up` не нужен. Если `make ready` падает
+   `make agent-build` собирает все образы основного стека (включая docker-events) с версией;
+   `make agent-up` поднимает основной стек и Alloy (профиль `observability`) без пересборки,
+   подключает их к сети мониторинга и вызывает `make ready`. Отдельный `make up` не нужен.
+   В dev можно одним шагом: `make agent-up BUILD=1` (пересборка при запуске). Если образа нет,
+   compose автособерёт его при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`), но на
+   проде сначала выполняйте сборку. **Внимание:** автосборка при plain `make up`/`agent-up`
+   (без `BUILD=1`) не экспортирует `APP_*` — образ получит версию `+unknown`, и run-цели его
+   больше не пересоберут; собирайте `make build`/`make agent-build` или с `BUILD=1`.
+   Если `make ready` падает
    с `not ready … master_bot`, а в логах master_bot `master_bot_get_me_failed` с
    `error=TelegramNetworkError` — нет доступа к Telegram: задайте прокси (`MASTER_BOT_USE_PROXY`,
    `MASTER_BOT_PROXY_URL` в таблице шага 4) и повторите `make agent-up`. `make superuser` выполняется один раз: создаёт первого суперпользователя (без него вход в Master Bot невозможен; повтор безопасен).
 
-   `make superuser` образ не пересобирает: после обновления кода сначала `make agent-up` (или,
-   если боты поднимать не нужно, только сборка образа с версией, как в Makefile:
-   `eval "$(sh ops/scripts/version.sh --env)" && export APP_VERSION APP_COMMIT APP_BUILD_TIME && docker compose --env-file .env build db_update`),
+   `make superuser` образ не пересобирает: после обновления кода сначала `make build` (сборка
+   образа приложения с версией; поднимать боты для этого не обязательно) или `make agent-up BUILD=1`,
    иначе `ModuleNotFoundError`. Коды выхода CLI: 0 — успех, 1 — ошибка выполнения (например,
    `last_superuser`), 2 — неверные аргументы или конфигурация. `make superuser` при любой ошибке
    возвращает 2 (так делает GNU make), причина — в выводе (`error_code`); точный код даёт прямой вызов
@@ -396,6 +407,8 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
 
 Обновление с вехи I на веху II (особенности миграций, superuser):
 [docs/ops/upgrade-milestone-I-to-II.md](docs/ops/upgrade-milestone-I-to-II.md).
+Обновление с вехи II на веху III (cutover резерваций прокси, purge tombstone-сессий):
+[docs/ops/upgrade-milestone-II-to-III.md](docs/ops/upgrade-milestone-II-to-III.md).
 
 #### 1 VPS
 
@@ -430,14 +443,21 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    make env-check TEST_ENV_FILE=.env   # на боевом хосте нет .env.test, без параметра цель проверяет и его
    ```
 
-4. **Запуск:**
+4. **Сборка и запуск** (прод-порядок: `git pull` → сборка → запуск):
 
    ```bash
-   make obs-up && make agent-up
+   make obs-build && make obs-up
+   make agent-build && make agent-up
    ```
 
-   `make agent-up` пересобирает образ и поднимает весь стек вместе с агентом — отдельный
-   `make up` не нужен.
+   `make agent-build` собирает все образы основного стека с версией; `make agent-up` поднимает
+   весь стек вместе с агентом без пересборки — отдельный `make up` не нужен. В dev допустимо
+   `make agent-up BUILD=1` (пересборка при запуске). Если образа нет, compose автособерёт его
+   при запуске (последовательно, `COMPOSE_PARALLEL_LIMIT=1`).
+
+   > **Поведение изменилось (build/run split):** раньше `make up`/`agent-up` пересобирали образ
+   > сами. Теперь после `git pull` **обязателен** `make build` / `make agent-build` (или `BUILD=1`
+   > у run-цели): иначе `make up`/`agent-up` молча запустит **старый образ** без предупреждения.
 
 #### 2 VPS
 
@@ -468,6 +488,8 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    (сценарий 2). Заполните недостающие значения на каждом хосте; новые общие несекретные
    переменные (адреса/URL между хостами) задайте согласованно вручную на обоих. Новый секрет
    должен быть отнесён к роли в `ops/scripts/env_role.sh`. Затем очистите секреты чужой роли.
+   Если в `.env` уже записан `URGENTRY_BUILD_GOPROXY` с запятыми — замените их на `|` вручную
+   (значение в кавычках): `make env` существующие значения не перезаписывает.
 
    На VPS 1:
 
@@ -487,18 +509,20 @@ urgentry — `https://<VPS_IP>/` (`ip`) или `https://<URGENTRY_DOMAIN>/` (`do
    перегенерирует. `make env FORCE=1` после `env-role` не используйте: он сгенерирует заново
    **все** секреты, в том числе чужого хоста (потребуется снова `make env-role`).
 
-4. **Запуск по порядку** — сначала VPS 2, затем VPS 1.
+4. **Сборка и запуск по порядку** — сначала VPS 2, затем VPS 1. **Без сборки пойдут старые
+   образы**: после `git pull` run-цели не пересобирают — `make obs-build` / `make agent-build`
+   обязательны.
 
    На VPS 2:
 
    ```bash
-   make obs-up
+   make obs-build && make obs-up
    ```
 
-   На VPS 1 (пересборка образа, весь стек + агент):
+   На VPS 1 (весь стек + агент):
 
    ```bash
-   make agent-up
+   make agent-build && make agent-up
    ```
 
 #### Откат
@@ -553,8 +577,9 @@ ready — поллинг aiogram сам повторяет запросы. Не�
 |---|---|
 | `make help` | список всех целей |
 | `make down` | остановить основной стек |
+| `make build` / `make obs-build` / `make agent-build` | собрать образы (приложение / urgentry+caddy / весь основной стек + docker-events); прод-порядок: сборка → `make up` / `obs-up` / `agent-up`; в dev — `BUILD=1` у run-целей |
 | `make migrate` | применить миграции БД |
-| `make superuser TG_ID=… [TG_USERNAME=…] [ACTION=create\|revoke] [FORCE=1]` | создать/восстановить суперпользователя (`ACTION=revoke` снимает флаг, последнего — только с `FORCE=1`); на поднятом стеке, идемпотентно; образ не пересобирает (сначала `make agent-up`); rc 0 или 2, причина в выводе |
+| `make superuser TG_ID=… [TG_USERNAME=…] [ACTION=create\|revoke] [FORCE=1]` | создать/восстановить суперпользователя (`ACTION=revoke` снимает флаг, последнего — только с `FORCE=1`); на поднятом стеке, идемпотентно; образ не пересобирает (сначала `make build`); rc 0 или 2, причина в выводе |
 | `make env` | создать `.env` из `.env.example` (случайные секреты, права `600`); если файл существует — идемпотентно дописать недостающие ключи; `FORCE=1` — полная перегенерация |
 | `make env-test` | сгенерировать `.env.test` (изолированные данные, порты +20000) |
 | `make test-integration` | поднять тестовую инфраструктуру и прогнать интеграционные тесты |
@@ -572,3 +597,8 @@ ready — поллинг aiogram сам повторяет запросы. Не�
 Документация: восстановление — [docs/ops/recovery.md](docs/ops/recovery.md),
 версионирование — [docs/ops/versioning.md](docs/ops/versioning.md),
 работа с репозиторием (ветки, PR, с вехи II) — [docs/ops/git-workflow.md](docs/ops/git-workflow.md).
+Пополнение баланса: [CryptoBot](docs/ops/cryptobot-topup.md),
+[BTCPay](docs/ops/btcpay-topup.md), [Binance](docs/ops/binance-topup.md);
+сквозной поток плательщика и операции (ADJUSTMENT) —
+[docs/ops/topup-operations.md](docs/ops/topup-operations.md).
+Userbot-рассылки во внешние группы — [docs/ops/userbot-mailings.md](docs/ops/userbot-mailings.md).

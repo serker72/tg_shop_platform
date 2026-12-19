@@ -513,17 +513,21 @@ class ProxySettings(BaseSettings):
 
 
 class TelegramSettings(BaseSettings):
-    """Master Bot token (``MASTER_BOT_TOKEN``, secret of ``APP_SECRETS``), no env prefix.
+    """Telegram bot tokens (secrets of ``APP_SECRETS``), no env prefix.
 
-    Empty -> ``None``: only the ``master_bot`` process requires it (fails on start).
+    ``MASTER_BOT_TOKEN``: empty -> ``None``; only the ``master_bot`` process requires it
+    (fails on start). ``LOG_BOT_TOKEN`` (milestone III, tenant log streams): optional
+    service bot; empty -> ``None`` = the 3 tenant log streams are off, every service
+    starts as usual.
     """
 
     model_config = _base_config("")
     model_config["hide_input_in_errors"] = True
 
     master_bot_token: SecretStr | None = None
+    log_bot_token: SecretStr | None = None
 
-    @field_validator("master_bot_token", mode="before")
+    @field_validator("master_bot_token", "log_bot_token", mode="before")
     @classmethod
     def _empty_token_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -580,6 +584,38 @@ class SchedulerSettings(BaseSettings):
         return value.strip()
 
 
+class BillingSettings(BaseSettings):
+    """Billing top-up polling (task-09), no env prefix.
+
+    ``BILLING_INVOICE_POLL_SECONDS`` - period of ``billing.invoice_poll``.
+    """
+
+    model_config = _base_config("")
+
+    invoice_poll_seconds: int = Field(
+        default=60, ge=5, validation_alias="BILLING_INVOICE_POLL_SECONDS"
+    )
+
+
+class OrdersSettings(BaseSettings):
+    """Order redelivery scan (task-10 §7), no env prefix.
+
+    ``ORDERS_REDELIVERY_POLL_SECONDS`` - period of ``orders.redeliver``.
+    ``ORDERS_REDELIVERY_BATCH_LIMIT`` - throughput knob of one scan pass (W5 п.16б);
+    the upper bound is ``REDELIVERY_SCAN_WINDOW`` (50) of ``orders/tasks.py`` - a
+    larger batch could never be filled by the scan window anyway.
+    """
+
+    model_config = _base_config("")
+
+    redelivery_poll_seconds: int = Field(
+        default=300, ge=5, validation_alias="ORDERS_REDELIVERY_POLL_SECONDS"
+    )
+    redelivery_batch_limit: int = Field(
+        default=6, ge=1, le=50, validation_alias="ORDERS_REDELIVERY_BATCH_LIMIT"
+    )
+
+
 # ``Settings`` field name -> nested section class.
 _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "postgres": PostgresSettings,
@@ -596,6 +632,8 @@ _NESTED_SECTIONS: Final[dict[str, type[BaseSettings]]] = {
     "bot_worker": BotWorkerSettings,
     "mailing": MailingSettings,
     "telegram": TelegramSettings,
+    "billing": BillingSettings,
+    "orders": OrdersSettings,
 }
 
 
@@ -628,6 +666,8 @@ class Settings(BaseSettings):
     bot_worker: BotWorkerSettings = Field(default_factory=BotWorkerSettings)
     mailing: MailingSettings = Field(default_factory=MailingSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
+    billing: BillingSettings = Field(default_factory=BillingSettings)
+    orders: OrdersSettings = Field(default_factory=OrdersSettings)
 
     @field_validator("default_timezone")
     @classmethod

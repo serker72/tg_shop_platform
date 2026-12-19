@@ -324,6 +324,53 @@ async def test_retry_after_is_respected_and_handler_error_does_not_stop_polling(
     assert metrics.registry.get_sample_value("app_errors_total", {"component": "bot_worker"}) == 1
 
 
+async def test_handler_failure_log_carries_type_message_and_stack(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F16: ``bot update handler failed`` names the exception type, its message (capped at
+    500 chars) and carries the stack; the bare class name alone is not diagnosable."""
+    method = GetUpdates(offset=None, timeout=30, allowed_updates=["message", "callback_query"])
+    update = Update(update_id=8)
+    session = MockedSession(TelegramRetryAfter(method, "slow down", 3), [update], [])
+    text = "boom-" + "x" * 600
+
+    async def sleep(seconds: float) -> None:
+        pass
+
+    async def feed(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError(text)
+
+    dispatcher = Dispatcher()
+    monkeypatch.setattr(dispatcher, "feed_update", feed)
+
+    async def sink(status: str, error: str | None) -> None:
+        pass
+
+    runner = BotRunner(
+        uuid4(),
+        42,
+        uuid4(),
+        TEST_TOKEN,
+        None,
+        None,
+        dispatcher,
+        sink,
+        session=session,
+    )
+    monkeypatch.setattr(runner, "_sleep", sleep)
+    task = runner.start()
+    await asyncio.wait_for(session.polling.wait(), timeout=2)
+    await runner.close()
+    await task
+
+    records = [r for r in caplog.records if "bot update handler failed" in r.getMessage()]
+    assert len(records) == 1
+    record = records[0]
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+    assert record.getMessage() == f"bot update handler failed: RuntimeError: {text[:500]}"
+    assert record.args == ("RuntimeError", text[:500])
+
+
 async def test_real_local_socks5_is_classified_by_aiogram(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

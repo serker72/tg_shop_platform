@@ -255,6 +255,35 @@ Alertmanager → Telegram: `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` 
 | `LogsDroppedHigh` | `sum(rate(logs_dropped_total[10m])) > 1` | critical |
 | `DiskSpaceLow` / `DiskSpaceCritical` | `avail/size < 0.15` (10m) / `< 0.05` (5m) для `/` и `/data` | warning / critical |
 
+Loki-алерты (`ops/observability/loki/rules/*.yml`, ruler → Alertmanager; источник —
+JSON-логи контейнеров, stream-лейбл `service`; развёртывание — bind-mount, рестарт не нужен):
+
+| Алерт | Событие/выражение | Severity | Окно/порог |
+|---|---|---|---|
+| `ContainerOomKilled` | `{service="docker-events", action="oom"}` | critical | 5m / >0 |
+| `ContainerExit137` | `die`, `exit_code="137"`, `cause!="docker_kill"` | warning | 5m / >0 |
+| `ContainerRestartLoop` | `die`, `cause!="docker_kill"` (restart-policy loop) | warning | 15m / >3 |
+| `OrderRedeliveryAttemptsExhausted` | `order_redelivery_attempts_exhausted` (bot_worker) | critical | 15m / >0 |
+| `OrderRedeliveryPermanentFilesFailed` | `order_redelivery_permanent_files_failed` (bot_worker) | warning | 15m / >0 |
+| `BinanceOpError` | `binance_op_error` (master_bot) | critical | 15m / >0 |
+| `BinanceOpUnreconciled` | `binance_op_unreconciled` (master_bot) | critical | 15m / >0 |
+| `InvoicePollRejectedFailed` | `invoice_poll_rejected_failed` (bot_worker) | critical | 15m / >0 |
+| `UserbotReportFailed` | `userbot_report_failed` (bot_worker) | critical | 15m / >0 |
+| `InvoicePollPaymentFailed` | `invoice_poll_payment_failed` (bot_worker) | warning | 15m / >3 |
+| `UserbotLoginFailures` | `userbot_send_code_failed` + `userbot_sign_in_failed` + `userbot_2fa_failed` (master_bot) | warning | 15m / >5 |
+
+`OrderRedeliveryPermanentFilesFailed` — файлы оплаченного заказа пропущены как
+перманентные (`TelegramBadRequest` / storage-ошибка): `sent=0` — ничего не выдано,
+заказ остаётся в скане redelivery без уведомления клиенту; `sent>0` — частичная
+выдача (заказ помечен, клиенту текст «Часть товаров не удалось доставить…»).
+Действия — `docs/ops/orders-redelivery.md` (ручная выдача недостающих файлов).
+
+`invoice_poll_provider_rejected` отдельно НЕ алертится: эскалация покрыта
+streak (≥5 отказов → PENDING→FAILED) → `InvoicePollRejectedFailed`. Единичные
+userbot login-failures — действия пользователя, не инцидент (порог >5); flood-wait
+(`userbot_send_code_flood`) в `UserbotLoginFailures` не учитывается. Поиск по
+`payment_id`/`order_id` в Loki (tenant-лейбла в этих событиях нет).
+
 Метрики pg_partman — custom queries Alloy (`ops/observability/alloy/postgres_queries.yml`,
 `custom_queries_config_path` у `prometheus.exporter.postgres`), лейбл `parent_table`:
 `pg_partman_maintenance_age_seconds` (секунд с `part_config.maintenance_last_run`),
@@ -593,7 +622,7 @@ Obs-стек должен быть уже запущен (`make obs-up`).
 
 ```bash
 make obs-up          # если ещё не запущен
-make agent-up        # основной стек + alloy, --wait (боты healthy)
+make agent-up        # основной стек + alloy, --wait (боты healthy); после git pull — BUILD=1 или make agent-build
 make agent-logs / agent-down   # agent-down останавливает alloy, docker-events, docker-socket-proxy
 ```
 
@@ -622,7 +651,8 @@ obs-проекта на VPS 1 нет, проблема не возникает.
   `OBS_LOKI_PUSH_URL=http://<VPN-IP VPS 2>:3100/loki/api/v1/push`,
   `OBS_PROMETHEUS_REMOTE_WRITE_URL=http://<VPN-IP VPS 2>:9090/api/v1/write`,
   `OBS_TEMPO_OTLP_ENDPOINT=<VPN-IP VPS 2>:4317`, `SENTRY_DSN` (строка из `.env` VPS 2,
-  записанная `make obs-up`), `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем `make agent-up`.
+  записанная `make obs-up`), `ALLOY_HOST_LABEL=vps1`, `PROJECT_ENVIRONMENT=prod`; затем
+  `make agent-build && make agent-up` (после `git pull` run-цели не пересобирают образ).
 - Один `.env` на оба хоста: создаётся на VPS 2, копируется на VPS 1, затем
   `make env-role ROLE=app` (VPS 1) / `make env-role ROLE=obs` (VPS 2) очищают секреты чужого
   хоста — пошагово в [README](../../README.md#сценарий-2--vps-1-приложение--vps-2-мониторинг).
@@ -676,7 +706,9 @@ make obs-bans UNBAN=<ваш IP>                       # доступ восст�
 
 ### Сборка образа Caddy и зеркала Go
 
-Образ Caddy собирается локально (`make obs-up` / `make obs-validate`, `ops/observability/caddy/Dockerfile`): xcaddy скачивает Go-модули. `proxy.golang.org` отдаёт архивы через `storage.googleapis.com`, который в части регионов отвечает `403 ... not available in your location` (так же `google.golang.org/api`), поэтому по умолчанию `GOPROXY="https://goproxy.cn|https://proxy.golang.org|direct"` — первым стоит зеркало goproxy.cn (proxy.golang.org в части регионов зависает/403 на storage.googleapis.com; goproxy.io отдаёт zip с 403). Контрольные суммы проверяются по `sum.golang.org` (Go берёт sumdb через `/sumdb/` прокси), так что зеркало не может подменить модуль. Другое зеркало — `CADDY_BUILD_GOPROXY` в `.env` (в кавычках); `GOSUMDB=off` не использовать.
+Образ Caddy собирается локально (`make obs-build` / `make obs-validate`, `ops/observability/caddy/Dockerfile`): xcaddy скачивает Go-модули. `proxy.golang.org` отдаёт архивы через `storage.googleapis.com`, который в части регионов отвечает `403 ... not available in your location` (так же `google.golang.org/api`), поэтому по умолчанию `GOPROXY="https://goproxy.cn|https://proxy.golang.org|direct"` — первым стоит зеркало goproxy.cn (proxy.golang.org в части регионов зависает/403 на storage.googleapis.com; goproxy.io отдаёт zip с 403). Контрольные суммы проверяются по `sum.golang.org` (Go берёт sumdb через `/sumdb/` прокси), так что зеркало не может подменить модуль. Другое зеркало — `CADDY_BUILD_GOPROXY` в `.env` (в кавычках); `GOSUMDB=off` не использовать.
+
+Образ urgentry собирается так же (`make obs-build`); его `GOPROXY` по умолчанию теперь тоже `https://goproxy.cn|https://proxy.golang.org|direct` (`|` — переход на следующий источник при любой ошибке, включая сетевые/таймауты, а не только 404/410). Если в рабочем `.env` прод-хоста уже записан `URGENTRY_BUILD_GOPROXY` с запятыми — замените их на `|` вручную (значение в кавычках): `make env` существующие значения не перезаписывает.
 
 Проверка без запуска стека: `make obs-validate` (сборка образа + `caddy validate` для `Caddyfile.<CADDY_MODE>`; монтируется только Caddyfile). `make obs-config` остаётся быстрым (только `docker compose config` и проверка переменных).
 

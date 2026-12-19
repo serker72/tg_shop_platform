@@ -74,10 +74,11 @@ def test_wait_ready_probe_stdin_is_dev_null(tmp_path: Path) -> None:
         timeout=60,
     )
     assert res.returncode == 0, res.stderr
-    assert "ready: master_bot bot_worker" in res.stdout
+    assert "ready: master_bot bot_worker userbot_worker" in res.stdout
     calls = log.read_text(encoding="utf-8")
     assert "compose --env-file x.env exec -T master_bot python -c" in calls
     assert "compose --env-file x.env exec -T bot_worker python -c" in calls
+    assert "compose --env-file x.env exec -T userbot_worker python -c" in calls
 
 
 def _make_dry_run(target: str, tmp_path: Path) -> str:

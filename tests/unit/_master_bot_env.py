@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -18,15 +19,19 @@ from uuid import UUID, uuid4
 import pytest
 from aiogram import Dispatcher
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import InlineKeyboardButton, Message
+from aiogram.methods import AnswerCallbackQuery, SendMessage, TelegramMethod
+from aiogram.types import Chat, InlineKeyboardButton, Message
 from aiogram_dialog import setup_dialogs
 from aiogram_dialog.test_tools import BotClient, MockMessageManager
+from aiogram_dialog.test_tools.bot_client import FakeBot
 from aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator
 
 from app.core.config import ProxySettings, Settings
 from app.entrypoints.master_bot.menu import build_menu_router
 from app.entrypoints.master_bot.middlewares import SNAPSHOT_KEY
+from app.modules.catalog.presentation.tg_master.items import AlbumPartMiddleware
 from app.modules.iam.admin_service import (
     TENANT_SETTINGS_FIELDS,
     AccessAdminService,
@@ -34,6 +39,7 @@ from app.modules.iam.admin_service import (
     TenantAdminService,
     UserAdminService,
 )
+from app.modules.iam.log_channel_service import TenantLogChannelService
 from app.modules.iam.permissions import (
     LOGS_VIEW,
     SEED_PERMISSION_SLUGS,
@@ -52,6 +58,51 @@ from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME
 R4 = pytest.mark.req("R-II.4")
 SCENARIO = pytest.mark.req("R-II.4", "S-II.3")
 
+
+class PopupRecorderBot(FakeBot):
+    """``FakeBot`` keeping the ``AnswerCallbackQuery`` calls (the stock one drops them): ``toasts``
+    are the texts, ``popups`` the ``(text, show_alert)`` of every call (BF2 P2 popups).
+
+    ``bot = PopupRecorderBot()`` -> ``Env(..., bot=bot)``; read ``bot.popups`` after a click."""
+
+    def __init__(self) -> None:
+        self.toasts: list[str] = []
+        self.popups: list[tuple[str, bool]] = []
+        #: F6/BF3: replies to the user's text inputs - ``(text, message_id of the input)`` of
+        #: every ``SendMessage`` (``None`` - the message was not a reply).
+        self.replies: list[tuple[str, int | None]] = []
+
+    async def __call__(
+        self, method: TelegramMethod[Any], request_timeout: int | None = None
+    ) -> Any:
+        if isinstance(method, SendMessage):  # ``Message.reply`` / ``answer`` of a text input
+            replied = method.reply_parameters.message_id if method.reply_parameters else None
+            self.replies.append((str(method.text or ""), replied))
+            return Message.model_construct(
+                message_id=1_000_000 + len(self.replies),
+                date=datetime.now(UTC),
+                chat=Chat(id=int(method.chat_id), type="private"),
+                text=str(method.text or ""),
+            )
+        if isinstance(method, AnswerCallbackQuery):
+            text = str(method.text or "")
+            self.toasts.append(text)
+            self.popups.append((text, bool(method.show_alert)))
+        return await super().__call__(method, request_timeout)
+
+
+class MutePopupRecorderBot(PopupRecorderBot):
+    """Telegram refuses the popup (``query is too old``): the handler must not fail."""
+
+    async def __call__(
+        self, method: TelegramMethod[Any], request_timeout: int | None = None
+    ) -> Any:
+        if isinstance(method, AnswerCallbackQuery):
+            self.popups.append((str(method.text or ""), bool(method.show_alert)))
+            raise TelegramAPIError(method, "Bad Request: query is too old")
+        return await super().__call__(method, request_timeout)
+
+
 ACTOR = 501
 SUPER = PermissionSnapshot(user_id=uuid4(), is_superuser=True)
 #: Holds only logs.view: no shops, no staff.
@@ -63,7 +114,14 @@ STAFF_READER = PermissionSnapshot(
 
 
 def _tenant(name: str, slug: str, *, deleted: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid4(), name=name, slug=slug, is_active=True, is_deleted=deleted)
+    return SimpleNamespace(
+        id=uuid4(),
+        name=name,
+        slug=slug,
+        is_active=True,
+        is_deleted=deleted,
+        requires_moderation=False,
+    )
 
 
 def make_role(
@@ -192,9 +250,13 @@ class CheckedMessageManager(MockMessageManager):
     Telegram limit (Telegram rejects such a keyboard with ``BUTTON_DATA_INVALID``)."""
 
     last_parse_mode: ParseMode | str | None = None
+    show_modes: list[Any] | None = None
 
     async def show_message(self, bot: Any, new_message: Any, old_message: Any) -> Any:
         self.last_parse_mode = new_message.parse_mode
+        if self.show_modes is None:
+            self.show_modes = []
+        self.show_modes.append(new_message.show_mode)
         markup = new_message.reply_markup
         for row in getattr(markup, "inline_keyboard", None) or []:
             for button in row:
@@ -262,11 +324,15 @@ class Env:
         bot_control_service: Any | None = None,
         proxy_pool_service: Any | None = None,
         mailing_service: Any | None = None,
+        catalog_service: Any | None = None,
+        items_service: Any | None = None,
         storage: Any | None = None,
         bot: Any | None = None,
         click_log: Any | None = None,
         default_timezone: str = "UTC",
         proxy_limit: int = 20,
+        log_channel_service: Any | None = None,
+        settings: Any | None = None,
     ) -> None:
         self.snapshot = snapshot
         self.store: dict[UUID, SimpleNamespace] = {t.id: t for t in tenants or []}
@@ -279,6 +345,9 @@ class Env:
             create=self._create,
             update=self._rename,
             set_timezone=lambda actor, tenant_id, timezone: self._set(tenant_id, timezone=timezone),
+            set_requires_moderation=lambda actor, tenant_id, enabled: self._set(
+                tenant_id, requires_moderation=enabled
+            ),
             restore=lambda actor, tenant_id: self._set(tenant_id, is_deleted=False),
             deactivate=lambda actor, tenant_id: self._set(tenant_id, is_active=False),
             update_settings=self._update_settings,
@@ -302,18 +371,38 @@ class Env:
         )
         self.queries = FakeQueries(self)
         self.global_access: set[int] = set()
+        #: Fake of the tenant log channels dialog (``tenants.manage``); a plain recorder by default.
+        self.log_channels = (
+            log_channel_service
+            if log_channel_service is not None
+            else Recorder(list_channels=lambda actor, tenant_id: [])
+        )
+        #: ``Settings`` dependency of the dialogs (``resolve(manager, Settings)``); the test
+        #: send of the log channels is patched at ``build_log_bot_session``.
+        settings_dep: Any = settings
+        if settings_dep is None and proxy_pool_service is not None:
+            settings_dep = MagicMock(
+                spec=Settings,
+                proxy=ProxySettings(proxy_max_bots_per_ip=proxy_limit),
+                default_timezone=default_timezone,
+            )
+        self.container_settings = settings_dep
         self.system_settings = SimpleNamespace(
             is_maintenance_mode=False,
             iam_cache_ttl_seconds=86400,
             user_activity_retention_months=3,
             audit_logs_retention_months=24,
             file_logs_retention_days=90,
+            global_requires_moderation=False,
         )
         settings_row = self.system_settings
         self.system = Recorder(
             get=lambda: settings_row,
             set_maintenance=lambda actor, on: setattr(settings_row, "is_maintenance_mode", on),
             set_iam_cache_ttl=lambda actor, v: setattr(settings_row, "iam_cache_ttl_seconds", v),
+            set_global_requires_moderation=lambda actor, on: setattr(
+                settings_row, "global_requires_moderation", on
+            ),
             set_retention=self._set_retention,
             set_file_logs_retention_days=lambda actor, v: setattr(
                 settings_row, "file_logs_retention_days", v
@@ -321,6 +410,8 @@ class Env:
         )
         from app.modules.bot_manager.proxy_service import ProxyPoolService
         from app.modules.bot_manager.service import BotControlService
+        from app.modules.catalog.service import CatalogService
+        from app.modules.catalog.service_items import CatalogItemsService
         from app.modules.logging.presentation.tg_master.logs import StaffTimezoneReader
         from app.modules.mailings.service import MailingService
         from app.shared_kernel.domain.storage import StorageService
@@ -334,20 +425,17 @@ class Env:
             {
                 BotControlService: bot_control_service,
                 ProxyPoolService: proxy_pool_service,
-                **(
-                    {
-                        Settings: MagicMock(
-                            spec=Settings,
-                            proxy=ProxySettings(proxy_max_bots_per_ip=proxy_limit),
-                            default_timezone=default_timezone,
-                        )
-                    }
-                    if proxy_pool_service is not None
-                    else {}
-                ),
+                **({Settings: settings_dep} if settings_dep is not None else {}),
                 MailingService: mailing_service,
+                CatalogService: catalog_service,
+                CatalogItemsService: (
+                    items_service
+                    if items_service is not None
+                    else Recorder(count_pending=lambda actor, tenant_id: 0)  # F11 default
+                ),
                 StorageService: storage,
                 TenantAdminService: self.tenants,
+                TenantLogChannelService: self.log_channels,
                 UserAdminService: self.user_service,
                 AccessAdminService: self.access,
                 RoleAdminService: self.roles,
@@ -373,12 +461,14 @@ class Env:
 
         dispatcher = Dispatcher(storage=MemoryStorage())
         dispatcher.update.outer_middleware(inject)
+        dispatcher.update.outer_middleware(AlbumPartMiddleware())  # as in master_bot/app.py
         if click_log is not None:
             dispatcher.update.outer_middleware(click_log)
         dispatcher.include_router(build_menu_router())
         self.messages = CheckedMessageManager()  # type: ignore[no-untyped-call]
         setup_dialogs(dispatcher, message_manager=self.messages)
-        self.client = BotClient(dispatcher, user_id=ACTOR, chat_id=ACTOR, bot=bot)
+        self.bot = bot if isinstance(bot, PopupRecorderBot) else PopupRecorderBot()
+        self.client = BotClient(dispatcher, user_id=ACTOR, chat_id=ACTOR, bot=bot or self.bot)
 
     # --- fake behaviour ----------------------------------------------------------------
 

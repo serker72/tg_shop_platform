@@ -17,6 +17,10 @@ ARG CROWDSEC_BOUNCER_VERSION=v0.13.0
 ARG GOPROXY=https://goproxy.cn|https://proxy.golang.org|direct
 ARG GOSUMDB=sum.golang.org
 ENV GOPROXY=${GOPROXY} GOSUMDB=${GOSUMDB}
+# Soft memory limit of the Go toolchain (build OOM protection on small hosts); override with
+# --build-arg GO_BUILD_MEMLIMIT=... if needed.
+ARG GO_BUILD_MEMLIMIT=512MiB
+ENV GOMEMLIMIT=${GO_BUILD_MEMLIMIT}
 RUN xcaddy build "v${CADDY_VERSION}" \
         --with "github.com/hslatman/caddy-crowdsec-bouncer/http@${CROWDSEC_BOUNCER_VERSION}" \
     && /usr/bin/caddy list-modules | grep -q '^http.handlers.crowdsec$'

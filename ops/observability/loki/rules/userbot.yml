@@ -1,0 +1,35 @@
+# Loki ruler (tenant `fake`: auth_enabled: false) -> Alertmanager (ruler.alertmanager_url).
+# Source: master_bot (login UI) and bot_worker (delivery report) JSON logs. W6 п.11.
+# Runbook: docs/ops/observability.md.
+groups:
+  - name: userbot
+    rules:
+      - alert: UserbotReportFailed
+        expr: >-
+          sum(count_over_time(
+          {service="bot_worker"} |= "userbot_report_failed" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Userbot admin report delivery failed"
+          description: >-
+            bot_worker logged userbot_report_failed in the last 15 minutes: the
+            INVALID/BANNED session report could not be sent to the Master Bot admin.
+            Find the session in Loki {service="bot_worker"} |= "userbot_report_failed"
+            and follow docs/ops/observability.md.
+
+      - alert: UserbotLoginFailures
+        expr: >-
+          sum(count_over_time(
+          {service="master_bot"}
+          |~ "userbot_send_code_failed|userbot_sign_in_failed|userbot_2fa_failed" [15m])) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Userbot login failures spike"
+          description: >-
+            master_bot logged more than 5 userbot login failures
+            (userbot_send_code_failed + userbot_sign_in_failed + userbot_2fa_failed)
+            in the last 15 minutes. Single failures are user actions; a spike may mean
+            a platform/proxy problem. Flood waits (userbot_send_code_flood) are NOT
+            counted. See docs/ops/observability.md.

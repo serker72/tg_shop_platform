@@ -18,7 +18,7 @@ import pytest
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.state import State
-from aiogram.methods import AnswerCallbackQuery, DeleteMessage
+from aiogram.methods import AnswerCallbackQuery, DeleteMessage, SendMessage
 from aiogram.types import Message, PhotoSize, Update
 from aiogram_dialog import DialogManager
 from aiogram_dialog.test_tools.bot_client import FakeBot
@@ -87,6 +87,7 @@ def _service(
     tenant_id: UUID, *, buttons: Any = (), bots: Any = (), mailings: Any = ()
 ) -> AsyncMock:
     service = AsyncMock()
+    service.count_invalid_buttons = AsyncMock(return_value=0)  # F19 R28: nothing invalid
     buttons = list(buttons)
     mailings = list(mailings)
 
@@ -243,11 +244,11 @@ async def test_buttons_link_validation_stub_and_delete() -> None:
     await env.press("➕ Добавить кнопку")
     await env.send("Каталог")
     await env.press("Категория")
-    assert "заглушка" in env.text()
+    assert "Отправьте ID цели:" in env.text()
     await env.send("42")
-    assert any("Каталог · Категория · доступно позже" in b for b in env.buttons())
+    assert any("Каталог · Категория" in b for b in env.buttons())
     # Card -> delete with confirmation.
-    await env.press("Каталог · Категория · доступно позже")
+    await env.press("Каталог · Категория")
     assert "Кнопка рассылки" in env.text()
     assert "Цель: 42" in env.text()
     await env.press("🗑 Удалить")
@@ -261,7 +262,7 @@ async def _reach_preview(env: Env, *, text: str = "Привет") -> Any:
     await env.send(text)
     await env.press("Без медиа")
     await env.press("Shop · link")
-    await env.press("Каталог · category · доступно позже")
+    await env.press("Каталог · category")
     await env.press("Далее")
     await env.press("Sender @sender_bot")
     return env.client.bot
@@ -505,8 +506,9 @@ async def test_download_media_prechecks_bot_api_20mb_limit() -> None:
 
 
 async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
+    """task-10: only contest keeps the stub alert; catalog previews resolve names."""
     tenant = _tenant("Shop", "shop")
-    stub = _button("Каталог", "category", "42")
+    stub = _button("Конкурс", "contest", "42")
     service = _service(tenant.id, buttons=[stub], bots=[_bot_row()])
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9003)
@@ -515,7 +517,7 @@ async def test_preview_stub_callback_answers_alert_without_navigation() -> None:
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     await env.press("Без медиа")
-    await env.press("Каталог · category · доступно позже")
+    await env.press("Конкурс · contest")
     await env.press("Далее")
     await env.press("Sender @sender_bot")
     before = env.text()
@@ -881,7 +883,7 @@ async def test_button_edit_empty_input_keeps_current_values() -> None:
     service = _service(tenant.id, buttons=[stub])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки рассылок")
-    await env.press("Каталог · Категория · доступно позже")
+    await env.press("Каталог · Категория")
     await env.press("✏️ Редактировать")
     await env.send("   ")  # empty label -> keeps «Каталог»
     await env.press("Категория")
@@ -1467,9 +1469,14 @@ class _MediaBot(FakeBot):
         super().__init__()  # type: ignore[no-untyped-call]
         self.deleted: list[int] = []
         self.fail = fail or set()
+        #: F6/BF3: the replies to the user's text / media inputs (``Message.reply``).
+        self.replies: list[str] = []
 
     async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
         if isinstance(method, AnswerCallbackQuery):
+            return True
+        if isinstance(method, SendMessage):
+            self.replies.append(str(method.text or ""))
             return True
         if isinstance(method, DeleteMessage):
             if method.message_id in self.fail:
@@ -1608,3 +1615,97 @@ async def test_two_photos_in_edit_both_deleted_first_wins(monkeypatch: pytest.Mo
     download.assert_awaited_once()
     assert download.await_args is not None
     assert download.await_args.args[0].message_id == 901
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("text", "unsupported_kind"),
+        ("oversized", "too_large_for_bot_api"),
+        ("no_bot", "telegram_unavailable"),
+    ],
+)
+async def test_download_media_names_the_reason(kind: str, reason: str) -> None:
+    """Error-fix: every refusal of the helper is ``MediaNotAccepted`` with a reason for the log
+    and its own fixed text for the user; nothing is downloaded in these branches."""
+    photo = None
+    if kind == "oversized":
+        photo = [SimpleNamespace(file_id="f", file_size=ui.UI_MEDIA_MAX_BYTES + 1)]
+    elif kind == "no_bot":
+        photo = [SimpleNamespace(file_id="f", file_size=1)]
+    bot = None if kind == "no_bot" else AsyncMock()
+    message = SimpleNamespace(photo=photo, video=None, animation=None, document=None, bot=bot)
+    with pytest.raises(ui.MediaNotAccepted) as rejected:
+        await ui._download_media(cast(Any, message))
+    assert rejected.value.reason == reason and str(rejected.value) == rejected.value.text
+    if bot is not None:
+        bot.get_file.assert_not_awaited()
+
+
+async def test_media_refusal_shows_the_reason_text_and_logs_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Error-fix: the user sees the text of the concrete refusal (not the generic one), the
+    log names its reason; the refused media is still removed from the chat."""
+    tenant = _tenant("Shop", "shop")
+    service = _service(tenant.id, buttons=[_button()])
+    bot = _MediaBot()
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
+    text = "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
+    download = AsyncMock(side_effect=ui.MediaNotAccepted("too_large_for_bot_api", text))
+    monkeypatch.setattr(ui, "_download_media", download)
+    await _open(env, "📨 Рассылки")
+    await env.press("➕ Новая рассылка")
+    await env.send("Привет")
+    with capture_logs() as logs:
+        await _send_photo(env, 911)
+    assert text in env.text() and "Медиа не принято" not in env.text()
+    event = next(log for log in logs if log["event"] == "mailing_media_rejected")
+    assert event["reason"] == "too_large_for_bot_api"
+    assert bot.deleted == [911]  # the refused media is removed from the chat
+    assert bot.replies == [text]  # and answered with one reply quoting it
+
+
+async def test_report_card_lists_dropped_and_invalid_buttons() -> None:
+    """F19 R28 (TP-5): tombstones -> «Пропущено удалённых кнопок»; the «невалидных» line is
+    a live re-validation shown for a non-DRAFT mailing only; nothing when both are 0."""
+    tenant = _tenant("Shop", "shop")
+    tombstone = {
+        "id": str(uuid4()),
+        "label": "Каталог",
+        "button_type": "category",
+        "target_value": "42",
+        "dropped": True,
+    }
+    live = {
+        "id": str(uuid4()),
+        "label": "Товар",
+        "button_type": "product",
+        "target_value": str(uuid4()),
+    }
+
+    draft = _mailing(tenant.id, status="DRAFT", buttons_snapshot=[tombstone, live])
+    service = _service(tenant.id, mailings=[draft])
+    service.count_invalid_buttons = AsyncMock(return_value=1)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено удалённых кнопок: 1." in env.text()
+    assert "Пропущено невалидных кнопок" not in env.text()  # DRAFT: no delivery-time line
+    service.count_invalid_buttons.assert_not_awaited()
+
+    done = _mailing(tenant.id, status="COMPLETED", buttons_snapshot=[tombstone, live])
+    service = _service(tenant.id, mailings=[done])
+    service.count_invalid_buttons = AsyncMock(return_value=1)
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено удалённых кнопок: 1." in env.text()
+    assert "Пропущено невалидных кнопок: 1." in env.text()
+
+    clean = _mailing(tenant.id, status="COMPLETED")
+    service = _service(tenant.id, mailings=[clean])
+    env = Env(_snapshot(tenant), [tenant], mailing_service=service)
+    await _open(env, "📨 Рассылки")
+    await env.press(r".*· 4/5", regex=True)
+    assert "Пропущено" not in env.text()

@@ -44,6 +44,7 @@ from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import RolesSG
 from app.modules.iam.presentation.tg_master.tenants import parse_name
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
@@ -52,13 +53,13 @@ from app.shared_kernel.presentation.tg_master.common import (
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
     resolve,
-    set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back,
     wizard_back_button,
@@ -69,7 +70,7 @@ __all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles
 
 PAGE_SIZE: Final = 10
 PERMS_WIDGET: Final = "r_perms"
-#: Permission slug -> Russian description of the catalogue (37 rows).
+#: Permission slug -> Russian description of the catalogue (38 rows).
 PERMISSION_NAMES: Final[dict[str, str]] = dict(SEED_PERMISSIONS)
 
 
@@ -136,7 +137,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
     if _allowed(manager):
         return True
     if isinstance(event, CallbackQuery):
-        await event.answer(denied_text())
+        await event.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -348,7 +349,7 @@ async def _role_or_back(event: CallbackQuery | Message, manager: DialogManager) 
         return None
     role = await _current_role(manager)
     if role is None:
-        set_notice(manager, error_text("role_not_found"))
+        await notice_and_alert(manager, error_text("role_not_found"))
         await manager.switch_to(RolesSG.list)
     return role
 
@@ -387,7 +388,7 @@ async def on_save(callback: CallbackQuery, button: Button, manager: DialogManage
         return
     if role.is_system:
         # Forged callback: the button is not rendered for system roles.
-        set_notice(manager, error_text("system_role_protected"))
+        await notice_and_alert(manager, error_text("system_role_protected"))
         return
     editable = await _editable(manager)
     held = await (await resolve(manager, IamAdminQueries)).role_permission_slugs(role.id)
@@ -405,13 +406,13 @@ async def on_save(callback: CallbackQuery, button: Button, manager: DialogManage
 async def on_invalid_name(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, _("Название: от 1 до 128 символов."))
+    await notice_and_alert(manager, _("Название: от 1 до 128 символов."))
 
 
 async def on_invalid_slug(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    set_notice(manager, error_text("invalid_role_slug"))
+    await notice_and_alert(manager, error_text("invalid_role_slug"))
 
 
 async def on_new_name(message: Message, widget: Any, manager: DialogManager, value: str) -> None:
@@ -576,8 +577,8 @@ def roles_dialog() -> Dialog:
                     when="can_activate",
                 ),
                 Button(Format("{btn_delete}"), id="delete", on_click=on_ask, when="can_delete"),
-                _back(RolesSG.list, "r_card_back"),
             ),
+            nav_menu_row(_back(RolesSG.list, "r_card_back")),
             state=RolesSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -590,7 +591,7 @@ def roles_dialog() -> Dialog:
                 on_success=on_rename,
                 on_error=on_invalid_name,
             ),
-            _back(RolesSG.card, "r_rename_back"),
+            nav_menu_row(_back(RolesSG.card, "r_rename_back")),
             state=RolesSG.rename,
             getter=prompt_getter,
         ),
@@ -619,7 +620,7 @@ def roles_dialog() -> Dialog:
                 when="editable",
             ),
             Button(Format("{btn_save}"), id="r_save", on_click=on_save, when="editable"),
-            _back(RolesSG.card, "r_perms_back"),
+            nav_menu_row(_back(RolesSG.card, "r_perms_back")),
             state=RolesSG.permissions,
             parse_mode=ParseMode.HTML,
             getter=permissions_getter,
@@ -627,7 +628,7 @@ def roles_dialog() -> Dialog:
         Window(
             text,
             Button(Format("{btn_yes}"), id="r_yes", on_click=on_confirm),
-            _back(RolesSG.card, "r_no"),
+            nav_menu_row(_back(RolesSG.card, "r_no")),
             state=RolesSG.confirm,
             getter=confirm_getter,
         ),

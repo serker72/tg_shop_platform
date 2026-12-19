@@ -115,7 +115,17 @@ def _error_messages() -> dict[str, str]:
         ),
         "invalid_telegram_user_id": _("Некорректный Telegram ID."),
         "invalid_settings": _("Некорректное значение настройки."),
+        "invalid_currency": _("Некорректная валюта."),
+        "currency_locked": _(
+            "Валюту нельзя изменить: у магазина уже есть платежи, заказы или операции баланса."
+        ),
         "invalid_timezone": _("Некорректный часовой пояс IANA."),
+        "invalid_chat_id": _("Некорректный chat_id: введите целое число, например -1001234567890."),
+        "invalid_thread_id": _(
+            "Некорректный id топика: введите положительное целое число или «-», чтобы убрать топик."
+        ),
+        "invalid_log_stream": _("Неизвестный поток логов."),
+        "log_channel_not_found": _("Лог-канал не настроен — сначала задайте chat_id."),
         "tenant_slug_taken": _("Этот slug уже занят (в том числе удалённым магазином)."),
         "role_slug_taken": _("Этот slug роли уже занят."),
         "invalid_role_slug": _(

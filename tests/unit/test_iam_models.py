@@ -96,7 +96,7 @@ def test_checks() -> None:
         "ck_languages_code_format": "code ~ '^[a-z]{2,3}(-[a-z0-9]{2,8})?$'",
         "ck_languages_default_is_live": "NOT is_default OR (is_active AND NOT is_deleted)",
     }
-    assert _checks(SETTINGS) == {}
+    assert _checks(SETTINGS) == {"ck_tenant_settings_currency": "currency IN ('RUB', 'USD', 'EUR')"}
 
 
 @pytest.mark.parametrize(
@@ -176,6 +176,7 @@ def test_server_defaults_match_python_defaults() -> None:
         "is_buy_enabled": (True, "true"),
         "is_refill_enabled": (True, "true"),
         "is_referral_enabled": (False, "false"),
+        "is_captcha_enabled": (False, "false"),
         "is_notifications_enabled": (True, "true"),
     }
     for name, (python, server) in expected.items():
@@ -417,8 +418,9 @@ def test_seed_permissions() -> None:
     # The only place the catalogue size is pinned: 27 TZ 46.7 permissions + tenants.view_all
     # (iam_rbac) + proxies.manage (proxy_pool) + logs.view (staff_permissions)
     # + mailings.manage (20261212_1210)
-    # + products.restock / stock.view / stock.manage / referrals.manage (20261214_1200).
-    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 37
+    # + products.restock / stock.view / stock.manage / referrals.manage (20261214_1200)
+    # + stock.view_own (stock_view_own).
+    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 38
     assert GLOBAL_PERMISSIONS <= SEED_PERMISSION_SLUGS
     assert GLOBAL_PERMISSIONS == {
         "roles.manage",
@@ -442,6 +444,7 @@ def test_seed_permissions() -> None:
         "stock.view",
         "stock.manage",
         "referrals.manage",
+        "stock.view_own",
     ]
     assert all(re.fullmatch(PERMISSION_SLUG_PATTERN, s) for s in slugs)
     assert all(name.strip() for _, name in SEED_PERMISSIONS)
@@ -483,10 +486,10 @@ def test_seed_roles() -> None:
         "users.view",
     }
     assert views <= senior
-    assert len(senior) == 24
+    assert len(senior) == 25
     moderator = SEED_ROLE_PERMISSIONS[ROLE_MODERATOR]
     assert TENANTS_VIEW_ALL not in moderator
     assert moderator == senior - {TENANTS_VIEW_ALL}
-    assert len(moderator) == 23
-    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 37
+    assert len(moderator) == 24
+    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 38
     assert "proxies.manage" not in senior

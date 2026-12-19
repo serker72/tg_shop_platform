@@ -48,22 +48,24 @@ from app.modules.iam.presentation.tg_master.common import (
 )
 from app.modules.iam.presentation.tg_master.queries import IamAdminQueries
 from app.modules.iam.presentation.tg_master.states import EffectiveSG, OverridesSG, StaffSG
+from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
-    add_notice,
+    add_notice_and_alert,
     compose,
     compose_heading,
     denied_text,
     error_text,
     mutate,
     nav_texts,
+    notice_and_alert,
+    popup_of_mutate,
     resolve,
-    set_notice,
     short,
 )
-from app.shared_kernel.presentation.tg_master.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     list_handler,
+    nav_menu_row,
     nav_wizard_texts,
     wizard_back_button,
     wizard_nav_row,
@@ -152,7 +154,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
     if _allowed(manager):
         return True
     if isinstance(event, CallbackQuery):
-        await event.answer(denied_text())
+        await event.answer(denied_text(), show_alert=True)
     await manager.done()
     return False
 
@@ -334,7 +336,7 @@ async def on_user(callback: CallbackQuery, widget: Any, manager: DialogManager, 
 
 
 async def on_invalid(message: Message, widget: Any, manager: DialogManager, error: Any) -> None:
-    set_notice(manager, _("Нужен положительный числовой Telegram ID (до 19 цифр)."))
+    await notice_and_alert(manager, _("Нужен положительный числовой Telegram ID (до 19 цифр)."))
 
 
 async def on_add(message: Message, widget: Any, manager: DialogManager, value: int) -> None:
@@ -353,7 +355,7 @@ async def _target_or_back(event: CallbackQuery, manager: DialogManager) -> int |
         return None
     target = _target(manager)
     if target is None:
-        set_notice(manager, error_text("user_not_found"))
+        await notice_and_alert(manager, error_text("user_not_found"))
         await manager.switch_to(StaffSG.list)
     return target
 
@@ -402,18 +404,20 @@ async def on_tenant(
     if target is None:
         return
     if not _can_moderate(manager):
-        set_notice(manager, denied_text())
+        await notice_and_alert(manager, denied_text())
         return
     found = await load_tenant(manager, item)
     queries = await resolve(manager, IamAdminQueries)
     user = await queries.user(target)
     if found is None or found[0].is_deleted or user is None:
-        set_notice(manager, error_text("tenant_not_found" if user else "user_not_found"))
+        await notice_and_alert(
+            manager, error_text("tenant_not_found" if user else "user_not_found")
+        )
         return
     actor, tenant_id = actor_id(manager), found[0].id
     assigned = tenant_id in {t.id for t in await queries.user_tenants(user.id)}
     if not assigned and await _has_global_access(manager, user):
-        set_notice(manager, error_text("moderator_has_global_access"))
+        await notice_and_alert(manager, error_text("moderator_has_global_access"))
         return
     if tenant_id in {t.id for t in await queries.user_tenants(user.id)}:
         await mutate(
@@ -432,13 +436,13 @@ async def on_role(callback: CallbackQuery, widget: Any, manager: DialogManager, 
         return
     user = await _roles_user(manager)
     if user is None:
-        set_notice(manager, denied_text())
+        await notice_and_alert(manager, denied_text())
         return
     role_id = parse_uuid(item)
     queries = await resolve(manager, IamAdminQueries)
     role = await queries.role(role_id) if role_id is not None else None
     if role is None:
-        set_notice(manager, error_text("role_not_found"))
+        await notice_and_alert(manager, error_text("role_not_found"))
         return
     if role.id in await queries.user_role_ids(user.id):
         manager.dialog_data.update(confirm="revoke_role", role_id=str(role.id), role_name=role.name)
@@ -448,16 +452,19 @@ async def on_role(callback: CallbackQuery, widget: Any, manager: DialogManager, 
     # The service drops shop assignments when the role brings tenants.view_all.
     before = {t.id for t in await queries.user_tenants(user.id)}
     outcome = await mutate(
-        manager, AccessAdminService, lambda s: s.assign_role(actor, target, picked)
+        manager, AccessAdminService, lambda s: s.assign_role(actor, target, picked), popup=False
     )
     after = {t.id for t in await queries.user_tenants(user.id)}
     if outcome.ok and before - after:
-        add_notice(manager, _("Привязки к магазинам сняты: у роли доступ ко всем магазинам."))
+        await add_notice_and_alert(
+            manager, _("Привязки к магазинам сняты: у роли доступ ко всем магазинам.")
+        )
+    await popup_of_mutate(manager, ok=outcome.ok)
 
 
 async def _revoke_role(manager: DialogManager, target: int, role_id: UUID | None) -> None:
     if role_id is None or await _roles_user(manager) is None:
-        set_notice(manager, denied_text())
+        await notice_and_alert(manager, denied_text())
         return
     actor, picked = actor_id(manager), role_id
     await mutate(manager, AccessAdminService, lambda s: s.revoke_role(actor, target, picked))
@@ -487,7 +494,7 @@ async def on_onboarding_skip(
     from app.entrypoints.master_bot.menu import MainMenu
 
     if await self_timezone_user(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     await manager.start(MainMenu.main, mode=StartMode.RESET_STACK)
 
@@ -543,12 +550,12 @@ async def on_onboarding_zone(
     elif state == StaffSG.onboarding_results:
         zones = manager.dialog_data.get("onboarding_zones", ())
     if item not in zones or await self_timezone_user(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     try:
         validate_timezone(item)
     except ValueError:
-        set_notice(manager, error_text("invalid_timezone"))
+        await notice_and_alert(manager, error_text("invalid_timezone"))
         return
     from app.entrypoints.master_bot.menu import MainMenu
 
@@ -563,14 +570,14 @@ async def open_self_timezone(
     callback: CallbackQuery, button: Button, manager: DialogManager
 ) -> None:
     if await self_timezone_user(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     await manager.start(StaffSG.timezone_presets)
 
 
 async def on_timezone(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     if await _target_or_back(callback, manager) != actor_id(manager):
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     await open_self_timezone(callback, button, manager)
 
@@ -623,12 +630,12 @@ async def on_timezone_value(
     elif state == StaffSG.timezone_results:
         zones = manager.dialog_data.get("self_timezone_zones", ())
     if item not in zones or await self_timezone_user(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     try:
         value = validate_timezone(item)
     except ValueError:
-        set_notice(manager, error_text("invalid_timezone"))
+        await notice_and_alert(manager, error_text("invalid_timezone"))
         return
     outcome = await mutate(
         manager, UserAdminService, lambda s: s.set_timezone(actor_id(manager), value)
@@ -649,7 +656,7 @@ async def on_overrides(callback: CallbackQuery, button: Button, manager: DialogM
     if target is None:
         return
     if await _roles_user(manager) is None:
-        await callback.answer(denied_text())
+        await callback.answer(denied_text(), show_alert=True)
         return
     await manager.start(OverridesSG.list, data={"user_id": str(target)})
 
@@ -779,8 +786,8 @@ def staff_dialog() -> Dialog:
                 Button(
                     Format("{btn_restore}"), id="u_restore", on_click=on_restore, when="is_deleted"
                 ),
-                _back(StaffSG.list, "u_card_back"),
             ),
+            nav_menu_row(_back(StaffSG.list, "u_card_back")),
             state=StaffSG.card,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
@@ -794,7 +801,7 @@ def staff_dialog() -> Dialog:
                 height=PAGE_SIZE,
                 hide_on_single_page=True,
             ),
-            _back(StaffSG.card, "u_t_back"),
+            nav_menu_row(_back(StaffSG.card, "u_t_back")),
             state=StaffSG.tenants,
             getter=tenants_getter,
         ),
@@ -807,14 +814,14 @@ def staff_dialog() -> Dialog:
                 height=PAGE_SIZE,
                 hide_on_single_page=True,
             ),
-            _back(StaffSG.card, "u_r_back"),
+            nav_menu_row(_back(StaffSG.card, "u_r_back")),
             state=StaffSG.roles,
             getter=roles_getter,
         ),
         Window(
             text,
             Button(Format("{btn_yes}"), id="u_yes", on_click=on_confirm),
-            _back(StaffSG.card, "u_no"),
+            nav_menu_row(_back(StaffSG.card, "u_no")),
             state=StaffSG.confirm,
             getter=confirm_getter,
         ),
@@ -828,7 +835,7 @@ def staff_dialog() -> Dialog:
                 hide_on_single_page=True,
             ),
             TextInput(id="u_tz_query", on_success=on_timezone_query),
-            Cancel(Format("{btn_back}"), id="u_tz_back"),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="u_tz_back")),
             state=StaffSG.timezone_presets,
             getter=timezone_presets_getter,
         ),
@@ -836,7 +843,7 @@ def staff_dialog() -> Dialog:
             text,
             Column(_select("u_tz_result", "zones", on_timezone_value)),
             TextInput(id="u_tz_retry", on_success=on_timezone_query),
-            _back(StaffSG.timezone_presets, "u_tz_results_back"),
+            nav_menu_row(_back(StaffSG.timezone_presets, "u_tz_results_back")),
             state=StaffSG.timezone_results,
             getter=timezone_results_getter,
         ),
