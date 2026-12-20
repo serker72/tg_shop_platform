@@ -249,8 +249,94 @@ async def test_bulk_roles_reject_empty_user_list(
     role = await custom_role(services, admin, PRODUCTS_VIEW)
     access = services["access"]
     for name in ("assign_role_bulk", "revoke_role_bulk"):
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError) as info:
             await getattr(access, name)(admin.telegram_user_id, [], role)
+        assert info.value.code == svc.EMPTY_TELEGRAM_USER_ID_LIST
+
+
+async def test_bulk_roles_reject_more_users_than_the_batch_cap(
+    session: AsyncSession,
+    services: dict[str, Any],  # noqa: F811
+    perms: PermissionService,  # noqa: F811
+    redis_client: Any,
+) -> None:
+    admin = await make_user(session, role=ROLE_ADMIN)
+    role = await custom_role(services, admin, PRODUCTS_VIEW)
+    too_many = [tg_id() for _ in range(svc.MAX_BULK_ROLE_USERS + 1)]
+    access = services["access"]
+    for name in ("assign_role_bulk", "revoke_role_bulk"):
+        with pytest.raises(ValidationError) as info:
+            await getattr(access, name)(admin.telegram_user_id, too_many, role)
+        assert info.value.code == svc.BULK_ROLE_TOO_MANY_USERS
+    assert await audit_count(session, "iam.user_role.assign_bulk", admin.telegram_user_id) == 0
+
+    # The cap applies to the DEDUPLICATED batch: many repeats of one id are one target.
+    target = await make_user(session)
+    generation = await perm_gen(redis_client, target.telegram_user_id)
+    result = await access.assign_role_bulk(
+        admin.telegram_user_id, [target.telegram_user_id] * (svc.MAX_BULK_ROLE_USERS + 50), role
+    )
+    assert result.applied == (target.telegram_user_id,)
+    assert await perm_gen(redis_client, target.telegram_user_id) == generation + 1
+    assert await perms.has_permission(target.telegram_user_id, PRODUCTS_VIEW)
+
+
+async def test_revoke_role_bulk_all_skipped_is_a_noop(
+    session: AsyncSession,
+    services: dict[str, Any],  # noqa: F811
+    redis_client: Any,
+) -> None:
+    admin = await make_user(session, role=ROLE_ADMIN)
+    role = await custom_role(services, admin, PRODUCTS_VIEW)
+    without = await make_user(session)
+    generation = await perm_gen(redis_client, without.telegram_user_id)
+
+    result = await services["access"].revoke_role_bulk(
+        admin.telegram_user_id, [without.telegram_user_id], role
+    )
+
+    assert result.role_id == role
+    assert result.applied == ()
+    assert result.skipped == (without.telegram_user_id,)
+    assert await audit_count(session, "iam.user_role.revoke_bulk", admin.telegram_user_id) == 0
+    assert await perm_gen(redis_client, without.telegram_user_id) == generation
+
+
+@pytest.mark.parametrize("kind", ["unknown", "deleted", "self", "superuser"])
+async def test_revoke_role_bulk_invalid_target_rolls_back_entire_batch(
+    session: AsyncSession,
+    services: dict[str, Any],  # noqa: F811
+    perms: PermissionService,  # noqa: F811
+    redis_client: Any,
+    kind: str,
+) -> None:
+    admin = await make_user(session, role=ROLE_ADMIN)
+    role = await custom_role(services, admin, PRODUCTS_VIEW)
+    valid = await make_user(session)
+    await services["access"].assign_role(admin.telegram_user_id, valid.telegram_user_id, role)
+    if kind == "unknown":
+        invalid_tg = tg_id()
+    elif kind == "deleted":
+        deleted = await make_user(session)
+        await services["user"].soft_delete(admin.telegram_user_id, deleted.telegram_user_id)
+        invalid_tg = deleted.telegram_user_id
+    elif kind == "self":
+        invalid_tg = admin.telegram_user_id
+    else:
+        root = await make_user(session, superuser=True)
+        invalid_tg = root.telegram_user_id
+    expected = EntityNotFoundError if kind in ("unknown", "deleted") else PermissionDeniedError
+    generation = await perm_gen(redis_client, valid.telegram_user_id)
+
+    with pytest.raises(expected):
+        await services["access"].revoke_role_bulk(
+            admin.telegram_user_id, [valid.telegram_user_id, invalid_tg], role
+        )
+
+    assert await role_assignments(session, valid.id) == 1
+    assert await audit_count(session, "iam.user_role.revoke_bulk", admin.telegram_user_id) == 0
+    assert await perm_gen(redis_client, valid.telegram_user_id) == generation
+    assert await perms.has_permission(valid.telegram_user_id, PRODUCTS_VIEW)
 
 
 @pytest.mark.parametrize(

@@ -100,9 +100,11 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 from app.shared_kernel.timezones import validate_timezone
 
 __all__ = [
+    "BULK_ROLE_TOO_MANY_USERS",
     "CONFLICT",
     "CURRENCY_LOCKED",
     "EMPTY_TELEGRAM_USER_ID_LIST",
+    "MAX_BULK_ROLE_USERS",
     "EXPIRES_AT_NOT_IN_FUTURE",
     "GLOBAL_PERMISSION_TENANT_OVERRIDE",
     "INVALID_CURRENCY",
@@ -155,11 +157,15 @@ __all__ = [
 ]
 
 # --- error codes ---------------------------------------------------------------------
+#: A bulk role operation with more Telegram user ids than one batch may carry.
+BULK_ROLE_TOO_MANY_USERS: Final = "bulk_role_too_many_users"
 CONFLICT: Final = "conflict"
 #: ``tenant_settings.currency`` is frozen once the shop has money history (BF1).
 CURRENCY_LOCKED: Final = "currency_locked"
 #: A bulk role operation without a single Telegram user id (nothing to apply).
 EMPTY_TELEGRAM_USER_ID_LIST: Final = "empty_telegram_user_id_list"
+#: Upper bound of one bulk role batch (the whole batch is refused above it).
+MAX_BULK_ROLE_USERS: Final = 100
 EXPIRES_AT_NOT_IN_FUTURE: Final = "expires_at_not_in_future"
 GLOBAL_PERMISSION_TENANT_OVERRIDE: Final = "global_permission_tenant_override"
 MODERATOR_HAS_GLOBAL_ACCESS: Final = "moderator_has_global_access"
@@ -1507,9 +1513,10 @@ class AccessAdminService(_AdminService):
             await self._ensure_actor_holds(
                 actor_telegram_id, await self._repo.role_permission_slugs(role.id, live_only=True)
             )
-            users = [await self._bulk_user(actor, tg) for tg in targets]
+            users = await self._bulk_users(actor, targets)
             granted: list[User] = []
-            for telegram_user_id, user in zip(targets, users, strict=True):
+            for telegram_user_id in targets:
+                user = users[telegram_user_id]
                 if await self._repo.get_user_role(user.id, role.id) is not None:
                     skipped.append(telegram_user_id)
                     continue
@@ -1521,6 +1528,9 @@ class AccessAdminService(_AdminService):
             if not applied:
                 raise _NoChange
             await self._session.flush()
+            # Routed BEFORE the shop assignments of a global ``tenants.view_all`` holder are
+            # dropped: the shops the targets belong to now still get the event.
+            log_tenants = await self._shops_of_users([user.id for user in granted])
             # Decided by the effective rights (a global deny of tenants.view_all wins).
             await self._drop_global_assignments(actor_telegram_id, granted)
             await self._audit(
@@ -1530,6 +1540,7 @@ class AccessAdminService(_AdminService):
                 entity_id=role.id,
                 before={"role": role.slug},
                 after={"role": role.slug, "applied": applied, "skipped": skipped},
+                log_tenants=log_tenants,
             )
         await self._invalidate(applied)
         return BulkRoleResult(role_id=role_id, applied=tuple(applied), skipped=tuple(skipped))
@@ -1550,16 +1561,21 @@ class AccessAdminService(_AdminService):
             role = await self._repo.get_role(role_id, include_deleted=True)
             if role is None:
                 raise EntityNotFoundError("Role not found", code=ROLE_NOT_FOUND)
-            users = [await self._bulk_user(actor, tg) for tg in targets]
-            for telegram_user_id, user in zip(targets, users, strict=True):
-                link = await self._repo.get_user_role(user.id, role.id)
+            users = await self._bulk_users(actor, targets)
+            doomed: list[UserRole] = []
+            for telegram_user_id in targets:
+                link = await self._repo.get_user_role(users[telegram_user_id].id, role.id)
                 if link is None:
                     skipped.append(telegram_user_id)
                     continue
-                await self._session.delete(link)
+                doomed.append(link)
                 applied.append(telegram_user_id)
             if not applied:
                 raise _NoChange
+            # Routed BEFORE the links disappear: a shop whose last holder lost the role logs too.
+            log_tenants = await self._shops_of_users([users[tg].id for tg in applied])
+            for link in doomed:
+                await self._session.delete(link)
             await self._session.flush()
             await self._audit(
                 actor_telegram_id,
@@ -1568,18 +1584,28 @@ class AccessAdminService(_AdminService):
                 entity_id=role.id,
                 before={"role": role.slug, "applied": applied, "skipped": skipped},
                 after={"role": role.slug},
+                log_tenants=log_tenants,
             )
         await self._invalidate(applied)
         return BulkRoleResult(role_id=role_id, applied=tuple(applied), skipped=tuple(skipped))
 
     def _bulk_targets(self, telegram_user_ids: Sequence[int]) -> list[int]:
-        """Deduplicated batch of Telegram user ids; an empty batch is a validation error."""
+        """Deduplicated batch of Telegram user ids: empty or oversized is a validation error."""
         targets = _unique_user_ids(telegram_user_ids)
         if not targets:
             raise ValidationError(
                 "telegram_user_ids must not be empty", code=EMPTY_TELEGRAM_USER_ID_LIST
             )
+        if len(targets) > MAX_BULK_ROLE_USERS:
+            raise ValidationError(
+                f"telegram_user_ids must not exceed {MAX_BULK_ROLE_USERS} ids",
+                code=BULK_ROLE_TOO_MANY_USERS,
+            )
         return targets
+
+    async def _bulk_users(self, actor: User, targets: Sequence[int]) -> dict[int, User]:
+        """Load and lock every batch target in canonical (sorted) id order (no deadlocks)."""
+        return {tg: await self._bulk_user(actor, tg) for tg in sorted(targets)}
 
     async def _bulk_user(self, actor: User, telegram_user_id: int) -> User:
         """The batch target: it must exist and be neither the actor nor a superuser."""
@@ -1587,6 +1613,19 @@ class AccessAdminService(_AdminService):
         ensure_not_self(actor, user)
         ensure_superuser_protected(actor, user)
         return user
+
+    async def _shops_of_users(self, user_ids: Iterable[UUID]) -> list[UUID]:
+        """Live shops the given staff members are assigned to (tenant log routing of a batch)."""
+        ids = list(user_ids)
+        if not ids:
+            return []
+        rows = await self._session.scalars(
+            select(TenantModerator.tenant_id)
+            .join(Tenant, Tenant.id == TenantModerator.tenant_id)
+            .where(TenantModerator.user_id.in_(ids), Tenant.is_deleted.is_(False))
+            .distinct()
+        )
+        return list(rows.all())
 
     async def upsert_override(
         self,

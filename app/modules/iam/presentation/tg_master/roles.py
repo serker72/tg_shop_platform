@@ -139,11 +139,16 @@ def parse_role_slug(text: str) -> str:
 
 
 def parse_telegram_ids(text: str) -> list[int]:
-    """Telegram user ids separated by commas/spaces as a ``TextInput`` type factory."""
+    """Telegram user ids separated by commas/spaces as a ``TextInput`` type factory.
+
+    A token must be plain ASCII digits: ``1_000``, ``+123`` or non-ASCII digits are refused.
+    """
     ids: list[int] = []
     for token in re.split(r"[\s,;]+", text.strip()):
         if not token:
             continue
+        if re.fullmatch(r"[0-9]+", token) is None:
+            raise ValueError(_("Некорректный Telegram ID."))
         try:
             ids.append(validate_telegram_user_id(int(token)))
         except (ValueError, DomainError) as error:
@@ -433,6 +438,9 @@ async def on_bulk_assign(
     role = await _role_or_back(message, manager)
     if role is None:
         return
+    # The counters of a previous attempt must not outlive a new input (as in on_open_bulk).
+    manager.dialog_data.pop("bulk_applied", None)
+    manager.dialog_data.pop("bulk_skipped", None)
     actor, role_id = actor_id(manager), role.id
     outcome = await mutate(
         manager, AccessAdminService, lambda s: s.assign_role_bulk(actor, value, role_id)

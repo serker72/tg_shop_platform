@@ -115,6 +115,9 @@ def _error_messages() -> dict[str, str]:
         ),
         "invalid_telegram_user_id": _("Некорректный Telegram ID."),
         "empty_telegram_user_id_list": _("Укажите хотя бы один Telegram ID."),
+        "bulk_role_too_many_users": _(
+            "Слишком много сотрудников: за один раз можно не более 100 Telegram ID."
+        ),
         "invalid_settings": _("Некорректное значение настройки."),
         "invalid_currency": _("Некорректная валюта."),
         "currency_locked": _(

@@ -41,6 +41,7 @@ from app.modules.iam.presentation.tg_master.roles import (
     module_of,
     module_titles,
     parse_role_slug,
+    parse_telegram_ids,
 )
 from app.modules.iam.snapshot import DecisionSource, PermissionSnapshot
 from app.shared_kernel.domain.exceptions import DomainError
@@ -953,6 +954,100 @@ async def test_system_role_permissions_show_stock_group() -> None:
     assert "• Просмотр стока" in text and "• Управление стоком / остатками" in text
     assert "• Загрузка / пополнение товара" in text
     assert "• Управление рефералами" in text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("501, 502;503  504", [501, 502, 503, 504]),
+        (" 501 ", [501]),
+        ("501, 501", [501, 501]),
+        ("", []),
+        ("   ", []),
+    ],
+)
+def test_parse_telegram_ids_accepts_separators_and_duplicates(
+    text: str, expected: list[int]
+) -> None:
+    assert parse_telegram_ids(text) == expected
+
+
+@pytest.mark.parametrize("text", ["abc", "501, abc", "1_000", "+123", "501.5", "١٢٣"])
+def test_parse_telegram_ids_rejects_non_digit_tokens(text: str) -> None:
+    with pytest.raises(ValueError):
+        parse_telegram_ids(text)
+
+
+@R4
+async def test_bulk_window_opens_from_card_with_back_button() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    await _open_card(env, "Custom \\(custom\\)")
+    assert "Массовое назначение" in env.buttons()
+    await env.press("Массовое назначение")
+    text = env.text()
+    assert "Массовое назначение роли «Custom»" in text
+    assert "Введите Telegram ID сотрудников через запятую или пробел." in text
+    assert "Назначено:" not in text
+    assert env._data("r_bulk_back")
+
+
+@R4
+async def test_bulk_assign_shows_counters_and_drops_stale_ones() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.access.handlers["assign_role_bulk"] = lambda actor, ids, role_id: SimpleNamespace(
+        applied=(501, 502), skipped=(503,)
+    )
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Массовое назначение")
+    await env.send("501, 502; 503")
+    assert "Назначено: 2, пропущено: 1." in env.text()
+    assert env.access.calls == [("assign_role_bulk", ACTOR, [501, 502, 503], role.id)]
+
+    env.access.handlers["assign_role_bulk"] = lambda actor, ids, role_id: SimpleNamespace(
+        applied=(), skipped=(501, 502, 503)
+    )
+    await env.send("501 502 503")
+    assert "Назначено: 0, пропущено: 3." in env.text()
+
+
+@R4
+async def test_bulk_assign_all_skipped_shows_no_changes() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.access._noop = True
+    env.access.handlers["assign_role_bulk"] = lambda actor, ids, role_id: SimpleNamespace(
+        applied=(), skipped=(501,)
+    )
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Массовое назначение")
+    await env.send("501")
+    assert "Без изменений." in env.text()
+    assert "Назначено: 0, пропущено: 1." in env.text()
+
+
+@R4
+async def test_invalid_bulk_ids_raise_an_alert_and_call_nothing() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Массовое назначение")
+    await env.send("501, +502")
+    assert "Некорректный Telegram ID." in env.text()
+    assert env.access.calls == []
+
+
+@R4
+async def test_forged_bulk_callback_without_roles_manage_is_denied() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    await _open_card(env, "Custom \\(custom\\)")
+    env.snapshot = VIEWER
+    env.access.calls.clear()
+    await env.forge("r_bulk", "r_bulk", "r_bulk")
+    assert env.access.calls == []
+    assert "Custom" not in env.text()
 
 
 @R4
