@@ -453,6 +453,9 @@ async def on_bulk_assign(
 async def on_invalid_bulk_ids(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
+    # Stale counters of an earlier attempt must not stand next to the new error notice.
+    manager.dialog_data.pop("bulk_applied", None)
+    manager.dialog_data.pop("bulk_skipped", None)
     await notice_and_alert(manager, error_text("invalid_telegram_user_id"))
 
 

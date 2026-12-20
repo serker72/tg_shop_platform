@@ -1013,6 +1013,43 @@ async def test_bulk_assign_shows_counters_and_drops_stale_ones() -> None:
 
 
 @R4
+async def test_bulk_assign_error_drops_previous_counters() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.access.handlers["assign_role_bulk"] = lambda actor, ids, role_id: SimpleNamespace(
+        applied=(501,), skipped=()
+    )
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Массовое назначение")
+    await env.send("501")
+    assert "Назначено: 1, пропущено: 0." in env.text()
+
+    env.access.errors["assign_role_bulk"] = DomainError("no", code="conflict")
+    await env.send("502")
+    text = env.text()
+    assert error_text("conflict") in text
+    assert "Назначено:" not in text
+
+
+@R4
+async def test_invalid_bulk_ids_drops_previous_counters() -> None:
+    role = make_role("Custom", "custom")
+    env = Env(ROLES_ADMIN, roles=[role])
+    env.access.handlers["assign_role_bulk"] = lambda actor, ids, role_id: SimpleNamespace(
+        applied=(501, 502), skipped=(503,)
+    )
+    await _open_card(env, "Custom \\(custom\\)")
+    await env.press("Массовое назначение")
+    await env.send("501, 502, 503")
+    assert "Назначено: 2, пропущено: 1." in env.text()
+
+    await env.send("501, +502")
+    text = env.text()
+    assert "Некорректный Telegram ID." in text
+    assert "Назначено:" not in text
+
+
+@R4
 async def test_bulk_assign_all_skipped_shows_no_changes() -> None:
     role = make_role("Custom", "custom")
     env = Env(ROLES_ADMIN, roles=[role])
