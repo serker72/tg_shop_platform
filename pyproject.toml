@@ -1,6 +1,6 @@
 [project]
 name = "tg-shop-platform"
-version = "0.1.3"
+version = "0.1.4"
 description = "Multi-tenant SaaS platform for Telegram shop bots (master bot + bot worker)"
 readme = "README.md"
 authors = [

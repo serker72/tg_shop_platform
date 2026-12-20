@@ -324,6 +324,8 @@ def test_iam_audit_mapping_table_covers_only_staff_roles_and_settings() -> None:
         "iam.role.create",
         "iam.role.set_permissions",
         "iam.user_role.assign",
+        "iam.user_role.assign_bulk",
+        "iam.user_role.revoke_bulk",
         "iam.override.upsert",
         "iam.moderator.assign",
         "iam.tenant.settings_update",

@@ -98,7 +98,13 @@ _C_STATES: dict[str, set[Any]] = {
         StaffSG.timezone_presets,
         StaffSG.timezone_results,
     },
-    "roles": {RolesSG.card, RolesSG.rename, RolesSG.permissions, RolesSG.confirm},
+    "roles": {
+        RolesSG.card,
+        RolesSG.rename,
+        RolesSG.permissions,
+        RolesSG.confirm,
+        RolesSG.bulk_assign,
+    },
     "overrides": {OverridesSG.list, OverridesSG.item, OverridesSG.delete},
     "effective": {EffectiveSG.list, EffectiveSG.tenant, EffectiveSG.shop},
     "settings": {SettingsSG.confirm, SettingsSG.edit, SettingsSG.retention_confirm},
@@ -321,7 +327,7 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_134_windows() -> None:
+def test_matrix_total_is_135_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes."""
     total = 0
@@ -329,7 +335,7 @@ def test_matrix_total_is_134_windows() -> None:
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 134
+    assert total == 135
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

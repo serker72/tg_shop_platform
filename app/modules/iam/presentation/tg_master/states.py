@@ -44,6 +44,7 @@ class RolesSG(StatesGroup):
     create_slug = State()
     rename = State()
     permissions = State()
+    bulk_assign = State()
     confirm = State()
 
 

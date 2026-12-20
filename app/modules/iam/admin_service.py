@@ -31,8 +31,17 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 from uuid import UUID
@@ -93,6 +102,7 @@ from app.shared_kernel.timezones import validate_timezone
 __all__ = [
     "CONFLICT",
     "CURRENCY_LOCKED",
+    "EMPTY_TELEGRAM_USER_ID_LIST",
     "EXPIRES_AT_NOT_IN_FUTURE",
     "GLOBAL_PERMISSION_TENANT_OVERRIDE",
     "INVALID_CURRENCY",
@@ -125,6 +135,7 @@ __all__ = [
     "USER_EXISTS",
     "USER_NOT_FOUND",
     "AccessAdminService",
+    "BulkRoleResult",
     "RoleAdminService",
     "TenantAdminService",
     "UserAdminService",
@@ -147,6 +158,8 @@ __all__ = [
 CONFLICT: Final = "conflict"
 #: ``tenant_settings.currency`` is frozen once the shop has money history (BF1).
 CURRENCY_LOCKED: Final = "currency_locked"
+#: A bulk role operation without a single Telegram user id (nothing to apply).
+EMPTY_TELEGRAM_USER_ID_LIST: Final = "empty_telegram_user_id_list"
 EXPIRES_AT_NOT_IN_FUTURE: Final = "expires_at_not_in_future"
 GLOBAL_PERMISSION_TENANT_OVERRIDE: Final = "global_permission_tenant_override"
 MODERATOR_HAS_GLOBAL_ACCESS: Final = "moderator_has_global_access"
@@ -286,6 +299,11 @@ def validate_permission_slugs(slugs: Iterable[str]) -> frozenset[str]:
     return result
 
 
+def _unique_user_ids(telegram_user_ids: Iterable[int]) -> list[int]:
+    """Deduplicate Telegram user ids keeping the first-seen order."""
+    return list(dict.fromkeys(telegram_user_ids))
+
+
 def ensure_not_self(actor: User, target: User) -> None:
     """Nobody changes their own rights/status (self-grant, self-revoke, self-delete)."""
     if actor.id == target.id:
@@ -410,7 +428,9 @@ _LOG_EVENTS: Final[Mapping[str, tuple[TenantLogEventType, str]]] = {
     "iam.role.delete": (TenantLogEventType.ROLE_CHANGE, "delete"),
     "iam.role.set_permissions": (TenantLogEventType.ROLE_CHANGE, "set_permissions"),
     "iam.user_role.assign": (TenantLogEventType.ROLE_CHANGE, "assign_role"),
+    "iam.user_role.assign_bulk": (TenantLogEventType.ROLE_CHANGE, "assign_role"),
     "iam.user_role.revoke": (TenantLogEventType.ROLE_CHANGE, "revoke_role"),
+    "iam.user_role.revoke_bulk": (TenantLogEventType.ROLE_CHANGE, "revoke_role"),
     "iam.override.upsert": (TenantLogEventType.ROLE_CHANGE, "upsert_override"),
     "iam.override.remove": (TenantLogEventType.ROLE_CHANGE, "remove_override"),
 }
@@ -430,7 +450,13 @@ def _role_log_details(
         key = {"rename": "name", "change_slug": "slug"}.get(verb, "is_active")
         return {key: nxt.get(key)}
     if verb in ("assign_role", "revoke_role"):
-        return {"role": (nxt or prev).get("role")}
+        details: dict[str, Any] = {"role": (nxt or prev).get("role")}
+        # Bulk audit payloads carry the batch state: the log shows only the counts.
+        batch = nxt if "applied" in nxt else prev
+        if "applied" in batch or "skipped" in batch:
+            details["applied"] = len(batch.get("applied") or ())
+            details["skipped"] = len(batch.get("skipped") or ())
+        return details
     return {k: v for k, v in (nxt or prev).items() if k != "concurrent_update"}
 
 
@@ -1392,6 +1418,15 @@ class RoleAdminService(_AdminService):
 # --- assignments: user roles, overrides, shop moderators --------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class BulkRoleResult:
+    """Outcome of a bulk role operation: the ``applied`` and skipped Telegram user ids."""
+
+    role_id: UUID
+    applied: tuple[int, ...]
+    skipped: tuple[int, ...]
+
+
 class AccessAdminService(_AdminService):
     """User roles and overrides (``roles.manage``), shop moderators (``moderators.manage``)."""
 
@@ -1451,6 +1486,107 @@ class AccessAdminService(_AdminService):
                 },
             )
         await self._invalidate([telegram_user_id])
+
+    async def assign_role_bulk(
+        self, actor_telegram_id: int, telegram_user_ids: Sequence[int], role_id: UUID
+    ) -> BulkRoleResult:
+        """Give one role to a batch of staff users: all or nothing (TZ §46.7).
+
+        The ids are deduplicated keeping their order; users already holding the role are
+        skipped. Any invalid target (unknown / deleted / self / protected superuser) refuses
+        the WHOLE batch: nothing is written, audited or invalidated.
+        """
+        applied: list[int] = []
+        skipped: list[int] = []
+        async with self._transaction():
+            actor = await self._authorize(actor_telegram_id, ROLES_MANAGE)
+            targets = self._bulk_targets(telegram_user_ids)
+            role = await self._repo.get_role(role_id)
+            if role is None or not role.is_active:
+                raise EntityNotFoundError("Role not found", code=ROLE_NOT_FOUND)
+            await self._ensure_actor_holds(
+                actor_telegram_id, await self._repo.role_permission_slugs(role.id, live_only=True)
+            )
+            users = [await self._bulk_user(actor, tg) for tg in targets]
+            granted: list[User] = []
+            for telegram_user_id, user in zip(targets, users, strict=True):
+                if await self._repo.get_user_role(user.id, role.id) is not None:
+                    skipped.append(telegram_user_id)
+                    continue
+                self._session.add(
+                    UserRole(user_id=user.id, role_id=role.id, granted_by_id=actor.id)
+                )
+                applied.append(telegram_user_id)
+                granted.append(user)
+            if not applied:
+                raise _NoChange
+            await self._session.flush()
+            # Decided by the effective rights (a global deny of tenants.view_all wins).
+            await self._drop_global_assignments(actor_telegram_id, granted)
+            await self._audit(
+                actor_telegram_id,
+                "iam.user_role.assign_bulk",
+                entity_type="role",
+                entity_id=role.id,
+                before={"role": role.slug},
+                after={"role": role.slug, "applied": applied, "skipped": skipped},
+            )
+        await self._invalidate(applied)
+        return BulkRoleResult(role_id=role_id, applied=tuple(applied), skipped=tuple(skipped))
+
+    async def revoke_role_bulk(
+        self, actor_telegram_id: int, telegram_user_ids: Sequence[int], role_id: UUID
+    ) -> BulkRoleResult:
+        """Take one role away from a batch of staff users: all or nothing (TZ §46.7).
+
+        A deleted or deactivated role is found too (its links are revoked); users without the
+        link are skipped; any invalid target refuses the whole batch.
+        """
+        applied: list[int] = []
+        skipped: list[int] = []
+        async with self._transaction():
+            actor = await self._authorize(actor_telegram_id, ROLES_MANAGE)
+            targets = self._bulk_targets(telegram_user_ids)
+            role = await self._repo.get_role(role_id, include_deleted=True)
+            if role is None:
+                raise EntityNotFoundError("Role not found", code=ROLE_NOT_FOUND)
+            users = [await self._bulk_user(actor, tg) for tg in targets]
+            for telegram_user_id, user in zip(targets, users, strict=True):
+                link = await self._repo.get_user_role(user.id, role.id)
+                if link is None:
+                    skipped.append(telegram_user_id)
+                    continue
+                await self._session.delete(link)
+                applied.append(telegram_user_id)
+            if not applied:
+                raise _NoChange
+            await self._session.flush()
+            await self._audit(
+                actor_telegram_id,
+                "iam.user_role.revoke_bulk",
+                entity_type="role",
+                entity_id=role.id,
+                before={"role": role.slug, "applied": applied, "skipped": skipped},
+                after={"role": role.slug},
+            )
+        await self._invalidate(applied)
+        return BulkRoleResult(role_id=role_id, applied=tuple(applied), skipped=tuple(skipped))
+
+    def _bulk_targets(self, telegram_user_ids: Sequence[int]) -> list[int]:
+        """Deduplicated batch of Telegram user ids; an empty batch is a validation error."""
+        targets = _unique_user_ids(telegram_user_ids)
+        if not targets:
+            raise ValidationError(
+                "telegram_user_ids must not be empty", code=EMPTY_TELEGRAM_USER_ID_LIST
+            )
+        return targets
+
+    async def _bulk_user(self, actor: User, telegram_user_id: int) -> User:
+        """The batch target: it must exist and be neither the actor nor a superuser."""
+        user = await self._target_user(telegram_user_id)
+        ensure_not_self(actor, user)
+        ensure_superuser_protected(actor, user)
+        return user
 
     async def upsert_override(
         self,

@@ -443,6 +443,9 @@ msgstr ""
 "Введите Telegram ID сотрудника (число). Username подхватится при его "
 "первом /start."
 
+msgid "Введите Telegram ID сотрудников через запятую или пробел."
+msgstr "Введите Telegram ID сотрудников через запятую или пробел."
+
 msgid ""
 "Введите URL CryptoBot (https://pay.crypt.bot/api или https://testnet-"
 "pay.crypt.bot/api):"
@@ -1186,6 +1189,13 @@ msgstr "Магазины:"
 msgid "Магазины: {count}"
 msgstr "Магазины: {count}"
 
+msgid "Массовое назначение"
+msgstr "Массовое назначение"
+
+#, python-brace-format
+msgid "Массовое назначение роли «{name}»."
+msgstr "Массовое назначение роли «{name}»."
+
 msgid "Массовое редактирование"
 msgstr "Массовое редактирование"
 
@@ -1275,6 +1285,13 @@ msgstr "Название: от 1 до 128 символов."
 
 msgid "Назначение прокси"
 msgstr "Назначение прокси"
+
+msgid "Назначено"
+msgstr "Назначено"
+
+#, python-brace-format
+msgid "Назначено: {applied}, пропущено: {skipped}."
+msgstr "Назначено: {applied}, пропущено: {skipped}."
 
 msgid "Настройки"
 msgstr "Настройки"
@@ -2221,6 +2238,9 @@ msgstr "Прокси: {proxy}"
 msgid "Пропустить"
 msgstr "Пропустить"
 
+msgid "Пропущено"
+msgstr "Пропущено"
+
 #, python-brace-format
 msgid "Пропущено (уже размещено): {skipped}"
 msgstr "Пропущено (уже размещено): {skipped}"
@@ -2759,6 +2779,9 @@ msgstr "Укажите название кнопки."
 
 msgid "Укажите причину (до 500 символов)."
 msgstr "Укажите причину (до 500 символов)."
+
+msgid "Укажите хотя бы один Telegram ID."
+msgstr "Укажите хотя бы один Telegram ID."
 
 msgid "Укажите хотя бы один корректный chat ID."
 msgstr "Укажите хотя бы один корректный chat ID."

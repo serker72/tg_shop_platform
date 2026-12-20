@@ -384,6 +384,8 @@ def _detail_labels(gettext: Callable[[str], str]) -> dict[str, str]:
         "granted": gettext("Выданы"),
         "revoked": gettext("Отозваны"),
         "role": gettext("Роль"),
+        "applied": gettext("Назначено"),
+        "skipped": gettext("Пропущено"),
         "slug": gettext("Slug"),
         "permission": gettext("Право"),
         "tenant_id": gettext("Магазин"),

@@ -13,6 +13,7 @@ lives in the widget until "Save" calls ``set_permissions`` with the exact set.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from operator import itemgetter
 from typing import Any, Final, cast
@@ -34,7 +35,12 @@ from aiogram_dialog.widgets.kbd import (
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
-from app.modules.iam.admin_service import RoleAdminService, validate_role_slug
+from app.modules.iam.admin_service import (
+    AccessAdminService,
+    RoleAdminService,
+    validate_role_slug,
+    validate_telegram_user_id,
+)
 from app.modules.iam.permissions import ROLES_MANAGE, SEED_PERMISSIONS
 from app.modules.iam.presentation.tg_master.common import (
     parse_uuid,
@@ -66,7 +72,14 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
     wizard_nav_row,
 )
 
-__all__ = ["MODULES", "PERMISSION_NAMES", "module_of", "parse_role_slug", "roles_dialog"]
+__all__ = [
+    "MODULES",
+    "PERMISSION_NAMES",
+    "module_of",
+    "parse_role_slug",
+    "parse_telegram_ids",
+    "roles_dialog",
+]
 
 PAGE_SIZE: Final = 10
 PERMS_WIDGET: Final = "r_perms"
@@ -125,6 +138,19 @@ def parse_role_slug(text: str) -> str:
     return slug
 
 
+def parse_telegram_ids(text: str) -> list[int]:
+    """Telegram user ids separated by commas/spaces as a ``TextInput`` type factory."""
+    ids: list[int] = []
+    for token in re.split(r"[\s,;]+", text.strip()):
+        if not token:
+            continue
+        try:
+            ids.append(validate_telegram_user_id(int(token)))
+        except (ValueError, DomainError) as error:
+            raise ValueError(_("Некорректный Telegram ID.")) from error
+    return ids
+
+
 # --- access and helpers ----------------------------------------------------------------
 
 
@@ -145,6 +171,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
 def _labels() -> dict[str, Any]:
     return {
         "btn_create": _("Создать роль"),
+        "btn_bulk": _("Массовое назначение"),
         "btn_perms": _("Права роли"),
         "btn_rename": _("Переименовать"),
         "btn_save": _("Сохранить"),
@@ -334,6 +361,27 @@ async def confirm_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
     return _page(dialog_manager, questions.get(action, ""))
 
 
+async def bulk_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    if not _allowed(dialog_manager):
+        return _denied(dialog_manager)
+    role = await _current_role(dialog_manager)
+    if role is None:
+        return _page(dialog_manager, error_text("role_not_found"))
+    lines = [
+        _("Массовое назначение роли «{name}».").format(name=role.name),
+        _("Введите Telegram ID сотрудников через запятую или пробел."),
+    ]
+    applied = dialog_manager.dialog_data.get("bulk_applied")
+    if isinstance(applied, int):
+        skipped = dialog_manager.dialog_data.get("bulk_skipped")
+        lines.append(
+            _("Назначено: {applied}, пропущено: {skipped}.").format(
+                applied=applied, skipped=skipped if isinstance(skipped, int) else 0
+            )
+        )
+    return _page(dialog_manager, *lines, heading=True, has_role=True)
+
+
 # --- handlers --------------------------------------------------------------------------
 
 
@@ -368,6 +416,36 @@ async def on_open_permissions(
             await picker.set_checked(slug, True)
     manager.dialog_data["module"] = next(iter(MODULES))
     await manager.switch_to(RolesSG.permissions)
+
+
+async def on_open_bulk(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    role = await _role_or_back(callback, manager)
+    if role is None:
+        return
+    manager.dialog_data.pop("bulk_applied", None)
+    manager.dialog_data.pop("bulk_skipped", None)
+    await manager.switch_to(RolesSG.bulk_assign)
+
+
+async def on_bulk_assign(
+    message: Message, widget: Any, manager: DialogManager, value: list[int]
+) -> None:
+    role = await _role_or_back(message, manager)
+    if role is None:
+        return
+    actor, role_id = actor_id(manager), role.id
+    outcome = await mutate(
+        manager, AccessAdminService, lambda s: s.assign_role_bulk(actor, value, role_id)
+    )
+    if outcome.ok and outcome.value is not None:
+        manager.dialog_data["bulk_applied"] = len(outcome.value.applied)
+        manager.dialog_data["bulk_skipped"] = len(outcome.value.skipped)
+
+
+async def on_invalid_bulk_ids(
+    message: Message, widget: Any, manager: DialogManager, error: Any
+) -> None:
+    await notice_and_alert(manager, error_text("invalid_telegram_user_id"))
 
 
 async def on_toggle(event: Any, widget: Any, manager: DialogManager, item: str) -> None:
@@ -565,6 +643,12 @@ def roles_dialog() -> Dialog:
                     Format("{btn_rename}"), id="r_rename", state=RolesSG.rename, when="has_role"
                 ),
                 Button(
+                    Format("{btn_bulk}"),
+                    id="r_bulk",
+                    on_click=on_open_bulk,
+                    when="has_role",
+                ),
+                Button(
                     Format("{btn_deactivate}"),
                     id="deactivate",
                     on_click=on_ask,
@@ -594,6 +678,19 @@ def roles_dialog() -> Dialog:
             nav_menu_row(_back(RolesSG.card, "r_rename_back")),
             state=RolesSG.rename,
             getter=prompt_getter,
+        ),
+        Window(
+            text,
+            TextInput(
+                id="r_bulk_in",
+                type_factory=parse_telegram_ids,
+                on_success=on_bulk_assign,
+                on_error=on_invalid_bulk_ids,
+            ),
+            nav_menu_row(_back(RolesSG.card, "r_bulk_back")),
+            state=RolesSG.bulk_assign,
+            parse_mode=ParseMode.HTML,
+            getter=bulk_getter,
         ),
         Window(
             text,
