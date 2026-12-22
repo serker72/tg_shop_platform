@@ -23,6 +23,13 @@ class HeadingCatalog(FakeCatalog):
             self.subcategories[sub.id] = sub
         self.product = _product(tenant_id, "Том 1")
         self.products[self.product.id] = self.product
+        #: A product whose name needs HTML escaping and has no "Том 1" in it.
+        self.escaped_product = _product(tenant_id, "Том <1> & Co")
+        self.products[self.escaped_product.id] = self.escaped_product
+        escaped_placement = _placement(
+            tenant_id, self.escaped_product.id, next(iter(self.subcategories))
+        )
+        self.placements[escaped_placement.id] = escaped_placement
         placement = _placement(tenant_id, self.product.id, next(iter(self.subcategories)))
         self.placements[placement.id] = placement
 
@@ -57,6 +64,25 @@ async def catalog_env() -> Env:
     catalog = HeadingCatalog(tenant.id)
     items = FakeItems(tenant.id)
     unit = _unit(tenant.id, catalog.product.id)
+    items.units[unit.id] = unit
+    env = _env(tenant, catalog, items)
+    await _open_catalog(env, tenant)
+    return env
+
+
+@pytest.fixture
+async def escaped_env() -> Env:
+    """Shop with a product named so that the heading needs HTML escaping."""
+    tenant = _tenant("Лавка <А> & Б", "shop-1")
+    catalog = HeadingCatalog(tenant.id)
+    catalog.products.pop(catalog.product.id)
+    placement_ids = [
+        p.id for p in catalog.placements.values() if p.product_id == catalog.product.id
+    ]
+    for pid in placement_ids:
+        catalog.placements.pop(pid)
+    items = FakeItems(tenant.id)
+    unit = _unit(tenant.id, catalog.escaped_product.id)
     items.units[unit.id] = unit
     env = _env(tenant, catalog, items)
     await _open_catalog(env, tenant)
@@ -124,3 +150,43 @@ async def test_catalog_shop_heading(catalog_env: Env, route: tuple[str, ...]) ->
         else:
             await catalog_env.press(step, regex=step.startswith(".*"))
     catalog_env.assert_html_heading("<b>Магазин: Лавка &lt;А&gt; &amp; Б</b>")
+
+
+#: Windows of ONE product / placement: right after the shop heading goes the product
+#: context (the admin must see which product the prices / placements belong to).
+PRODUCT_HEADING = "<b>Товар: Том &lt;1&gt; &amp; Co</b>"
+PRODUCT_ROUTES = (
+    "product_price_currency",
+    "product_prices",
+    "placements",
+    "placement_card",
+    "placement_price_currency",
+    "placement_prices",
+)
+NO_PRODUCT_ROUTES = ("product_create_prices", "bulk_prices", "placement_bulk_prices")
+#: Product button of the escaped product (instead of the "Том 1" one of ``ROUTES``).
+_ESCAPED_PRODUCT = ".*& Co.*"
+
+
+@pytest.mark.parametrize("route", PRODUCT_ROUTES)
+async def test_product_windows_show_product_heading_after_shop_heading(
+    escaped_env: Env, route: str
+) -> None:
+    route_steps = tuple(_ESCAPED_PRODUCT if step == ".*Том 1.*" else step for step in ROUTES[route])
+    for step in route_steps:
+        await escaped_env.press(step, regex=step.startswith(".*"))
+    lines = escaped_env.text().split("\n")
+    assert lines[0] == "<b>Магазин: Лавка &lt;А&gt; &amp; Б</b>"
+    assert lines[1] == PRODUCT_HEADING  # directly after the shop heading, escaped
+
+
+@pytest.mark.parametrize("route", NO_PRODUCT_ROUTES)
+async def test_product_windows_without_product_context_have_no_product_heading(
+    catalog_env: Env, route: str
+) -> None:
+    for step in ROUTES[route]:
+        if step == "Новый товар":
+            await catalog_env.send(step)
+        else:
+            await catalog_env.press(step, regex=step.startswith(".*"))
+    assert "Товар:" not in catalog_env.text()

@@ -24,7 +24,7 @@ import structlog
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ContentType, Message
-from aiogram_dialog import Dialog, DialogManager, Window
+from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
@@ -75,6 +75,16 @@ PHOTO_MAX_BYTES = 10 * 1024 * 1024
 PRICE_CODES: Final[tuple[str, ...]] = ("RUB", "USD", "EUR")
 #: One-price windows of override prices: a number or «-» (reset to the base price).
 _OVERRIDE_MODES: Final[frozenset[str]] = frozenset({"placement", "bulk_placement"})
+#: One-price windows of the base prices (edit / bulk, fix-wave III review): «-» clears the
+#: price of the chosen NON-base currency; the create window keeps the number-only parser.
+_DASH_CLEAR_MODES: Final[frozenset[str]] = frozenset({"edit", "bulk"})
+#: Refusal of clearing the price of the shop currency (dialog pre-check and service guard).
+BASE_PRICE_CLEAR_REFUSED: Final = _(
+    "Нельзя очистить цену в основной валюте магазина ({currency}). "
+    "Сначала смените валюту магазина или выключите товар."
+)
+#: Input hint of the edit / bulk price windows.
+_DASH_HINT: Final = _("«-» — очистить цену в не основной валюте магазина; «0» не принимается.")
 
 
 def _tenant(manager: DialogManager) -> UUID:
@@ -112,6 +122,7 @@ def _error_messages() -> dict[str, str]:
         "invalid_price": _("Некорректная цена: положительное число, до двух знаков после запятой."),
         "invalid_product_price": _("Нужно указать ровно одну цену — в валюте магазина."),
         "unknown_shop_currency": _("Валюта магазина не распознана."),
+        "base_price_clear_refused": BASE_PRICE_CLEAR_REFUSED,
         "invalid_sort_order": _("Некорректный порядок: целое число от 0 до 1000000."),
         "invalid_description": _("Описание слишком длинное."),
         "invalid_placement_description": _("Описание слишком длинное (до 1024 символов)."),
@@ -1116,21 +1127,56 @@ async def bulk_price_currency_getter(
     }
 
 
+def _product_heading(name: str) -> str:
+    """Product context line of a window of ONE product / placement (fix-wave III review):
+    right after the shop heading, the name is HTML-escaped."""
+    return f"<b>{escape(_('Товар: {name}').format(name=name))}</b>\n"
+
+
+async def _product_heading_of(manager: DialogManager, service: CatalogService, product: Any) -> str:
+    """Heading of an already loaded product (``""`` when the shop language is unreadable)."""
+    try:
+        lang = await service.shop_language(actor_id(manager), _tenant(manager))
+    except DomainError:
+        return ""
+    return _product_heading(get_localized(product.name_i18n, lang, lang))
+
+
+async def _product_context(manager: DialogManager, id_key: str) -> str:
+    """Product heading of a window of ONE entity: ``product_id`` - the product windows,
+    ``placement_id`` - the placement windows (the product of the placement, one extra
+    read). Read access is checked by the service; an unreadable entity -> no line."""
+    try:
+        service = await _service(manager)
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        entity_id = _need_id(manager, id_key)
+        if id_key == "placement_id":
+            placement = await service.get_placement(actor, tenant_id, entity_id)
+            entity_id = placement.product_id
+        product = await service.get_product(actor, tenant_id, entity_id)
+    except DomainError:
+        return ""
+    return await _product_heading_of(manager, service, product)
+
+
 async def price_currency_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     values = {code: "—" for code in PRICE_CODES}
     try:
-        product = await (await _service(manager)).get_product(
+        service = await _service(manager)
+        product = await service.get_product(
             actor_id(manager), _tenant(manager), _need_id(manager, "product_id")
         )
     except DomainError:
         return _denied(manager, can_edit=False, **{f"btn_{c.lower()}": c for c in PRICE_CODES})
+    heading = await _product_heading_of(manager, service, product)
     for code in PRICE_CODES:
         values[code] = _fmt_price(getattr(product, f"price_{code.lower()}"))
     lines = [_("Цены товара. Выберите валюту, чтобы изменить цену:")]
     lines += [f"{code}: {values[code]}" for code in PRICE_CODES]
     return {
-        "text": escape(compose(manager, *lines)),
+        "text": heading + escape(compose(manager, *lines)),
         "can_edit": True,
         **{f"btn_{code.lower()}": f"{code} {values[code]}" for code in PRICE_CODES},
         **nav_texts(),
@@ -1150,12 +1196,13 @@ async def placement_price_currency_getter(
         )
     except DomainError:
         return _denied(manager, can_edit=False, **{f"btn_{c.lower()}": c for c in PRICE_CODES})
+    heading = await _product_context(manager, "placement_id")
     for code in PRICE_CODES:
         values[code] = _fmt_price(getattr(placement, f"price_override_{code.lower()}"))
     lines = [_("Цены размещения (override). Выберите валюту, чтобы изменить цену:")]
     lines += [f"{code}: {values[code]}" for code in PRICE_CODES]
     return {
-        "text": escape(compose(manager, *lines)),
+        "text": heading + escape(compose(manager, *lines)),
         "can_edit": True,
         **{f"btn_{code.lower()}": f"{code} {values[code]}" for code in PRICE_CODES},
         **nav_texts(),
@@ -1191,8 +1238,17 @@ async def single_price_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
             if mode == "create"
             else _("Введите цену товара в валюте {currency}:")
         )
+    # Edit / bulk (fix-wave III review): «-» clears the price of a non-base currency.
+    hint = _DASH_HINT if mode in _DASH_CLEAR_MODES else ""
+    # Product context of the windows of ONE product / placement; the create and bulk
+    # windows (several / no product yet) carry none.
+    context = ""
+    if mode == "edit":
+        context = await _product_context(manager, "product_id")
+    elif mode == "placement":
+        context = await _product_context(manager, "placement_id")
     return {
-        "text": escape(compose(manager, prompt.format(currency=currency))),
+        "text": context + escape(compose(manager, prompt.format(currency=currency), hint)),
         **nav_texts(),
         **nav_wizard_texts(),
     }
@@ -1201,12 +1257,25 @@ async def single_price_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
 async def _single_price_error(
     message: Message, widget: Any, manager: DialogManager, error: Any
 ) -> None:
-    if str(manager.dialog_data.get("price_mode", "edit")) in _OVERRIDE_MODES:
+    # Fix-wave III review: the window is re-rendered with the notice - the old message
+    # (left without buttons) is deleted instead of staying above the new one.
+    manager.show_mode = ShowMode.DELETE_AND_SEND
+    mode = str(manager.dialog_data.get("price_mode", "edit"))
+    if mode in _OVERRIDE_MODES:
         await notice_and_alert(
             manager,
             _(
                 "Некорректная цена: введите положительное число, до двух знаков после запятой, "
                 "или «-» для сброса."
+            ),
+        )
+        return
+    if mode in _DASH_CLEAR_MODES:
+        await notice_and_alert(
+            manager,
+            _(
+                "Некорректная цена: введите положительное число, до двух знаков после запятой, "
+                "или «-» для очистки цены."
             ),
         )
         return
@@ -1225,10 +1294,17 @@ def _override_price_factory(text: str) -> str:
 async def _single_price_entered(
     message: Message, widget: Any, manager: DialogManager, data: str
 ) -> None:
+    # Fix-wave III review: after the input the window (or the next one) is rendered anew -
+    # the old message is deleted instead of being left above it without buttons.
+    manager.show_mode = ShowMode.DELETE_AND_SEND
     try:
         await _single_price_apply(manager, None if data == "-" else Decimal(data))
     except DomainError as error:
-        await notice_and_alert(manager, error_text(error.code))
+        text = error_text(error.code)
+        if error.code == "base_price_clear_refused":
+            # The service guard names no currency: the one of the window is substituted.
+            text = text.format(currency=str(manager.dialog_data.get("price_currency") or ""))
+        await notice_and_alert(manager, text)
 
 
 async def _single_price_apply(manager: DialogManager, value: Decimal | None) -> None:
@@ -1301,6 +1377,36 @@ async def _single_price_apply(manager: DialogManager, value: Decimal | None) -> 
     rub, usd, eur = (value if code == currency else None for code in PRICE_CODES)
     actor = actor_id(manager)
     tenant_id = _tenant(manager)
+    if value is None:
+        # «-» of the edit / bulk windows (fix-wave III review, variant A): clears the price
+        # of the chosen currency only. The shop currency's price is refused here (the
+        # service guards it too - ``base_price_clear_refused``). The create window never
+        # gets ``None``: its parser accepts positive numbers only.
+        if currency == await _shop_currency(manager):
+            await notice_and_alert(manager, BASE_PRICE_CLEAR_REFUSED.format(currency=currency))
+            return
+        clear_kw: dict[str, Any] = {f"clear_price_{currency.lower()}": True}
+        if mode == "bulk":
+            ids = _hex_ids(manager.dialog_data.get("bulk_ids", []))
+            bulk_clear = await mutate(
+                manager,
+                CatalogService,
+                lambda s: s.bulk_set_product_prices(actor, tenant_id, ids, **clear_kw),
+            )
+            if bulk_clear.ok:
+                manager.dialog_data["bulk_ids"] = []
+                await manager.switch_to(CatalogSG.bulk)
+            return
+        clear_outcome = await mutate(
+            manager,
+            CatalogService,
+            lambda s: s.set_product_prices(
+                actor, tenant_id, _need_id(manager, "product_id"), **clear_kw
+            ),
+        )
+        if clear_outcome.ok:
+            await manager.switch_to(CatalogSG.product_card)
+        return
     if mode == "bulk":
         # Bulk prices (fix-wave III, task 2): one currency chosen by the user, one
         # price for every selected product; the other columns are not touched.
@@ -1369,15 +1475,22 @@ def _form_back(edit_key: str, card_state: Any, list_state: Any) -> Any:
 
 
 def _single_price_window(
-    state: Any, prefix: str, back_widget: Any, *, override: bool = False
+    state: Any,
+    prefix: str,
+    back_widget: Any,
+    *,
+    override: bool = False,
+    dash_clear: bool = False,
 ) -> Window:
     """One price in the shop currency / chosen currency (fix-wave III, task 2);
-    ``override`` = an override price: a positive number or «-» (reset to the base price)."""
+    ``override`` = an override price: a positive number or «-» (reset to the base price);
+    ``dash_clear`` = a base price of the edit / bulk windows (fix-wave III review): «-"
+    clears the column of a NON-base currency (the create window keeps ``_price_factory``)."""
     return Window(
         Format("{shop_heading}{text}"),
         TextInput(
             id=f"{prefix}_val",
-            type_factory=_override_price_factory if override else _price_factory,
+            type_factory=(_override_price_factory if override or dash_clear else _price_factory),
             on_success=_single_price_entered,
             on_error=_single_price_error,
         ),
@@ -1412,6 +1525,8 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
     except DomainError:
         return _denied(manager, can_add=False)
     extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
+    # Product context (fix-wave III review): the admin sees whose placements these are.
+    heading = await _product_context(manager, "product_id")
     items = []
     for p in rows:
         override = any(
@@ -1420,7 +1535,8 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         name = short(names.get(p.subcategory_id, "?"))
         items.append((p.id.hex, f"{_mark(p.is_active)}{'✏️' if override else ''} {name}"))
     return {
-        "text": compose_heading(
+        "text": heading
+        + compose_heading(
             manager, _("Размещения товара"), *extra, *(() if rows else (_("Размещений пока нет."),))
         ),
         "items": items,
@@ -1493,6 +1609,8 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         lang = await service.shop_language(actor_id(manager), tenant_id)
     except DomainError:
         return _denied(manager, can_edit=False)
+    # Product context (fix-wave III review): the product of the placement.
+    heading = await _product_context(manager, "placement_id")
     lines = [
         _("Активно: {flag}").format(flag=_("да") if placement.is_active else _("нет")),
         _("Переопределения: {rub} / {usd} / {eur}").format(
@@ -1505,7 +1623,8 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
     if description:
         lines.append(_("Описание: {text}").format(text=short(description, 200)))
     return {
-        "text": compose_heading(
+        "text": heading
+        + compose_heading(
             manager,
             _("Размещение: {name}").format(name=names.get(placement.subcategory_id, "?")),
             *lines,
@@ -2221,6 +2340,7 @@ def catalog_dialog() -> Dialog:
             CatalogSG.product_prices,
             "pp",
             nav_menu_row(_back(CatalogSG.product_price_currency, "pp_back")),
+            dash_clear=True,
         ),
         Window(
             Format("{shop_heading}{text}"),
@@ -2419,6 +2539,7 @@ def catalog_dialog() -> Dialog:
             CatalogSG.bulk_prices,
             "bp",
             nav_menu_row(_back(CatalogSG.bulk_prices_currency, "bp_back")),
+            dash_clear=True,
         ),
         Window(
             Format("{shop_heading}{text}"),

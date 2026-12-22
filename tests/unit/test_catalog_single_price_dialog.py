@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from aiogram_dialog import ShowMode
 
 from tests.unit._master_bot_env import Env, _tenant
 from tests.unit.test_dialog_catalog import FakeCatalog, _open_catalog, _product, _row, _snapshot
@@ -66,6 +67,9 @@ class SinglePriceCatalog(FakeCatalog):
         product = self._get(self.products, product_id, "product_not_found")
         self.price_calls.append(dict(kw))
         for code in CURRENCIES:
+            if kw.get(f"clear_price_{code.lower()}"):
+                setattr(product, f"price_{code.lower()}", None)
+                continue
             value = kw.get(f"price_{code.lower()}")
             if value is not None:
                 setattr(product, f"price_{code.lower()}", value)
@@ -187,10 +191,15 @@ async def test_product_prices_saves_only_the_chosen_currency() -> None:
     text = env.text()
     assert "USD" in text
     assert "три цены" not in text
+    env.messages.show_modes = []
     await env.send("0")
     assert fake.price_calls == []  # a non-positive price is refused
+    # fix-wave III review: the old input window is deleted, not left above the new one
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+    env.messages.show_modes = []
     await env.send("2")
     assert len(fake.price_calls) == 1
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
     call = fake.price_calls[0]
     assert Decimal(str(call["price_usd"])) == Decimal("2")
     assert call.get("price_rub") is None and call.get("price_eur") is None
@@ -218,3 +227,97 @@ async def test_product_prices_reentry_reflects_changed_value_and_currency() -> N
         assert sum(code in b for b in env.buttons()) == 1
     await env.press(".*EUR.*", regex=True)
     assert "EUR" in env.text()
+
+
+# --- C. «-» clears the price of a NON-base currency ----------------------------------------#
+#
+# Fix-wave III review: «-» in the edit window clears the price of the chosen currency
+# when it is NOT the shop currency. Service contract (mirrors ``bulk_set_placement_prices``):
+# ``set_product_prices`` / ``bulk_set_product_prices`` receive ``clear_price_<c>=True`` (reset
+# to NULL) for that one column; the other columns are left as is (``price_<c>`` = ``None``).
+# The price of the shop currency can NOT be cleared (the product must stay priced in it).
+
+
+_CLEAR_REFUSAL = (
+    "Нельзя очистить цену в основной валюте магазина ({currency}). "
+    "Сначала смените валюту магазина или выключите товар."
+)
+
+
+def _priced_all(tenant_id: UUID, currency: str) -> SimpleNamespace:
+    """Priced in the shop currency (10) and in one more currency (2)."""
+    product = _product(tenant_id, "Товар")
+    for code in CURRENCIES:
+        setattr(product, f"price_{code.lower()}", None)
+    other = next(c for c in CURRENCIES if c != currency)
+    setattr(product, f"price_{currency.lower()}", Decimal("10"))
+    setattr(product, f"price_{other.lower()}", Decimal("2"))
+    return product
+
+
+@pytest.mark.parametrize("currency", CURRENCIES)
+async def test_product_prices_dash_clears_only_non_base_currency(currency: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = SinglePriceCatalog(tenant.id, currency)
+    product = _priced_all(tenant.id, currency)
+    env = _env(fake, tenant, product=product)
+    await _open_product_card(env, tenant)
+    await env.press("Цены")
+    other = next(c for c in CURRENCIES if c != currency)
+    await env.press(f".*{other}.*", regex=True)
+    assert "-" in env.text()  # (г) the edit prompt mentions «-»
+    await env.send("-")
+    # (a) ONE service call: the explicit clear of that column only
+    assert len(fake.price_calls) == 1
+    kw = fake.price_calls[0]
+    assert kw.get(f"clear_price_{other.lower()}") is True
+    assert kw.get(f"price_{other.lower()}") is None
+    for code in CURRENCIES:
+        if code != other:
+            assert kw.get(f"clear_price_{code.lower()}") is None
+    assert getattr(product, f"price_{other.lower()}") is None  # cleared
+    assert getattr(product, f"price_{currency.lower()}") == Decimal("10")  # base untouched
+    assert "Товар: Товар" in env.text()  # back on the card
+
+
+@pytest.mark.parametrize("currency", CURRENCIES)
+async def test_product_prices_dash_base_currency_is_refused(currency: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = SinglePriceCatalog(tenant.id, currency)
+    product = _priced_all(tenant.id, currency)
+    env = _env(fake, tenant, product=product)
+    await _open_product_card(env, tenant)
+    await env.press("Цены")
+    await env.press(f".*{currency}.*", regex=True)
+    await env.send("-")
+    # (б) refused with the exact text (currency substituted), the service is not called.
+    # A text input is refused with ONE reply to the user's message (``replies``; a modal
+    # popup exists for callback queries only - ``popups``).
+    assert env.bot.replies, "no refusal reply"
+    assert env.bot.replies[-1][0] == _CLEAR_REFUSAL.format(currency=currency), env.bot.replies
+    assert fake.price_calls == []
+    assert currency in env.text()  # the input window is kept
+    await env.press("Назад")  # «Назад» still works
+    assert fake.price_calls == []
+    for code in CURRENCIES:
+        assert sum(code in b for b in env.buttons()) == 1
+    await env.press(f".*{currency}.*", regex=True)
+    await env.send("5")  # a repeated input works after the refusal
+    assert len(fake.price_calls) == 1
+    assert Decimal(str(fake.price_calls[0][f"price_{currency.lower()}"])) == Decimal("5")
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "abc"])
+async def test_product_prices_edit_refuses_bad_input(bad: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = SinglePriceCatalog(tenant.id, "RUB")
+    env = _env(fake, tenant, product=_priced_all(tenant.id, "RUB"))
+    await _open_product_card(env, tenant)
+    await env.press("Цены")
+    await env.press(".*USD.*", regex=True)
+    await env.send(bad)
+    assert fake.price_calls == []
+    assert "Некорректная цена" in env.text()
+    await env.send("-")  # «-» still clears after a refused input
+    assert len(fake.price_calls) == 1
+    assert fake.price_calls[0].get("clear_price_usd") is True

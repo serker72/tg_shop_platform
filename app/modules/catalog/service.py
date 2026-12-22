@@ -165,6 +165,27 @@ def _validate_price(value: Decimal) -> Decimal:
     return value
 
 
+def _base_price_kwargs(
+    prices: tuple[Decimal | None, ...], clears: tuple[bool, ...]
+) -> tuple[dict[str, Decimal], set[str]]:
+    """Base price arguments of ``set_product_prices`` / ``bulk_set_product_prices`` (RUB,
+    USD, EUR in order): ``(given columns, cleared columns)``; a column set and cleared at
+    once is refused before any read."""
+    given = {
+        column: value
+        for column, value in zip(("price_rub", "price_usd", "price_eur"), prices, strict=True)
+        if value is not None
+    }
+    cleared = {
+        column
+        for column, flag in zip(("price_rub", "price_usd", "price_eur"), clears, strict=True)
+        if flag
+    }
+    if cleared & given.keys():
+        raise ValidationError("A price cannot be set and cleared at once", code="invalid_price")
+    return given, cleared
+
+
 def _validate_sort_order(value: int) -> int:
     """Service-side guard for API/bulk/UI callers: an integer in ``0..PLACEMENT_SORT_ORDER_MAX``."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -895,22 +916,28 @@ class CatalogService:
         price_rub: Decimal | None = None,
         price_usd: Decimal | None = None,
         price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> Product:
         """Set the price of one currency (fix-wave III, task 2): only the given columns
-        change (``None`` = untouched), a value must be positive; the same values are a no-op."""
+        change (``None`` = untouched), a value must be positive; the same values are a no-op.
+        ``clear_price_*`` (fix-wave III review, variant A) resets that column to NULL; the
+        price of the shop currency cannot be cleared (``base_price_clear_refused``), a
+        column set and cleared at once is refused (``invalid_price``)."""
         await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
-        changes = {
-            column: _validate_price(value)
-            for column, value in (
-                ("price_rub", price_rub),
-                ("price_usd", price_usd),
-                ("price_eur", price_eur),
-            )
-            if value is not None
-        }
-        if not changes:
+        given, cleared = _base_price_kwargs(
+            (price_rub, price_usd, price_eur),
+            (clear_price_rub, clear_price_usd, clear_price_eur),
+        )
+        if not given and not cleared:
             raise ValidationError("At least one price is required", code=INVALID_PRODUCT_PRICE)
+        await self._refuse_base_price_clear(tenant_id, cleared)
+        changes: dict[str, Decimal | None] = {
+            column: _validate_price(value) for column, value in given.items()
+        }
+        changes.update({column: None for column in cleared})
         if all(getattr(product, column) == value for column, value in changes.items()):
             self._noop = True
             return product
@@ -1286,6 +1313,15 @@ class CatalogService:
 
     # --- bulk editing ---------------------------------------------------------------------
 
+    async def _refuse_base_price_clear(self, tenant_id: UUID, cleared: set[str]) -> None:
+        """Service guard (fix-wave III review, variant A): the price of the shop currency
+        keeps the product priced - clearing it is refused before any mutation."""
+        if (await self._shop_currency(tenant_id)).lower() in cleared:
+            raise ValidationError(
+                "The price of the shop currency cannot be cleared",
+                code="base_price_clear_refused",
+            )
+
     async def _bulk_products(
         self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID]
     ) -> list[Product]:
@@ -1349,30 +1385,35 @@ class CatalogService:
         price_rub: Decimal | None = None,
         price_usd: Decimal | None = None,
         price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> int:
         """Bulk product prices (fix-wave III, task 2): one currency, one price.
 
         A given value (> 0) is written to its column of every selected product; ``None``
-        leaves the column untouched. One transaction, one audit row per product, the
-        unchanged ``bulk_set_prices`` tenant-log event.
+        leaves the column untouched. ``clear_price_*`` (fix-wave III review, variant A)
+        resets that column to NULL of every selected product; the price of the shop
+        currency cannot be cleared (``base_price_clear_refused``), a column set and
+        cleared at once is refused (``invalid_price``). One transaction, one audit row per
+        product, the unchanged ``bulk_set_prices`` tenant-log event.
         """
-        if price_rub is None and price_usd is None and price_eur is None:
+        given, cleared = _base_price_kwargs(
+            (price_rub, price_usd, price_eur),
+            (clear_price_rub, clear_price_usd, clear_price_eur),
+        )
+        if not given and not cleared:
             raise ValidationError("Nothing to change", code="nothing_to_change")
+        await self._refuse_base_price_clear(tenant_id, cleared)
         products = await self._bulk_products(actor, tenant_id, product_ids)
-        if price_rub is not None:
-            price_rub = _validate_price(price_rub)
-        if price_usd is not None:
-            price_usd = _validate_price(price_usd)
-        if price_eur is not None:
-            price_eur = _validate_price(price_eur)
+        for column, value in given.items():
+            given[column] = _validate_price(value)
         async with self._transaction():
             for product in products:
-                if price_rub is not None:
-                    product.price_rub = price_rub
-                if price_usd is not None:
-                    product.price_usd = price_usd
-                if price_eur is not None:
-                    product.price_eur = price_eur
+                for column, value in given.items():
+                    setattr(product, column, value)
+                for column in cleared:
+                    setattr(product, column, None)
                 await self._audit(
                     actor,
                     tenant_id,

@@ -33,6 +33,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram_dialog import ShowMode
 
 from app.modules.catalog.presentation.tg_master import catalog as cat
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
@@ -74,9 +75,10 @@ class BulkPriceCatalog(SinglePriceCatalog):
         for pid in product_ids:
             product = self._get(self.products, pid, "product_not_found")
             for code in CURRENCIES:
-                value = kw.get(f"price_{code.lower()}")
-                if value is not None:
-                    setattr(product, f"price_{code.lower()}", value)
+                if kw.get(f"clear_price_{code.lower()}"):
+                    setattr(product, f"price_{code.lower()}", None)
+                elif kw.get(f"price_{code.lower()}") is not None:
+                    setattr(product, f"price_{code.lower()}", kw[f"price_{code.lower()}"])
         return len(product_ids)
 
 
@@ -147,10 +149,13 @@ async def test_bulk_prices_choice_then_one_price_saves_only_that_currency(
         assert "Некорректная цена" in env.text()  # refused
         assert fake.bulk_price_calls == []
         assert currency in env.text() and "три цены" not in env.text()
-
+    # fix-wave III review: the refused input re-sends the window and deletes the old one
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
+    env.messages.show_modes = []
     await env.send(" 33 ")
     # (4) ONE service call: the chosen currency only, other columns untouched
     assert len(fake.bulk_price_calls) == 1
+    assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
     ids, kw = fake.bulk_price_calls[0]
     assert set(ids) == {first.id, second.id}
     assert Decimal(str(kw[f"price_{currency.lower()}"])) == Decimal("33")
@@ -192,6 +197,88 @@ async def test_bulk_prices_windows_carry_shop_heading() -> None:
     assert "<b>Магазин: Shop</b>" in env.text()  # (6) heading in the currency window
     await env.press("EUR")
     assert "<b>Магазин: Shop</b>" in env.text()  # and in the price window
+
+
+# --- C. «-» clears the bulk price of a NON-base currency -----------------------------------#
+#
+# Fix-wave III review, contract as in ``test_catalog_single_price_dialog`` (part C):
+# ``bulk_set_product_prices`` receives ``clear_price_<c>=True`` for the chosen non-base
+# currency; the price of the shop currency can NOT be cleared.
+
+_CLEAR_REFUSAL = (
+    "Нельзя очистить цену в основной валюте магазина ({currency}). "
+    "Сначала смените валюту магазина или выключите товар."
+)
+
+
+@pytest.mark.parametrize("currency", CURRENCIES)
+async def test_bulk_prices_dash_clears_only_non_base_currency(currency: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = BulkPriceCatalog(tenant.id, currency)
+    other = next(c for c in CURRENCIES if c != currency)
+    first = _priced(tenant.id, "Первый", **{currency: "10", other: "2"})
+    second = _priced(tenant.id, "Второй", **{currency: "20", other: "3"})
+    fake.products[first.id] = first
+    fake.products[second.id] = second
+    env = _env(tenant, fake)
+    await _to_bulk(env, tenant, fake)
+    await env.press("Цены выбранных")
+    await env.press(other)
+    assert "-" in env.text()  # (г) the bulk prompt mentions «-»
+    await env.send("-")
+    assert len(fake.bulk_price_calls) == 1
+    ids, kw = fake.bulk_price_calls[0]
+    assert set(ids) == {first.id, second.id}
+    assert kw.get(f"clear_price_{other.lower()}") is True
+    for code in CURRENCIES:
+        if code != other:
+            assert kw.get(f"clear_price_{code.lower()}") is None
+        assert kw.get(f"price_{code.lower()}") is None
+    for product, base in ((first, "10"), (second, "20")):
+        assert getattr(product, f"price_{other.lower()}") is None  # cleared
+        assert getattr(product, f"price_{currency.lower()}") == Decimal(base)  # base untouched
+    assert "Массовое редактирование" in env.text()
+
+
+@pytest.mark.parametrize("currency", CURRENCIES)
+async def test_bulk_prices_dash_base_currency_is_refused(currency: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = BulkPriceCatalog(tenant.id, currency)
+    product = _priced(tenant.id, "Товар", **{currency: "10"})
+    fake.products[product.id] = product
+    env = _env(tenant, fake)
+    await _to_bulk(env, tenant, fake)
+    await env.press("Цены выбранных")
+    await env.press(currency)
+    await env.send("-")
+    assert env.bot.replies, "no refusal reply"  # a text input is refused with a reply
+    assert env.bot.replies[-1][0] == _CLEAR_REFUSAL.format(currency=currency), env.bot.replies
+    assert fake.bulk_price_calls == []
+    await env.press("Назад")  # «Назад» still works
+    for code in CURRENCIES:
+        assert env.buttons().count(code) == 1
+    await env.press(currency)
+    await env.send("5")  # a repeated input works after the refusal
+    assert len(fake.bulk_price_calls) == 1
+    assert Decimal(str(fake.bulk_price_calls[0][1][f"price_{currency.lower()}"])) == Decimal("5")
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "abc"])
+async def test_bulk_prices_dash_refuses_bad_input(bad: str) -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = BulkPriceCatalog(tenant.id)
+    product = _priced(tenant.id, "Товар", RUB="10")
+    fake.products[product.id] = product
+    env = _env(tenant, fake)
+    await _to_bulk(env, tenant, fake)
+    await env.press("Цены выбранных")
+    await env.press("USD")
+    await env.send(bad)
+    assert fake.bulk_price_calls == []
+    assert "Некорректная цена" in env.text()
+    await env.send("-")  # «-» still clears after a refused input
+    assert len(fake.bulk_price_calls) == 1
+    assert fake.bulk_price_calls[0][1].get("clear_price_usd") is True
 
 
 # --- bulk override prices of placements (one currency) ------------------------------------
@@ -462,7 +549,7 @@ async def test_bulk_set_product_prices_changes_only_the_given_currency(currency:
     cast(Any, service.products).list_by_ids.return_value = [first, second]
     field = f"price_{currency.lower()}"
     count = await service.bulk_set_product_prices(
-        ACTOR, TENANT, [first.id, second.id], **{field: Decimal("9")}
+        ACTOR, TENANT, [first.id, second.id], **cast(dict[str, Any], {field: Decimal("9")})
     )
     assert count == 2
     for product in (first, second):

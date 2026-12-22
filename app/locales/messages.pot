@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-22 16:51+0300\n"
+"POT-Creation-Date: 2026-12-22 19:33+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -234,6 +234,9 @@ msgid ""
 "{address}\n"
 "штрафы: {strikes}\n"
 "{kind}: {load}/{limit}"
+msgstr ""
+
+msgid "«-» — очистить цену в не основной валюте магазина; «0» не принимается."
 msgstr ""
 
 msgid ""
@@ -1381,6 +1384,11 @@ msgstr ""
 
 msgid ""
 "Некорректная цена: введите положительное число, до двух знаков после "
+"запятой, или «-» для очистки цены."
+msgstr ""
+
+msgid ""
+"Некорректная цена: введите положительное число, до двух знаков после "
 "запятой, или «-» для сброса."
 msgstr ""
 
@@ -1465,6 +1473,12 @@ msgid "Нельзя выдать права, которых нет у вас с�
 msgstr ""
 
 msgid "Нельзя изменять самого себя."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Нельзя очистить цену в основной валюте магазина ({currency}). Сначала "
+"смените валюту магазина или выключите товар."
 msgstr ""
 
 msgid "Нельзя сменить назначение занятого прокси."
