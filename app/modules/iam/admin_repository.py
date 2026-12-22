@@ -49,6 +49,18 @@ _MONEY_HISTORY_TABLES: Final[tuple[str, ...]] = ("payments", "balance_transactio
 _MONEY_HISTORY_TENANT_IDS: Final[tuple[Any, ...]] = tuple(
     table(name, column("tenant_id")).c.tenant_id for name in _MONEY_HISTORY_TABLES
 )
+#: ``products`` of the catalog module for the currency-change guard (fix-wave III, task 2):
+#: the same core-literal rule as above, with the three NULLable price columns and
+#: ``is_active`` (inactive products do not block the change).
+_PRODUCTS_TABLE: Final = table(
+    "products",
+    column("tenant_id"),
+    column("is_deleted"),
+    column("is_active"),
+    column("price_rub"),
+    column("price_usd"),
+    column("price_eur"),
+)
 
 
 def _locked[S: Select[Any]](stmt: S) -> S:
@@ -92,6 +104,25 @@ def build_override_upsert(
             "updated_at": func.now(),
         },
     ).returning(UserPermissionOverride, literal_column("(xmax = 0)", Boolean).label("inserted"))
+
+
+def tenant_has_unpriced_products_stmt(tenant_id: UUID, currency: str) -> Select[Any]:
+    """Fix-wave III, task 2: a currency change is refused while an ACTIVE product of the shop
+    has no price in the new currency (prices are NULLable, a product is priced in the shop
+    currency only); inactive products do not block the change. Core literals like
+    ``_MONEY_HISTORY_TABLES``: IAM must not import the catalog module; the table and column
+    names are pinned by ``tests/unit/test_iam_admin_rules.py``.
+    """
+    column_ = getattr(_PRODUCTS_TABLE.c, f"price_{currency.lower()}", None)
+    if column_ is None:
+        raise ValueError(f"unknown shop currency {currency!r}")
+    products = _PRODUCTS_TABLE.c
+    return select(literal(1)).where(
+        products.tenant_id == tenant_id,
+        products.is_deleted.is_(False),
+        products.is_active.is_(True),
+        column_.is_(None),
+    )
 
 
 class IamAdminRepository:
@@ -239,6 +270,13 @@ class IamAdminRepository:
             )
         )
         return any((await self._session.execute(stmt)).one())
+
+    async def tenant_has_unpriced_products(self, tenant_id: UUID, currency: str) -> bool:
+        """A live ACTIVE (not soft-deleted) product of the shop without a price in ``currency``."""
+        return (
+            await self._session.scalar(tenant_has_unpriced_products_stmt(tenant_id, currency))
+            is not None
+        )
 
     # --- roles / permissions ----------------------------------------------------------
 

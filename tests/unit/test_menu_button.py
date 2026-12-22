@@ -129,15 +129,19 @@ _C_STATES: dict[str, set[Any]] = {
         CatalogSG.product_rename,
         CatalogSG.product_description,
         CatalogSG.product_prices,
+        CatalogSG.product_price_currency,
         CatalogSG.product_media,
         CatalogSG.placements,
         CatalogSG.placement_card,
+        CatalogSG.placement_price_currency,
         CatalogSG.placement_prices,
         CatalogSG.placement_description,
         CatalogSG.placement_sort_order,
         CatalogSG.bulk,
+        CatalogSG.bulk_prices_currency,
         CatalogSG.bulk_prices,
         CatalogSG.placement_bulk,
+        CatalogSG.placement_bulk_prices_currency,
         CatalogSG.placement_bulk_prices,
     },
     "items": {ItemsSG.list, ItemsSG.pending, ItemsSG.card, ItemsSG.description},
@@ -321,7 +325,7 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_134_windows() -> None:
+def test_matrix_total_is_138_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes."""
     total = 0
@@ -329,7 +333,7 @@ def test_matrix_total_is_134_windows() -> None:
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 134
+    assert total == 138
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

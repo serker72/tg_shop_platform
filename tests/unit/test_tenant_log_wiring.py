@@ -659,6 +659,9 @@ def _mailing(mailing_id: Any, text: str = "Акция!\nВторая строк�
         status="DRAFT",
         buttons_snapshot=[],
         total_recipients=0,
+        # Fix-wave III, task 4: the real row always carries the media columns (text = no media).
+        media_type="text",
+        media_ref=None,
     )
 
 

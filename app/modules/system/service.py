@@ -26,13 +26,13 @@ foreign pending changes on entry (``session_not_clean``).
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Final
 
 import structlog
 from psycopg import Error as PsycopgError
 from psycopg import errors as pg_errors
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +40,7 @@ from app.modules.iam.metrics import (
     CacheInvalidationFailures,
     iam_cache_invalidation_failures_total,
 )
+from app.modules.iam.models import Tenant, User
 from app.modules.iam.permissions import SETTINGS_MANAGE
 from app.modules.iam.service import PermissionService
 from app.modules.logging import retention
@@ -56,6 +57,13 @@ from app.modules.system.models import (
 )
 from app.modules.system.repository import SystemSettingsRepository
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError, ValidationError
+from app.shared_kernel.infrastructure.tenant_log_events import (
+    LogStream,
+    TenantLogEventType,
+    TenantLogPublisher,
+    log_display,
+    unique_log_key,
+)
 
 __all__ = [
     "IAM_CACHE_TTL_SECONDS_MAX",
@@ -159,10 +167,14 @@ class SystemSettingsService:
         audit: AuditLogger | None = None,
         invalidation_failures: CacheInvalidationFailures = iam_cache_invalidation_failures_total,
         lock_timeout_ms: int = LOCK_TIMEOUT_MS,
+        tenant_log: TenantLogPublisher | None = None,
     ) -> None:
         self._lock_timeout_ms = int(lock_timeout_ms)
         self._session = session
         self._permissions = permissions
+        #: Tenant log source of the global moderation switch (fix-wave III, task 4, stream
+        #: ``ops``); ``None`` -> nothing published.
+        self._tenant_log = tenant_log
         self._settings_cache = settings_cache
         self._audit_logger: AuditLogger = audit or SqlAuditLogger()
         self._repo = SystemSettingsRepository(session)
@@ -261,7 +273,76 @@ class SystemSettingsService:
             {"global_requires_moderation": enabled},
         )
         await self._publish()
+        await self._log_global_moderation(actor_telegram_id, settings)
         return settings
+
+    async def _log_global_moderation(
+        self, actor_telegram_id: int, settings: SystemSettings
+    ) -> None:
+        """Fix-wave III, task 4: ONE ``settings_change`` (stream ``ops``) per ACTIVE shop after
+        the global moderation switch; ``_NoChange`` propagates from ``_change`` (no events).
+
+        The events are appended to the outbox in their own transaction right after the settings
+        commit (the settings transaction of :meth:`_change` is closed by then). A failure of
+        the log append is logged as ``global_moderation_log_failed`` (warning) and its
+        transaction is rolled back: the administrator never sees it, the setting stays stored.
+        """
+        if self._tenant_log is None:
+            return
+        enabled = bool(settings.global_requires_moderation)
+        # ``_change`` raises ``_NoChange`` when the state is the same, so after a successful
+        # switch of this boolean the previous value is its complement.
+        before = not enabled
+        changes = {"global_requires_moderation": {"before": before, "after": enabled}}
+        try:
+            # Every read of the log append is inside the guard: a failure of ANY step after
+            # the settings commit (the tenant / actor SELECTs included) is never shown to
+            # the administrator.
+            tenants = list(
+                await self._session.execute(
+                    select(Tenant.id, Tenant.name).where(
+                        Tenant.is_active.is_(True), Tenant.is_deleted.is_(False)
+                    )
+                )
+            )
+            if not tenants:
+                return
+            row = (
+                await self._session.execute(
+                    select(User.telegram_user_name, User.telegram_user_id).where(
+                        User.telegram_user_id == actor_telegram_id
+                    )
+                )
+            ).one_or_none()
+            actor_display = log_display(
+                username=row[0] if row is not None else None,
+                telegram_id=row[1] if row is not None else actor_telegram_id,
+            )
+            for tenant_id, tenant_name in tenants:
+                await self._tenant_log.publish(
+                    self._session,
+                    tenant_id=tenant_id,
+                    stream=LogStream.OPS,
+                    event_type=TenantLogEventType.SETTINGS_CHANGE,
+                    payload={
+                        "changes": changes,
+                        "actor_display": actor_display,
+                        "shop_name": tenant_name,
+                    },
+                    idempotency_key=unique_log_key(TenantLogEventType.SETTINGS_CHANGE),
+                )
+            await self._session.commit()
+        except Exception as exc:  # noqa: BLE001 - the log must never break the switch
+            # The events are best effort (fix-wave III, task 4): the setting is already
+            # stored, the administrator is not told about a log failure.
+            with suppress(Exception):  # the rollback may fail on a broken connection too
+                await self._session.rollback()
+            _log.warning(
+                "global_moderation_log_failed",
+                actor=actor_telegram_id,
+                enabled=enabled,
+                error=str(exc),
+            )
 
     # --- internals -------------------------------------------------------------------------
 

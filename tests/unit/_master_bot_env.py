@@ -431,7 +431,12 @@ class Env:
                 CatalogItemsService: (
                     items_service
                     if items_service is not None
-                    else Recorder(count_pending=lambda actor, tenant_id: 0)  # F11 default
+                    else Recorder(  # F11 default; no units in a catalog-only env
+                        count_pending=lambda actor, tenant_id: 0,
+                        product_stock=lambda actor, tenant_id, product_id: SimpleNamespace(
+                            available=0, total=0
+                        ),
+                    )
                 ),
                 StorageService: storage,
                 TenantAdminService: self.tenants,

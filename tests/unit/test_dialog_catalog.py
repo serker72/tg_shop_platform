@@ -79,6 +79,11 @@ class FakeCatalog:
         self._check(tenant_id)
         return "ru"
 
+    async def shop_currency(self, actor: int, tenant_id: UUID) -> str:
+        """Currency of the shop (fix-wave III, task 2); the single-price fake overrides it."""
+        self._check(tenant_id)
+        return getattr(self, "currency", "RUB")
+
     async def list_sections(self, actor: int, tenant_id: UUID) -> SimpleNamespace:
         self._check(tenant_id)
         return SimpleNamespace(rows=list(self.sections.values()), truncated=False)
@@ -378,12 +383,44 @@ async def test_override_prices_flow() -> None:
     await env.press("Размещения")
     await env.press(".*Sub.*", regex=True)
     await env.press("Цены (override)")
-    await env.send("5 - -")
+    # the currency choice: three buttons, the current override per currency («—» = none)
+    buttons = env.buttons()
+    for code in ("RUB", "USD", "EUR"):
+        assert sum(code in b for b in buttons) == 1, (code, buttons)
+    assert env.text().count("—") == 3
+    await env.press(".*USD.*", regex=True)
+    assert "USD" in env.text() and "-" in env.text()
+    await env.send("5")
     assert fake.update_calls
     call = fake.update_calls[-1]
-    assert call["price_rub"] == Decimal("5")
-    assert call["clear_price_usd"] is True
-    assert call["clear_price_eur"] is True
+    assert call["price_usd"] == Decimal("5")
+    assert call.get("clear_price_usd") is None
+    assert call.get("price_rub") is None and call.get("price_eur") is None
+    assert "Размещение:" in env.text()
+
+
+async def test_override_prices_dash_resets_only_the_chosen_currency() -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    sc = _row(tenant.id, name_i18n={"ru": "Sub"})
+    fake.subcategories[sc.id] = sc
+    placement = _placement(tenant.id, product.id, sc.id)
+    placement.price_override_eur = Decimal("7")
+    fake.placements[placement.id] = placement
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press(".*Товар.*", regex=True)
+    await env.press("Размещения")
+    await env.press(".*Sub.*", regex=True)
+    await env.press("Цены (override)")
+    await env.press(".*EUR.*", regex=True)
+    await env.send("-")
+    assert fake.update_calls == [{"clear_price_eur": True}]
+    assert placement.price_override_eur is None
+    assert "Размещение:" in env.text()
 
 
 async def test_placement_bulk_activate_flow() -> None:

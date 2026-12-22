@@ -106,6 +106,41 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
         )
         return int(await self._session.scalar(stmt) or 0)
 
+    async def stock_by_products(
+        self,
+        scope: TenantScope,
+        product_ids: Sequence[uuid.UUID],
+        *,
+        uploaded_by: uuid.UUID | None = None,
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Stock counters per product (fix-wave III, task 5): ``{product_id: (available, total)}``
+        where ``available`` counts AVAILABLE units and ``total`` every not deleted unit of
+        the tenant. ONE ``GROUP BY`` query over all products (no N+1); soft-deleted units
+        are never counted. ``uploaded_by`` narrows the counters to one author's units
+        (the ``stock.view_own`` mode)."""
+        if not product_ids:
+            return {}
+        conditions: list[Any] = [ProductItem.product_id.in_(product_ids)]
+        if uploaded_by is not None:
+            conditions.append(ProductItem.uploaded_by == uploaded_by)
+        stmt = (
+            select(
+                ProductItem.product_id,
+                func.count(),
+                func.count().filter(ProductItem.status == "AVAILABLE"),
+            )
+            .where(
+                ProductItem.tenant_id == scope.tenant_id,
+                ProductItem.is_deleted.is_(False),
+                *conditions,
+            )
+            .group_by(ProductItem.product_id)
+        )
+        return {
+            product_id: (int(available), int(total))
+            for product_id, total, available in (await self._session.execute(stmt)).all()
+        }
+
     async def list_by_ids(self, scope: TenantScope, ids: Sequence[uuid.UUID]) -> Sequence[T]:
         """Batch fetch of the caller's tenant rows by id (IN query, no N+1)."""
         if not ids:

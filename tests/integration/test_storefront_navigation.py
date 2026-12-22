@@ -86,7 +86,41 @@ async def _seed(session: AsyncSession) -> SimpleNamespace:
         sections.append(section)
     await session.flush()
     section = sections[-1]
-    categories = []
+    # fix-wave III task 3: a section without a purchasable product is hidden - every
+    # section gets one so that the pagination under test keeps 9 visible sections
+    for other in sections[:-1]:
+        category = Category(tenant_id=tenant_id, section_id=other.id, name_i18n={"ru": "Кат"})
+        session.add(category)
+        await session.flush()
+        subcategory = Subcategory(tenant_id=tenant_id, name_i18n={"ru": "Подкат"})
+        session.add(subcategory)
+        await session.flush()
+        session.add(
+            CategorySubcategory(
+                category_id=category.id, subcategory_id=subcategory.id, tenant_id=tenant_id
+            )
+        )
+        product = Product(
+            tenant_id=tenant_id, name_i18n={"ru": "Товар"}, price_rub=Decimal("10.00")
+        )
+        session.add(product)
+        await session.flush()
+        session.add(
+            ProductPlacement(
+                tenant_id=tenant_id, product_id=product.id, subcategory_id=subcategory.id
+            )
+        )
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            ),
+        )
+    categories: list[Category] = []
     for i in range(9):
         category = Category(
             tenant_id=tenant_id,
@@ -98,7 +132,36 @@ async def _seed(session: AsyncSession) -> SimpleNamespace:
         categories.append(category)
     await session.flush()
     category = categories[-1]
-    subcategories = []
+    # ... and so does every category (only the last one is filled by the seed below)
+    for other_category in categories[:-1]:
+        own = Subcategory(tenant_id=tenant_id, name_i18n={"ru": "Подкат"})
+        session.add(own)
+        await session.flush()
+        session.add(
+            CategorySubcategory(
+                category_id=other_category.id, subcategory_id=own.id, tenant_id=tenant_id
+            )
+        )
+        product = Product(
+            tenant_id=tenant_id, name_i18n={"ru": "Товар"}, price_rub=Decimal("10.00")
+        )
+        session.add(product)
+        await session.flush()
+        session.add(
+            ProductPlacement(tenant_id=tenant_id, product_id=product.id, subcategory_id=own.id)
+        )
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": "catalog/items/x.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+        )
+        await session.flush()
+    subcategories: list[Subcategory] = []
     for i in range(9):
         subcategory = Subcategory(
             tenant_id=tenant_id, name_i18n={"ru": f"Подкат {i}"}, sort_order=i
@@ -113,6 +176,29 @@ async def _seed(session: AsyncSession) -> SimpleNamespace:
             )
         )
     subcategory = subcategories[-1]
+    # ... and every subcategory of the last category
+    for other_subcategory in subcategories[:-1]:
+        product = Product(
+            tenant_id=tenant_id, name_i18n={"ru": "Товар"}, price_rub=Decimal("10.00")
+        )
+        session.add(product)
+        await session.flush()
+        session.add(
+            ProductPlacement(
+                tenant_id=tenant_id, product_id=product.id, subcategory_id=other_subcategory.id
+            )
+        )
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": "catalog/items/x.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+        )
+        await session.flush()
     placements = []
     for i in range(9):
         product = Product(
@@ -131,6 +217,16 @@ async def _seed(session: AsyncSession) -> SimpleNamespace:
             sort_order=i,
         )
         session.add(placement)
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+        )
         placements.append(placement)
     await session.flush()
     return SimpleNamespace(
@@ -274,6 +370,25 @@ async def test_m2m_subcategory_back_is_last_path_wins(
             )
         )
     await session.flush()
+    # fix-wave III task 3: the shared subcategory needs a purchasable product to be listed
+    product = Product(tenant_id=tid, name_i18n={"ru": "Товар"}, price_rub=Decimal("10.00"))
+    session.add(product)
+    await session.flush()
+    session.add(
+        ProductPlacement(tenant_id=tid, product_id=product.id, subcategory_id=subcategory.id)
+    )
+    session.add(
+        ProductItem(
+            tenant_id=tid,
+            product_id=product.id,
+            media_type="photo",
+            media={"files": [{"key": "catalog/items/x.jpg", "kind": "photo"}]},
+            is_published=True,
+            status="AVAILABLE",
+        )
+    )
+    await session.flush()
+    await session.flush()
     dispatcher, bot = _dispatcher(session_factory, redis_client), AsyncMock()
     await _feed(dispatcher, bot, f"{SF_CATEGORY_PREFIX}{cat_a.id.hex}:1", tid)
     await _feed(dispatcher, bot, f"{SF_CATEGORY_PREFIX}{cat_b.id.hex}:1", tid)
@@ -331,6 +446,18 @@ async def _product(session: AsyncSession, tenant_id: Any, name: str = "Това�
         price_eur=Decimal("1.00"),
     )
     session.add(product)
+    await session.flush()
+    # fix-wave III task 3: a product without a live AVAILABLE unit is hidden
+    session.add(
+        ProductItem(
+            tenant_id=tenant_id,
+            product_id=product.id,
+            media_type="photo",
+            media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+            is_published=True,
+            status="AVAILABLE",
+        )
+    )
     await session.flush()
     return product
 

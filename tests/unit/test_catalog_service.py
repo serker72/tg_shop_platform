@@ -346,6 +346,8 @@ async def test_delete_subcategory_cleans_links() -> None:
 
 
 async def test_bulk_set_placement_prices_per_field() -> None:
+    """``None`` leaves the override untouched (fix-wave III, task 2); an explicit
+    ``clear_price_*`` resets it to NULL."""
     service = make_service()
     first = _placement(
         price_override_rub=Decimal("5"),
@@ -358,7 +360,8 @@ async def test_bulk_set_placement_prices_per_field() -> None:
     )
     assert count == 1
     assert first.price_override_rub == Decimal("9")
-    assert first.price_override_usd is None
+    assert first.price_override_usd == Decimal("2")
+    assert first.price_override_eur == Decimal("3")
     event = cast(Any, service.audit).record.await_args.args[1]
     assert event.action == "price_change" and event.entity_type == "product_placement"
 

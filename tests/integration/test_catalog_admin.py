@@ -128,14 +128,15 @@ async def test_zero_price_is_refused(session: AsyncSession) -> None:
     the DB CHECK >= 0 stays untouched (no migration)."""
     service, _ = make_service(session)
     tenant_id = await make_tenant(session)
+    # A refused creation rolls its transaction back (the shop currency is read FOR SHARE
+    # inside it) - the fixture tenant has to survive that.
+    await session.commit()
     with pytest.raises(ValidationError):
         await service.create_product(
             ACTOR,
             tenant_id,
             name="P",
             price_rub=Decimal("0"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("1"),
         )
     with pytest.raises(ValidationError):
         await service.create_product(
@@ -143,16 +144,13 @@ async def test_zero_price_is_refused(session: AsyncSession) -> None:
             tenant_id,
             name="P",
             price_rub=Decimal("1"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("0.00"),
+            price_usd=Decimal("0.00"),  # a zero price in any column is still refused
         )
     product = await service.create_product(
         ACTOR,
         tenant_id,
         name="P",
         price_rub=Decimal("10"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     subcategory = await service.create_subcategory(ACTOR, tenant_id, name="S")
     placement = await service.create_placement(ACTOR, tenant_id, product.id, subcategory.id)
@@ -169,8 +167,6 @@ async def test_copy_placement_and_restore_contract(session: AsyncSession) -> Non
         tenant_id,
         name="Product",
         price_rub=Decimal("10"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     source_sc = await service.create_subcategory(ACTOR, tenant_id, name="Source")
     target_sc = await service.create_subcategory(ACTOR, tenant_id, name="Target")
@@ -210,8 +206,6 @@ async def test_bulk_operations_atomic_and_audited(session: AsyncSession) -> None
             tenant_id,
             name=name,
             price_rub=Decimal("1"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("1"),
         )
         ids.append(product.id)
     before = await audit_count(session, "price_change", "product")
@@ -241,8 +235,6 @@ async def test_tenant_isolation(session: AsyncSession) -> None:
         tenant_b,
         name="Foreign",
         price_rub=Decimal("1"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     with pytest.raises(EntityNotFoundError) as caught:
         await service.get_product(ACTOR, tenant_a, product.id)
@@ -281,8 +273,6 @@ async def test_placement_unique_survives_soft_delete_at_db_level(session: AsyncS
         tenant_id,
         name="Product",
         price_rub=Decimal("1"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     subcategory = await service.create_subcategory(ACTOR, tenant_id, name="Sub")
     placement = await service.create_placement(ACTOR, tenant_id, product.id, subcategory.id)
@@ -308,8 +298,6 @@ async def _product_with_placement(
         tenant_id,
         name=name,
         price_rub=Decimal("10"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     sc = await service.create_subcategory(ACTOR, tenant_id, name=f"S-{name}")
     placement = await service.create_placement(ACTOR, tenant_id, product.id, sc.id)
@@ -424,8 +412,6 @@ async def test_bulk_mid_batch_rollback(
             tenant_id,
             name=name,
             price_rub=Decimal("1"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("1"),
         )
         ids.append(product.id)
     before = await audit_count(session, "price_change", "product")
@@ -465,8 +451,6 @@ async def test_inactive_shop_catalog_is_editable(session: AsyncSession) -> None:
         tenant_id,
         name="P",
         price_rub=Decimal("1"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     assert product.id is not None
 
@@ -480,8 +464,6 @@ async def test_update_placement_sort_order_is_saved_and_audited(session: AsyncSe
         tenant_id,
         name="Product",
         price_rub=Decimal("10"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     subcategory = await service.create_subcategory(ACTOR, tenant_id, name="Sub")
     placement = await service.create_placement(ACTOR, tenant_id, product.id, subcategory.id)

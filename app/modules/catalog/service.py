@@ -44,7 +44,14 @@ from app.modules.catalog.repository import (
     SectionRepository,
     SubcategoryRepository,
 )
-from app.modules.iam.models import DEFAULT_LANGUAGE_CODE, Language, Tenant, TenantSettings, User
+from app.modules.iam.models import (
+    DEFAULT_LANGUAGE_CODE,
+    DEFAULT_SHOP_CURRENCY,
+    Language,
+    Tenant,
+    TenantSettings,
+    User,
+)
 from app.modules.iam.permissions import (
     PRODUCTS_CREATE,
     PRODUCTS_DELETE,
@@ -72,6 +79,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 
 __all__ = [
     "INVALID_PLACEMENT_DESCRIPTION",
+    "INVALID_PRODUCT_PRICE",
     "INVALID_SORT_ORDER",
     "PLACEMENT_DESCRIPTION_MAX_CHARS",
     "PLACEMENT_SORT_ORDER_MAX",
@@ -95,6 +103,15 @@ INVALID_SORT_ORDER: Final = "invalid_sort_order"
 #: limit: the storefront truncates the description for the card, the stored text must fit.
 PLACEMENT_DESCRIPTION_MAX_CHARS: Final = 1024
 INVALID_PLACEMENT_DESCRIPTION: Final = "invalid_placement_description"
+#: Fix-wave III, task 2: at least one positive price; the shop-currency price is required
+#: for the storefront.
+INVALID_PRODUCT_PRICE: Final = "invalid_product_price"
+#: ``products`` price column of every shop currency (``tenant_settings.currency``).
+PRICE_COLUMNS: Final[dict[str, str]] = {
+    "RUB": "price_rub",
+    "USD": "price_usd",
+    "EUR": "price_eur",
+}
 
 
 class PlacementCopyResult(NamedTuple):
@@ -717,24 +734,76 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self._entity(self.products, tenant_id, product_id, "product_not_found")
 
+    async def shop_currency(self, actor: int, tenant_id: UUID) -> str:
+        """Currency of the shop (``tenant_settings.currency``, default RUB) - the one a
+        product is priced in (fix-wave III, task 2). No storefront gate: an admin of a
+        closed shop prices products too."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._shop_currency(tenant_id)
+
+    async def _shop_currency(self, tenant_id: UUID) -> str:
+        currency = await self.session.scalar(
+            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+        )
+        return currency or DEFAULT_SHOP_CURRENCY
+
+    @staticmethod
+    def _single_price_fields(
+        currency: str, prices: Mapping[str, Decimal | None]
+    ) -> dict[str, Decimal | None]:
+        """Creation contract: exactly one positive price, in the shop currency column;
+        the other two are ``None``. Prices are validated one by one (``invalid_price``)."""
+        fields: dict[str, Decimal | None] = {}
+        for column in PRICE_COLUMNS.values():
+            value = prices.get(column)
+            fields[column] = None if value is None else _validate_price(value)
+        expected = PRICE_COLUMNS.get(currency)
+        if expected is None:
+            raise ValidationError(
+                f"Unknown shop currency {currency!r}", code="unknown_shop_currency"
+            )
+        priced = sorted(column for column, value in fields.items() if value is not None)
+        if priced != [expected]:
+            raise ValidationError(
+                f"Exactly one price is required, in the shop currency ({currency})",
+                code=INVALID_PRODUCT_PRICE,
+            )
+        return fields
+
     async def create_product(
         self,
         actor: int,
         tenant_id: UUID,
         *,
         name: str,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
         description: str | None = None,
     ) -> Product:
+        """Create a product with ONE price in the shop currency (fix-wave III, task 2):
+        the price of that currency is required and positive, the other two are ``None``
+        (:data:`INVALID_PRODUCT_PRICE` otherwise). The shop currency is read ``FOR SHARE``
+        inside the write transaction (the ``billing.currency_lock`` pattern): a concurrent
+        currency change and the creation serialize on the settings row, so a product is
+        never created in a currency the shop has just left (fix-wave III, task 2).
+        """
         await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
         value = _validate_name(name)
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
         lang = await self._default_lang(tenant_id)
         async with self._transaction():
+            currency = (
+                await self.session.scalar(
+                    select(TenantSettings.currency)
+                    .where(TenantSettings.tenant_id == tenant_id)
+                    .with_for_update(read=True)
+                )
+                or DEFAULT_SHOP_CURRENCY
+            )
+            prices = self._single_price_fields(
+                currency,
+                {"price_rub": price_rub, "price_usd": price_usd, "price_eur": price_eur},
+            )
             product = await self.products.create(
                 Product(
                     tenant_id=tenant_id,
@@ -744,9 +813,7 @@ class CatalogService:
                         if description
                         else None
                     ),
-                    price_rub=price_rub,
-                    price_usd=price_usd,
-                    price_eur=price_eur,
+                    **prices,
                 )
             )
             await self._audit(
@@ -763,9 +830,9 @@ class CatalogService:
     @staticmethod
     def _product_prices_payload(product: Product) -> dict[str, str | None]:
         return {
-            "rub": str(product.price_rub),
-            "usd": str(product.price_usd),
-            "eur": str(product.price_eur),
+            "rub": None if product.price_rub is None else str(product.price_rub),
+            "usd": None if product.price_usd is None else str(product.price_usd),
+            "eur": None if product.price_eur is None else str(product.price_eur),
         }
 
     @staticmethod
@@ -825,19 +892,31 @@ class CatalogService:
         tenant_id: UUID,
         product_id: UUID,
         *,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
     ) -> Product:
+        """Set the price of one currency (fix-wave III, task 2): only the given columns
+        change (``None`` = untouched), a value must be positive; the same values are a no-op."""
         await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
+        changes = {
+            column: _validate_price(value)
+            for column, value in (
+                ("price_rub", price_rub),
+                ("price_usd", price_usd),
+                ("price_eur", price_eur),
+            )
+            if value is not None
+        }
+        if not changes:
+            raise ValidationError("At least one price is required", code=INVALID_PRODUCT_PRICE)
+        if all(getattr(product, column) == value for column, value in changes.items()):
+            self._noop = True
+            return product
         async with self._transaction():
-            product.price_rub = price_rub
-            product.price_usd = price_usd
-            product.price_eur = price_eur
+            for column, value in changes.items():
+                setattr(product, column, value)
             await self.session.flush()
             await self._audit(
                 actor,
@@ -1267,19 +1346,33 @@ class CatalogService:
         tenant_id: UUID,
         product_ids: Sequence[UUID],
         *,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
     ) -> int:
+        """Bulk product prices (fix-wave III, task 2): one currency, one price.
+
+        A given value (> 0) is written to its column of every selected product; ``None``
+        leaves the column untouched. One transaction, one audit row per product, the
+        unchanged ``bulk_set_prices`` tenant-log event.
+        """
+        if price_rub is None and price_usd is None and price_eur is None:
+            raise ValidationError("Nothing to change", code="nothing_to_change")
         products = await self._bulk_products(actor, tenant_id, product_ids)
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
+        if price_rub is not None:
+            price_rub = _validate_price(price_rub)
+        if price_usd is not None:
+            price_usd = _validate_price(price_usd)
+        if price_eur is not None:
+            price_eur = _validate_price(price_eur)
         async with self._transaction():
             for product in products:
-                product.price_rub = price_rub
-                product.price_usd = price_usd
-                product.price_eur = price_eur
+                if price_rub is not None:
+                    product.price_rub = price_rub
+                if price_usd is not None:
+                    product.price_usd = price_usd
+                if price_eur is not None:
+                    product.price_eur = price_eur
                 await self._audit(
                     actor,
                     tenant_id,
@@ -1325,24 +1418,40 @@ class CatalogService:
         tenant_id: UUID,
         placement_ids: Sequence[UUID],
         *,
-        price_rub: Decimal | None,
-        price_usd: Decimal | None,
-        price_eur: Decimal | None,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> int:
-        """Bulk override prices with per-field semantics: a value sets the override,
-        ``None`` resets it to NULL (base price). One transaction, audit per placement."""
+        """Bulk override prices (fix-wave III, task 2): one currency, one price.
+
+        A given value (> 0) sets the override in that column of every selected placement;
+        ``clear_price_*`` resets it to NULL (base price); a column without either is left
+        as is. One transaction, one audit row per placement, the unchanged
+        ``bulk_set_prices`` tenant-log event.
+        """
+        given = {"rub": price_rub, "usd": price_usd, "eur": price_eur}
+        cleared = {"rub": clear_price_rub, "usd": clear_price_usd, "eur": clear_price_eur}
+        if all(value is None and not cleared[code] for code, value in given.items()):
+            raise ValidationError("Nothing to change", code="nothing_to_change")
+        for code, value in given.items():
+            if value is not None and cleared[code]:
+                raise ValidationError(
+                    "A price cannot be set and cleared at once", code="invalid_price"
+                )
         placements = await self._bulk_placements(actor, tenant_id, placement_ids)
-        if price_rub is not None:
-            price_rub = _validate_price(price_rub)
-        if price_usd is not None:
-            price_usd = _validate_price(price_usd)
-        if price_eur is not None:
-            price_eur = _validate_price(price_eur)
+        for code, value in given.items():
+            if value is not None:
+                given[code] = _validate_price(value)
         async with self._transaction():
             for placement in placements:
-                placement.price_override_rub = price_rub
-                placement.price_override_usd = price_usd
-                placement.price_override_eur = price_eur
+                for code, value in given.items():
+                    if value is not None:
+                        setattr(placement, f"price_override_{code}", value)
+                    elif cleared[code]:
+                        setattr(placement, f"price_override_{code}", None)
                 await self._audit(
                     actor,
                     tenant_id,

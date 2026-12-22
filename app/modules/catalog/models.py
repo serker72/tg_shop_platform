@@ -149,7 +149,11 @@ class CategorySubcategory(Base):
 
 class Product(BusinessEntity, Base):
     """Sellable position. Prices in RUB/USD/EUR are set manually (no auto-conversion),
-    ``Numeric(12,2)`` / ``Decimal``, CHECK >= 0. ``media`` holds StorageService references
+    ``Numeric(12,2)`` / ``Decimal``, CHECK >= 0 (NULL passes the CHECK). Fix-wave III, task 2:
+    the columns are NULLable. A product has >= 1 price; the price in the shop currency
+    (``tenant_settings.currency``) is mandatory for the storefront; the other two may be
+    filled for a future currency change (a change is refused while an active product has no
+    price in the new currency). ``media`` holds StorageService references
     of the product card: a JSONB object or array of references (the upload service owns
     the exact shape). ``is_unlimited`` follows the milestone III contract
     (overrides TZ:475). No FK to subcategories: placement only via ``product_placements``.
@@ -175,9 +179,9 @@ class Product(BusinessEntity, Base):
     media: Mapped[Any] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
-    price_rub: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    price_usd: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    price_eur: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    price_rub: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    price_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    price_eur: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     is_unlimited: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )

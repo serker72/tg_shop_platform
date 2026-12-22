@@ -220,7 +220,13 @@ def test_nullable() -> None:
     assert nullable(CATEGORIES) == set()
     assert nullable(SUBCATEGORIES) == set()
     assert nullable(CATEGORY_SUBCATEGORIES) == set()
-    assert nullable(PRODUCTS) == {"description_i18n"}
+    # fix-wave III, task 2: a product is priced in the shop currency only (others NULL).
+    assert nullable(PRODUCTS) == {
+        "description_i18n",
+        "price_rub",
+        "price_usd",
+        "price_eur",
+    }
     assert nullable(PLACEMENTS) == {
         "price_override_rub",
         "price_override_usd",

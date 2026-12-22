@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-19 11:04+0300\n"
+"POT-Creation-Date: 2026-12-22 16:51+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -378,6 +378,14 @@ msgstr ""
 msgid "В наличии"
 msgstr ""
 
+#, python-brace-format
+msgid "В наличии: {value}"
+msgstr ""
+
+#, python-brace-format
+msgid "В наличии: {value} (ваши)"
+msgstr ""
+
 msgid "В обработке"
 msgstr ""
 
@@ -388,6 +396,13 @@ msgid "В список"
 msgstr ""
 
 msgid "Валюта"
+msgstr ""
+
+#, python-brace-format
+msgid "Валюта магазина изменилась на {currency}. Введите цену заново."
+msgstr ""
+
+msgid "Валюта магазина не распознана."
 msgstr ""
 
 msgid ""
@@ -444,9 +459,6 @@ msgstr ""
 msgid "Введите {field}"
 msgstr ""
 
-msgid "Введите все три цены (RUB, USD, EUR)."
-msgstr ""
-
 msgid "Введите город, IANA zone или смещение (например +2)"
 msgstr ""
 
@@ -495,6 +507,16 @@ msgstr ""
 msgid "Введите новое название роли."
 msgstr ""
 
+#, python-brace-format
+msgid ""
+"Введите одну цену (override) для выбранных размещений в валюте "
+"{currency}; «-» — сброс к базовой цене:"
+msgstr ""
+
+#, python-brace-format
+msgid "Введите одну цену для выбранных товаров в валюте {currency}:"
+msgstr ""
+
 msgid "Введите описание"
 msgstr ""
 
@@ -522,13 +544,21 @@ msgstr ""
 msgid "Введите сумму сообщением:"
 msgstr ""
 
-msgid "Введите три цены через пробел (RUB USD EUR); «-» — сброс к базовой цене."
-msgstr ""
-
-msgid "Введите три цены через пробел: RUB USD EUR."
-msgstr ""
-
 msgid "Введите целое число от 0 до 1000000 (меньше — выше в списке):"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Введите цену (override) размещения в валюте {currency}; «-» — сброс к "
+"базовой цене:"
+msgstr ""
+
+#, python-brace-format
+msgid "Введите цену товара в валюте {currency}:"
+msgstr ""
+
+#, python-brace-format
+msgid "Введите цену товара в валюте магазина ({currency}):"
 msgstr ""
 
 msgid "Ввести txid"
@@ -1166,6 +1196,9 @@ msgstr ""
 msgid "Модераторы"
 msgstr ""
 
+msgid "Модерация магазина"
+msgstr ""
+
 msgid "Модерация принудительно включена глобально"
 msgstr ""
 
@@ -1346,6 +1379,19 @@ msgstr ""
 msgid "Некорректная сумма."
 msgstr ""
 
+msgid ""
+"Некорректная цена: введите положительное число, до двух знаков после "
+"запятой, или «-» для сброса."
+msgstr ""
+
+msgid ""
+"Некорректная цена: введите положительное число, до двух знаков после "
+"запятой."
+msgstr ""
+
+msgid "Некорректная цена: положительное число, до двух знаков после запятой."
+msgstr ""
+
 msgid "Некорректное действие, повторите."
 msgstr ""
 
@@ -1366,9 +1412,6 @@ msgid "Некорректное название прокси. Не вводит
 msgstr ""
 
 msgid "Некорректные данные."
-msgstr ""
-
-msgid "Некорректные цены: нужно три числа (RUB USD EUR) через пробел."
 msgstr ""
 
 msgid "Некорректный Telegram ID."
@@ -1475,6 +1518,9 @@ msgstr ""
 msgid "Нет событий"
 msgstr ""
 
+msgid "Нечего менять: не указана ни одна цена."
+msgstr ""
+
 msgid "Ничего не выбрано."
 msgstr ""
 
@@ -1505,6 +1551,9 @@ msgid "Нужен положительный числовой Telegram ID (до 
 msgstr ""
 
 msgid "Нужна ссылка http(s), например https://example.com."
+msgstr ""
+
+msgid "Нужно указать ровно одну цену — в валюте магазина."
 msgstr ""
 
 msgid "Нужно фото или видео."
@@ -2329,6 +2378,9 @@ msgstr ""
 msgid "Слишком много неверных ответов. Попробуйте снова через {seconds} сек."
 msgstr ""
 
+msgid "Смена валюты отклонена: заполните цены товаров в новой валюте."
+msgstr ""
+
 msgid "Смена назначения занятого прокси запрещена."
 msgstr ""
 
@@ -2722,7 +2774,19 @@ msgstr ""
 msgid "Цены (override)"
 msgstr ""
 
+msgid "Цены (override) выбранных размещений. Выберите валюту:"
+msgstr ""
+
 msgid "Цены выбранных"
+msgstr ""
+
+msgid "Цены выбранных товаров. Выберите валюту:"
+msgstr ""
+
+msgid "Цены размещения (override). Выберите валюту, чтобы изменить цену:"
+msgstr ""
+
+msgid "Цены товара. Выберите валюту, чтобы изменить цену:"
 msgstr ""
 
 #, python-brace-format
@@ -3232,6 +3296,10 @@ msgid "📦 {entity}: {title}"
 msgstr ""
 
 #, python-brace-format
+msgid "📦 Магазин: {name}"
+msgstr ""
+
+#, python-brace-format
 msgid "📦 Роль: {title}"
 msgstr ""
 
@@ -3304,6 +3372,18 @@ msgstr ""
 
 #, python-brace-format
 msgid "🛒 Покупка #{number}"
+msgstr ""
+
+msgid "🛡 Модерация всех магазинов включена"
+msgstr ""
+
+msgid "🛡 Модерация всех магазинов выключена"
+msgstr ""
+
+msgid "🛡 Модерация магазина включена"
+msgstr ""
+
+msgid "🛡 Модерация магазина выключена"
 msgstr ""
 
 msgid "🤖 Боты"

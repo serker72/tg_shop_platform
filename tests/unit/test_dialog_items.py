@@ -53,6 +53,8 @@ class FakeItems:
         self.uploads: list[tuple[int, UUID, UUID, list[tuple[bytes, str]]]] = []
         self.error: Exception | None = None
         self.pending_error: Exception | None = None  # F11: no ``stock.manage`` -> refusal
+        #: ``True`` = the caller has only ``stock.view_own`` (own units counted).
+        self.own_only = False
 
     def _check(self, tenant_id: UUID) -> None:
         if tenant_id != self.tenant_id:
@@ -62,6 +64,16 @@ class FakeItems:
         self._check(tenant_id)
         rows = [u for u in self.units.values() if u.product_id == product_id]
         return SimpleNamespace(rows=rows, truncated=False)
+
+    async def product_stock(self, actor: int, tenant_id: UUID, product_id: UUID) -> Any:
+        """Stock counters of a product (fix-wave III, task 5): AVAILABLE / all not deleted."""
+        self._check(tenant_id)
+        rows = [u for u in self.units.values() if u.product_id == product_id and not u.is_deleted]
+        return SimpleNamespace(
+            available=len([u for u in rows if u.status == "AVAILABLE"]),
+            total=len(rows),
+            own_only=self.own_only,
+        )
 
     async def list_pending(self, actor: int, tenant_id: UUID) -> Any:
         self._check(tenant_id)

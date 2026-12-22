@@ -84,9 +84,35 @@ async def test_deep_catalog_placement_bulk_prices_resets() -> None:
     await env.press("Размещения")
     await env.press(".*ассово.*", regex=True)  # placement_bulk
     await env.press(".*Source.*", regex=True)  # toggle a placement into the bulk set
-    await env.press(".*ены.*", regex=True)  # placement_bulk_prices
+    await env.press(".*ены.*", regex=True)  # placement_bulk_prices_currency
     assert "В меню" in env.buttons()
-    assert "В список" not in env.buttons()  # prices step: only [Назад][В меню]
+    assert "В список" not in env.buttons()  # currency step: only [Назад][В меню]
+    await env.press("В меню")
+    await _assert_reset(env)
+
+
+async def test_deep_catalog_placement_bulk_one_price_resets() -> None:
+    """The one-price step of the placement bulk prices (fix-wave III, task 2)."""
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    sc = _row(tenant.id, name_i18n={"ru": "Source"})
+    fake.subcategories[sc.id] = sc
+    placement = _placement(tenant.id, product.id, sc.id)
+    fake.placements[placement.id] = placement
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_catalog(env, tenant)
+    await env.press("Товары")
+    await env.press(".*Товар.*", regex=True)
+    await env.press("Размещения")
+    await env.press(".*ассово.*", regex=True)  # placement_bulk
+    await env.press(".*Source.*", regex=True)  # toggle a placement into the bulk set
+    await env.press(".*ены.*", regex=True)  # placement_bulk_prices_currency
+    await env.press("USD")  # placement_bulk_prices
+    assert "USD" in env.text()
+    assert "В меню" in env.buttons()
+    assert "В список" not in env.buttons()  # price step: only [Назад][В меню]
     await env.press("В меню")
     await _assert_reset(env)
 

@@ -28,6 +28,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from html import escape
 from io import BytesIO
 from operator import attrgetter, itemgetter
 from typing import Any, Final, cast
@@ -55,6 +56,7 @@ from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, Swit
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
+from app.modules.catalog.presentation.tg_master.common import shop_nav_getter
 from app.modules.catalog.presentation.tg_master.states import ItemsSG
 from app.modules.catalog.service_items import MEDIA_MAX_BYTES, CatalogItemsService
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid, snapshot_of
@@ -77,7 +79,6 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
     bot_of,
     list_handler,
     nav_menu_row,
-    nav_texts_getter,
     nav_wizard_texts,
     register_reset_cleanup,
     wizard_back_button,
@@ -169,7 +170,7 @@ def _item_uuid(item: str | None, callback: CallbackQuery) -> UUID:
 
 def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
     return {
-        "text": compose(manager, _("Нет доступа.")),
+        "text": escape(compose(manager, _("Нет доступа."))),
         "items": [],
         "can_edit": False,
         "can_add": False,
@@ -200,8 +201,20 @@ def _list_widget(widget_id: str, on_click: Any) -> PagerScrollingGroup:
     )
 
 
+#: Status markers of the units list (fix-wave III, task 5); any other status -> "▫️".
+_STATUS_MARKS: Final[dict[str, str]] = {"SOLD": "💸", "ARCHIVED": "🗄"}
+
+
+def _status_mark(item: Any) -> str:
+    """✅ only a published AVAILABLE unit, 🕓 an unpublished AVAILABLE one; every other
+    status carries its own marker (SOLD 💸, ARCHIVED 🗄, fallback ▫️)."""
+    if item.status == "AVAILABLE":
+        return "✅" if item.is_published else "🕓"
+    return _STATUS_MARKS.get(item.status, "▫️")
+
+
 def _label(item: Any) -> str:
-    flags = f"{'📌' if item.is_fixed else ''}{'✅' if item.is_published else '🕓'}"
+    flags = f"{'📌' if item.is_fixed else ''}{_status_mark(item)}"
     desc = short(item.description or "", 30)
     return f"{flags} [{item.media_type}/{item.status}] {desc}".strip()
 
@@ -250,8 +263,8 @@ async def on_item_click(
 
 async def upload_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     return {
-        "text": compose(
-            dialog_manager, _("Отправьте фото или видео единицы (альбом — одной группой)")
+        "text": escape(
+            compose(dialog_manager, _("Отправьте фото или видео единицы (альбом — одной группой)"))
         ),
         **nav_texts(),
         **nav_wizard_texts(),
@@ -941,7 +954,10 @@ async def on_card_back(callback: CallbackQuery, button: Button, manager: DialogM
 
 
 async def description_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
-    return {"text": compose(dialog_manager, _("Введите описание («-» — очистить)")), **nav_texts()}
+    return {
+        "text": escape(compose(dialog_manager, _("Введите описание («-» — очистить)"))),
+        **nav_texts(),
+    }
 
 
 async def on_description(message: Message, widget: Any, manager: DialogManager, data: str) -> None:
@@ -995,7 +1011,7 @@ async def _cleanup_upload(manager: DialogManager) -> None:
 def items_dialog() -> Dialog:
     return Dialog(
         Window(
-            Format("{text}"),
+            Format("{shop_heading}{text}"),
             _list_widget("it_item", on_item_click),
             Row(
                 SwitchTo(Format("{btn_add}"), id="it_add", state=ItemsSG.upload, when="can_add"),
@@ -1006,7 +1022,7 @@ def items_dialog() -> Dialog:
             getter=list_getter,
         ),
         Window(
-            Format("{text}"),
+            Format("{shop_heading}{text}"),
             # BF1: any content type, so text/stickers/documents get the "Нужно фото или
             # видео." notice instead of being ignored by the window (the album buffer is
             # untouched: ``on_media`` returns before ``_album_append``).
@@ -1018,10 +1034,11 @@ def items_dialog() -> Dialog:
                 show_list=False,
             ),
             state=ItemsSG.upload,
+            parse_mode=ParseMode.HTML,
             getter=upload_getter,
         ),
         Window(
-            Format("{text}"),
+            Format("{shop_heading}{text}"),
             _list_widget("pend_item", on_pending_click),
             nav_menu_row(Cancel(Format("{btn_back}"), id="pend_back")),
             state=ItemsSG.pending,
@@ -1029,7 +1046,7 @@ def items_dialog() -> Dialog:
             getter=pending_getter,
         ),
         Window(
-            Format("{text}"),
+            Format("{shop_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_approve}"), id="it_approve", on_click=on_approve, when="can_edit"
@@ -1052,7 +1069,7 @@ def items_dialog() -> Dialog:
             getter=card_getter,
         ),
         Window(
-            Format("{text}"),
+            Format("{shop_heading}{text}"),
             TextInput(
                 id="it_desc_input",
                 type_factory=str,
@@ -1061,8 +1078,9 @@ def items_dialog() -> Dialog:
             ),
             nav_menu_row(SwitchTo(Format("{btn_back}"), id="desc_back", state=ItemsSG.card)),
             state=ItemsSG.description,
+            parse_mode=ParseMode.HTML,
             getter=description_getter,
         ),
-        getter=nav_texts_getter,
+        getter=shop_nav_getter,
         on_close=_on_close,
     )
