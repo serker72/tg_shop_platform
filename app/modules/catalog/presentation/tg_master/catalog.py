@@ -31,6 +31,7 @@ from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
 from app.modules.catalog.presentation.tg_master.common import (
+    compose_plain,
     load_tenant_cached,
     shop_nav_getter,
 )
@@ -905,9 +906,8 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
     description = get_localized(product.description_i18n, lang, lang)
     if description:
         lines.append(_("Описание: {text}").format(text=short(description, 200)))
-    name = get_localized(product.name_i18n, lang, lang)
     return {
-        "text": compose_heading(manager, _("Товар: {name}").format(name=name), *lines),
+        "text": compose_plain(manager, *lines),
         "can_edit": True,
         "btn_rename": _("Переименовать"),
         "btn_description": _("Описание"),
@@ -1127,39 +1127,6 @@ async def bulk_price_currency_getter(
     }
 
 
-def _product_heading(name: str) -> str:
-    """Product context line of a window of ONE product / placement (fix-wave III review):
-    right after the shop heading, the name is HTML-escaped."""
-    return f"<b>{escape(_('Товар: {name}').format(name=name))}</b>\n"
-
-
-async def _product_heading_of(manager: DialogManager, service: CatalogService, product: Any) -> str:
-    """Heading of an already loaded product (``""`` when the shop language is unreadable)."""
-    try:
-        lang = await service.shop_language(actor_id(manager), _tenant(manager))
-    except DomainError:
-        return ""
-    return _product_heading(get_localized(product.name_i18n, lang, lang))
-
-
-async def _product_context(manager: DialogManager, id_key: str) -> str:
-    """Product heading of a window of ONE entity: ``product_id`` - the product windows,
-    ``placement_id`` - the placement windows (the product of the placement, one extra
-    read). Read access is checked by the service; an unreadable entity -> no line."""
-    try:
-        service = await _service(manager)
-        actor = actor_id(manager)
-        tenant_id = _tenant(manager)
-        entity_id = _need_id(manager, id_key)
-        if id_key == "placement_id":
-            placement = await service.get_placement(actor, tenant_id, entity_id)
-            entity_id = placement.product_id
-        product = await service.get_product(actor, tenant_id, entity_id)
-    except DomainError:
-        return ""
-    return await _product_heading_of(manager, service, product)
-
-
 async def price_currency_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     values = {code: "—" for code in PRICE_CODES}
@@ -1170,13 +1137,12 @@ async def price_currency_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         )
     except DomainError:
         return _denied(manager, can_edit=False, **{f"btn_{c.lower()}": c for c in PRICE_CODES})
-    heading = await _product_heading_of(manager, service, product)
     for code in PRICE_CODES:
         values[code] = _fmt_price(getattr(product, f"price_{code.lower()}"))
     lines = [_("Цены товара. Выберите валюту, чтобы изменить цену:")]
     lines += [f"{code}: {values[code]}" for code in PRICE_CODES]
     return {
-        "text": heading + escape(compose(manager, *lines)),
+        "text": escape(compose(manager, *lines)),
         "can_edit": True,
         **{f"btn_{code.lower()}": f"{code} {values[code]}" for code in PRICE_CODES},
         **nav_texts(),
@@ -1196,13 +1162,12 @@ async def placement_price_currency_getter(
         )
     except DomainError:
         return _denied(manager, can_edit=False, **{f"btn_{c.lower()}": c for c in PRICE_CODES})
-    heading = await _product_context(manager, "placement_id")
     for code in PRICE_CODES:
         values[code] = _fmt_price(getattr(placement, f"price_override_{code.lower()}"))
     lines = [_("Цены размещения (override). Выберите валюту, чтобы изменить цену:")]
     lines += [f"{code}: {values[code]}" for code in PRICE_CODES]
     return {
-        "text": heading + escape(compose(manager, *lines)),
+        "text": escape(compose(manager, *lines)),
         "can_edit": True,
         **{f"btn_{code.lower()}": f"{code} {values[code]}" for code in PRICE_CODES},
         **nav_texts(),
@@ -1240,15 +1205,10 @@ async def single_price_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         )
     # Edit / bulk (fix-wave III review): «-» clears the price of a non-base currency.
     hint = _DASH_HINT if mode in _DASH_CLEAR_MODES else ""
-    # Product context of the windows of ONE product / placement; the create and bulk
-    # windows (several / no product yet) carry none.
-    context = ""
-    if mode == "edit":
-        context = await _product_context(manager, "product_id")
-    elif mode == "placement":
-        context = await _product_context(manager, "placement_id")
+    # Product context of the windows of ONE product / placement comes from the dialog
+    # getter (``product_heading``): the create and bulk windows carry none.
     return {
-        "text": context + escape(compose(manager, prompt.format(currency=currency), hint)),
+        "text": escape(compose(manager, prompt.format(currency=currency), hint)),
         **nav_texts(),
         **nav_wizard_texts(),
     }
@@ -1332,7 +1292,8 @@ async def _single_price_apply(manager: DialogManager, value: Decimal | None) -> 
             ),
         )
         if placement_outcome.ok:
-            await manager.switch_to(CatalogSG.placement_card)
+            # Back to the override price list of the placement (stages B/C).
+            await manager.switch_to(CatalogSG.placement_price_currency)
         return
     if mode == "bulk_placement":
         # Bulk override prices (fix-wave III, task 2): one currency chosen by the user,
@@ -1405,7 +1366,8 @@ async def _single_price_apply(manager: DialogManager, value: Decimal | None) -> 
             ),
         )
         if clear_outcome.ok:
-            await manager.switch_to(CatalogSG.product_card)
+            # Back to the price list of the product (stages B/C).
+            await manager.switch_to(CatalogSG.product_price_currency)
         return
     if mode == "bulk":
         # Bulk prices (fix-wave III, task 2): one currency chosen by the user, one
@@ -1444,7 +1406,8 @@ async def _single_price_apply(manager: DialogManager, value: Decimal | None) -> 
         ),
     )
     if edit_outcome.ok:
-        await manager.switch_to(CatalogSG.product_card)
+        # Back to the price list of the product (stages B/C).
+        await manager.switch_to(CatalogSG.product_price_currency)
 
 
 async def _cleanup_create(manager: DialogManager) -> None:
@@ -1487,7 +1450,7 @@ def _single_price_window(
     ``dash_clear`` = a base price of the edit / bulk windows (fix-wave III review): «-"
     clears the column of a NON-base currency (the create window keeps ``_price_factory``)."""
     return Window(
-        Format("{shop_heading}{text}"),
+        Format("{shop_heading}{product_heading}{text}"),
         TextInput(
             id=f"{prefix}_val",
             type_factory=(_override_price_factory if override or dash_clear else _price_factory),
@@ -1526,7 +1489,6 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         return _denied(manager, can_add=False)
     extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
     # Product context (fix-wave III review): the admin sees whose placements these are.
-    heading = await _product_context(manager, "product_id")
     items = []
     for p in rows:
         override = any(
@@ -1535,8 +1497,7 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         name = short(names.get(p.subcategory_id, "?"))
         items.append((p.id.hex, f"{_mark(p.is_active)}{'✏️' if override else ''} {name}"))
     return {
-        "text": heading
-        + compose_heading(
+        "text": compose_heading(
             manager, _("Размещения товара"), *extra, *(() if rows else (_("Размещений пока нет."),))
         ),
         "items": items,
@@ -1610,7 +1571,6 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
     except DomainError:
         return _denied(manager, can_edit=False)
     # Product context (fix-wave III review): the product of the placement.
-    heading = await _product_context(manager, "placement_id")
     lines = [
         _("Активно: {flag}").format(flag=_("да") if placement.is_active else _("нет")),
         _("Переопределения: {rub} / {usd} / {eur}").format(
@@ -1623,8 +1583,7 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
     if description:
         lines.append(_("Описание: {text}").format(text=short(description, 200)))
     return {
-        "text": heading
-        + compose_heading(
+        "text": compose_heading(
             manager,
             _("Размещение: {name}").format(name=names.get(placement.subcategory_id, "?")),
             *lines,
@@ -1972,7 +1931,7 @@ def _placement_bulk_active(flag: bool) -> Any:
 def catalog_dialog() -> Dialog:
     return Dialog(
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 SwitchTo(
                     Format("{btn_sections}"),
@@ -2011,7 +1970,7 @@ def catalog_dialog() -> Dialog:
             getter=main_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("sec_item", on_section_item),
             Row(
                 Button(Format("{btn_add}"), id="sec_add", on_click=on_section_add, when="can_add"),
@@ -2022,7 +1981,7 @@ def catalog_dialog() -> Dialog:
             getter=sections_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="sec_name", type_factory=str, on_success=on_section_name, on_error=_name_input
             ),
@@ -2038,7 +1997,7 @@ def catalog_dialog() -> Dialog:
             getter=section_form_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_rename}"),
@@ -2065,7 +2024,7 @@ def catalog_dialog() -> Dialog:
             getter=section_card_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("cat_item", on_category_item),
             Row(
                 Button(Format("{btn_add}"), id="cat_add", on_click=on_category_add, when="can_add"),
@@ -2076,7 +2035,7 @@ def catalog_dialog() -> Dialog:
             getter=categories_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="cat_name", type_factory=str, on_success=on_category_name, on_error=_name_input
             ),
@@ -2092,7 +2051,7 @@ def catalog_dialog() -> Dialog:
             getter=category_form_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_rename}"),
@@ -2125,7 +2084,7 @@ def catalog_dialog() -> Dialog:
             getter=category_card_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("move_item", on_category_move),
             nav_menu_row(_back(CatalogSG.category_card, "move_back")),
             state=CatalogSG.category_move,
@@ -2133,7 +2092,7 @@ def catalog_dialog() -> Dialog:
             getter=category_move_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("link_item", on_category_link),
             nav_menu_row(_back(CatalogSG.category_card, "links_back")),
             state=CatalogSG.category_links,
@@ -2141,7 +2100,7 @@ def catalog_dialog() -> Dialog:
             getter=category_links_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("sub_item", on_subcategory_item),
             Row(
                 Button(
@@ -2154,7 +2113,7 @@ def catalog_dialog() -> Dialog:
             getter=subcategories_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="sub_name",
                 type_factory=str,
@@ -2175,7 +2134,7 @@ def catalog_dialog() -> Dialog:
             getter=subcategory_form_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_rename}"),
@@ -2196,7 +2155,7 @@ def catalog_dialog() -> Dialog:
             getter=subcategory_card_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("prod_item", on_product_item),
             Row(
                 Button(
@@ -2213,7 +2172,7 @@ def catalog_dialog() -> Dialog:
             getter=products_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="prod_name", type_factory=str, on_success=on_product_name, on_error=_name_input
             ),
@@ -2237,7 +2196,7 @@ def catalog_dialog() -> Dialog:
             ),
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _currency_row("pc", _choose_price_currency, when="can_edit"),
             nav_menu_row(_back(CatalogSG.product_card, "pp_cur_back")),
             state=CatalogSG.product_price_currency,
@@ -2245,7 +2204,7 @@ def catalog_dialog() -> Dialog:
             getter=price_currency_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 SwitchTo(
                     Format("{btn_rename}"),
@@ -2311,7 +2270,7 @@ def catalog_dialog() -> Dialog:
             getter=product_card_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="pc_new_name",
                 type_factory=str,
@@ -2324,7 +2283,7 @@ def catalog_dialog() -> Dialog:
             getter=product_name_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="pc_desc_input",
                 type_factory=str,
@@ -2343,7 +2302,7 @@ def catalog_dialog() -> Dialog:
             dash_clear=True,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             MessageInput(on_product_media, content_types=ContentType.PHOTO),
             nav_menu_row(_back(CatalogSG.product_card, "media_back")),
             state=CatalogSG.product_media,
@@ -2351,7 +2310,7 @@ def catalog_dialog() -> Dialog:
             getter=product_media_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("pl_item", on_placement_item),
             Row(
                 SwitchTo(
@@ -2370,7 +2329,7 @@ def catalog_dialog() -> Dialog:
             getter=placements_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("pick_item", on_placement_pick),
             wizard_nav_row(
                 wizard_back_button(list_handler(CatalogSG.placements, _cleanup_create)),
@@ -2383,7 +2342,7 @@ def catalog_dialog() -> Dialog:
             getter=placement_pick_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_prices}"),
@@ -2429,7 +2388,7 @@ def catalog_dialog() -> Dialog:
         ),
         # Placement override prices (fix-wave III, task 2): currency choice -> one price / «-».
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _currency_row(
                 "plc_cur",
                 lambda code: _choose_price_currency(
@@ -2449,7 +2408,7 @@ def catalog_dialog() -> Dialog:
             override=True,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="plc_desc_input",
                 type_factory=str,
@@ -2462,7 +2421,7 @@ def catalog_dialog() -> Dialog:
             getter=placement_description_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="plc_sort_input",
                 type_factory=str,
@@ -2475,7 +2434,7 @@ def catalog_dialog() -> Dialog:
             getter=placement_sort_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("copy_item", on_copy_toggle),
             Row(
                 Button(
@@ -2495,7 +2454,7 @@ def catalog_dialog() -> Dialog:
             getter=placement_copy_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("bulk_item", on_bulk_toggle),
             Column(
                 Button(
@@ -2524,7 +2483,7 @@ def catalog_dialog() -> Dialog:
         ),
         # Bulk prices (fix-wave III, task 2): currency choice -> one price.
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _currency_row(
                 "bpc",
                 lambda code: _choose_price_currency(code, mode="bulk", state=CatalogSG.bulk_prices),
@@ -2542,7 +2501,7 @@ def catalog_dialog() -> Dialog:
             dash_clear=True,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("plbulk_item", on_placement_bulk_toggle),
             Column(
                 Button(
@@ -2573,7 +2532,7 @@ def catalog_dialog() -> Dialog:
         ),
         # Bulk override prices (fix-wave III, task 2): currency choice -> one price.
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _currency_row(
                 "pbpc",
                 lambda code: _choose_price_currency(

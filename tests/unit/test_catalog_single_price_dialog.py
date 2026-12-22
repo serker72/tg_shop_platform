@@ -205,8 +205,13 @@ async def test_product_prices_saves_only_the_chosen_currency() -> None:
     assert call.get("price_rub") is None and call.get("price_eur") is None
     assert product.price_rub == Decimal("10") and product.price_usd == Decimal("2")
     assert product.price_eur is None
-    assert "Товар: Товар" in env.text()  # back on the card
-    assert "None" not in env.text() and "2" in env.text()
+    # after an edit the admin is back in the price list of the product, not on the card
+    text = env.text()
+    assert "Товар: Товар" in text
+    assert "Цены товара. Выберите валюту" in text
+    assert "USD: 2" in text
+    assert "None" not in text
+    assert "Размещения" not in env.buttons()
 
 
 async def test_product_prices_reentry_reflects_changed_value_and_currency() -> None:
@@ -218,9 +223,11 @@ async def test_product_prices_reentry_reflects_changed_value_and_currency() -> N
     assert env.text().count("—") == 3  # nothing priced yet
     await env.press(".*EUR.*", regex=True)
     await env.send("3")
+    assert "Цены товара. Выберите валюту" in env.text()  # back in the price list
     fake.currency = "EUR"  # the shop currency was switched meanwhile
     env.settings[tenant.id].currency = "EUR"
-    await env.press("Цены")
+    await env.press("Назад")  # price list -> product card
+    await env.press("Цены")  # re-entry reflects the changed value at once
     text = env.text()
     assert "3" in text and text.count("—") == 2
     for code in CURRENCIES:
@@ -277,7 +284,12 @@ async def test_product_prices_dash_clears_only_non_base_currency(currency: str) 
             assert kw.get(f"clear_price_{code.lower()}") is None
     assert getattr(product, f"price_{other.lower()}") is None  # cleared
     assert getattr(product, f"price_{currency.lower()}") == Decimal("10")  # base untouched
-    assert "Товар: Товар" in env.text()  # back on the card
+    # after clearing the admin is back in the price list with the cleared value shown
+    text = env.text()
+    assert "Товар: Товар" in text
+    assert "Цены товара. Выберите валюту" in text
+    assert f"{other}: —" in text
+    assert "Размещения" not in env.buttons()
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)

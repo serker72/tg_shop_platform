@@ -1011,7 +1011,7 @@ async def _cleanup_upload(manager: DialogManager) -> None:
 def items_dialog() -> Dialog:
     return Dialog(
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("it_item", on_item_click),
             Row(
                 SwitchTo(Format("{btn_add}"), id="it_add", state=ItemsSG.upload, when="can_add"),
@@ -1022,7 +1022,7 @@ def items_dialog() -> Dialog:
             getter=list_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             # BF1: any content type, so text/stickers/documents get the "Нужно фото или
             # видео." notice instead of being ignored by the window (the album buffer is
             # untouched: ``on_media`` returns before ``_album_append``).
@@ -1038,7 +1038,7 @@ def items_dialog() -> Dialog:
             getter=upload_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             _list_widget("pend_item", on_pending_click),
             nav_menu_row(Cancel(Format("{btn_back}"), id="pend_back")),
             state=ItemsSG.pending,
@@ -1046,7 +1046,7 @@ def items_dialog() -> Dialog:
             getter=pending_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             Column(
                 Button(
                     Format("{btn_approve}"), id="it_approve", on_click=on_approve, when="can_edit"
@@ -1069,7 +1069,7 @@ def items_dialog() -> Dialog:
             getter=card_getter,
         ),
         Window(
-            Format("{shop_heading}{text}"),
+            Format("{shop_heading}{product_heading}{text}"),
             TextInput(
                 id="it_desc_input",
                 type_factory=str,

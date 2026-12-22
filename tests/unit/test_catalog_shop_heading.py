@@ -156,14 +156,35 @@ async def test_catalog_shop_heading(catalog_env: Env, route: tuple[str, ...]) ->
 #: context (the admin must see which product the prices / placements belong to).
 PRODUCT_HEADING = "<b>Товар: Том &lt;1&gt; &amp; Co</b>"
 PRODUCT_ROUTES = (
+    "product_card",
+    "product_rename",
+    "product_description",
     "product_price_currency",
     "product_prices",
+    "product_media",
     "placements",
+    "placement_pick",
     "placement_card",
     "placement_price_currency",
     "placement_prices",
+    "placement_description",
+    "placement_sort_order",
+    "placement_copy",
+    "placement_bulk",
+    "placement_bulk_prices_currency",
+    "placement_bulk_prices",
+    "list",
+    "upload",
+    "card",
+    "description",
 )
-NO_PRODUCT_ROUTES = ("product_create_prices", "bulk_prices", "placement_bulk_prices")
+NO_PRODUCT_ROUTES = (
+    "product_name",
+    "product_create_prices",
+    "bulk",
+    "bulk_prices_currency",
+    "bulk_prices",
+)
 #: Product button of the escaped product (instead of the "Том 1" one of ``ROUTES``).
 _ESCAPED_PRODUCT = ".*& Co.*"
 

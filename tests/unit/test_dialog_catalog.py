@@ -396,7 +396,12 @@ async def test_override_prices_flow() -> None:
     assert call["price_usd"] == Decimal("5")
     assert call.get("clear_price_usd") is None
     assert call.get("price_rub") is None and call.get("price_eur") is None
-    assert "Размещение:" in env.text()
+    # after an edit the admin is back in the override price list of the placement
+    text = env.text()
+    assert "Товар: Товар" in text
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert "USD: 5" in text
+    assert "Размещение:" not in text
 
 
 async def test_override_prices_dash_resets_only_the_chosen_currency() -> None:
@@ -420,7 +425,11 @@ async def test_override_prices_dash_resets_only_the_chosen_currency() -> None:
     await env.send("-")
     assert fake.update_calls == [{"clear_price_eur": True}]
     assert placement.price_override_eur is None
-    assert "Размещение:" in env.text()
+    text = env.text()
+    assert "Товар: Товар" in text
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert "EUR: —" in text
+    assert "Размещение:" not in text
 
 
 async def test_placement_bulk_activate_flow() -> None:

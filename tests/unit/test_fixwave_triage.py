@@ -92,7 +92,8 @@ async def test_placement_price_choice_then_one_price_saves_only_that_currency(
     currency: str,
 ) -> None:
     """Full cycle: «Цены (override)» -> currency choice (3 buttons, the current overrides, the
-    shop heading) -> one price -> only the chosen override column is written -> the card."""
+    shop heading) -> one price -> only the chosen override column is written -> the override
+    price list."""
     env, fake, tenant, placement = _placement_env(overrides={"price_override_rub": Decimal("5")})
     await _open_placement_prices(env, tenant)
     buttons = env.buttons()
@@ -122,7 +123,11 @@ async def test_placement_price_choice_then_one_price_saves_only_that_currency(
         # the other override columns are not touched (the pre-set RUB override stays)
         expected = Decimal("5") if other == "RUB" else None
         assert getattr(placement, f"price_override_{other.lower()}") == expected
-    assert "Размещение:" in env.text()  # back on the placement card
+    # back in the override price list of the placement, not on the card
+    text = env.text()
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert f"{currency}: 33" in text
+    assert "Размещение:" not in text
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)
@@ -137,7 +142,10 @@ async def test_placement_price_dash_resets_only_the_chosen_currency(currency: st
     for code in CURRENCIES:
         expected = None if code == currency else overrides.get(f"price_override_{code.lower()}")
         assert getattr(placement, f"price_override_{code.lower()}") == expected
-    assert "Размещение:" in env.text()
+    text = env.text()
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert f"{currency}: —" in text
+    assert "Размещение:" not in text
 
 
 async def test_placement_price_back_returns_to_currency_choice_and_card() -> None:
