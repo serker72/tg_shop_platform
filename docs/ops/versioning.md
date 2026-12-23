@@ -55,6 +55,7 @@ make version                     # 0.1.N.<коммит>
 | `v0.1.1.41` | `cfc4121` | повторная сдача после доработки (OTel/Tempo/urgentry): тег на коммите нового отчёта |
 | `v0.1.1.69` | `9aaa4ec` | повторная сдача (ресурсы хоста, OOM-мониторинг; тесты на `b67e386`, версия 0.1.1.68; unit 787, integration 159, promtool 17 правил), 2026-11-14 |
 | `v0.1.1.82` | `1725008` | повторная сдача после замечаний (README, `make agent-up` rc 124/2, `make check` rc 127 без uv — [milestone-I-fixes.md](../reports/milestone-I-fixes.md); ветка `bugfix/milestone-1`, тесты на `90f3b1f`, версия 0.1.1.81; unit 796, integration 159, promtool 17 правил), 2026-11-20 |
+| `v0.1.3.128` | `32959b8` | повторная сдача вехи III (терминология каталога «Позиция»/«Товары», эмодзи и компактная сетка кнопок Master Bot, мягкое удаление/восстановление каталога — [milestone-III-fixes.md](../reports/milestone-III-fixes.md); ветка `bugfix/milestone-3`, тесты на `dd7db74`, unit 4190, integration 994), 2026-12-23 |
 
 - Ставится на коммит с финальным отчётом `docs/reports/milestone-N-tests.md`.
 - Сообщение тега: коммит, на котором прогонялись тесты (поле «проверенный commit» в отчёте),
