@@ -31,6 +31,7 @@ from app.modules.catalog.models import (
     Category,
     CategorySubcategory,
     Product,
+    ProductItem,
     ProductPlacement,
     Section,
     Subcategory,
@@ -44,7 +45,14 @@ from app.modules.catalog.repository import (
     SectionRepository,
     SubcategoryRepository,
 )
-from app.modules.iam.models import DEFAULT_LANGUAGE_CODE, Language, Tenant, TenantSettings, User
+from app.modules.iam.models import (
+    DEFAULT_LANGUAGE_CODE,
+    DEFAULT_SHOP_CURRENCY,
+    Language,
+    Tenant,
+    TenantSettings,
+    User,
+)
 from app.modules.iam.permissions import (
     PRODUCTS_CREATE,
     PRODUCTS_DELETE,
@@ -72,6 +80,7 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
 
 __all__ = [
     "INVALID_PLACEMENT_DESCRIPTION",
+    "INVALID_PRODUCT_PRICE",
     "INVALID_SORT_ORDER",
     "PLACEMENT_DESCRIPTION_MAX_CHARS",
     "PLACEMENT_SORT_ORDER_MAX",
@@ -95,6 +104,15 @@ INVALID_SORT_ORDER: Final = "invalid_sort_order"
 #: limit: the storefront truncates the description for the card, the stored text must fit.
 PLACEMENT_DESCRIPTION_MAX_CHARS: Final = 1024
 INVALID_PLACEMENT_DESCRIPTION: Final = "invalid_placement_description"
+#: Fix-wave III, task 2: at least one positive price; the shop-currency price is required
+#: for the storefront.
+INVALID_PRODUCT_PRICE: Final = "invalid_product_price"
+#: ``products`` price column of every shop currency (``tenant_settings.currency``).
+PRICE_COLUMNS: Final[dict[str, str]] = {
+    "RUB": "price_rub",
+    "USD": "price_usd",
+    "EUR": "price_eur",
+}
 
 
 class PlacementCopyResult(NamedTuple):
@@ -146,6 +164,27 @@ def _validate_price(value: Decimal) -> Decimal:
     if scaled != scaled.to_integral_value():
         raise ValidationError("Price has more than two decimal places", code="invalid_price")
     return value
+
+
+def _base_price_kwargs(
+    prices: tuple[Decimal | None, ...], clears: tuple[bool, ...]
+) -> tuple[dict[str, Decimal], set[str]]:
+    """Base price arguments of ``set_product_prices`` / ``bulk_set_product_prices`` (RUB,
+    USD, EUR in order): ``(given columns, cleared columns)``; a column set and cleared at
+    once is refused before any read."""
+    given = {
+        column: value
+        for column, value in zip(("price_rub", "price_usd", "price_eur"), prices, strict=True)
+        if value is not None
+    }
+    cleared = {
+        column
+        for column, flag in zip(("price_rub", "price_usd", "price_eur"), clears, strict=True)
+        if flag
+    }
+    if cleared & given.keys():
+        raise ValidationError("A price cannot be set and cleared at once", code="invalid_price")
+    return given, cleared
 
 
 def _validate_sort_order(value: int) -> int:
@@ -433,6 +472,11 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.sections.list_for_tenant(self._scope(tenant_id))
 
+    async def list_deleted_sections(self, actor: int, tenant_id: UUID) -> ScopedPage[Section]:
+        """Tombstones of the shop (``is_deleted``): the «Удалённые» window of the catalog."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.sections.list_for_tenant(self._scope(tenant_id), only_deleted=True)
+
     async def get_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> Section:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self._entity(self.sections, tenant_id, section_id, "section_not_found")
@@ -479,15 +523,16 @@ class CatalogService:
 
     async def delete_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> None:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
-        section = await self._entity(self.sections, tenant_id, section_id, "section_not_found")
-        count = await self.session.scalar(
-            select(func.count())
-            .select_from(Category)
-            .where(Category.section_id == section_id, Category.is_deleted.is_(False))
-        )
-        if count:
-            raise DomainError("Section has categories", code="section_not_empty")
+        section = await self._entity(self.sections, tenant_id, section_id, "section_not_empty")
         async with self._transaction():
+            # The link check runs INSIDE the transaction (no TOCTOU between check and delete).
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(Category)
+                .where(Category.section_id == section_id, Category.is_deleted.is_(False))
+            )
+            if count:
+                raise DomainError("Section has categories", code="section_not_empty")
             await self.sections.soft_delete(section)
             await self._audit(
                 actor, tenant_id, "product_change", "section", section.id, {"deleted": True}
@@ -502,6 +547,17 @@ class CatalogService:
         if section_id is not None:
             return await self.categories.list_for_section(self._scope(tenant_id), section_id)
         return await self.categories.list_for_tenant(self._scope(tenant_id))
+
+    async def list_deleted_categories(
+        self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None
+    ) -> ScopedPage[Category]:
+        """Tombstones of the shop, or of ONE section when the list was opened from it."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        if section_id is not None:
+            return await self.categories.list_deleted(
+                self._scope(tenant_id), Category.section_id == section_id
+            )
+        return await self.categories.list_for_tenant(self._scope(tenant_id), only_deleted=True)
 
     async def get_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> Category:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
@@ -581,15 +637,35 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
         category = await self._entity(self.categories, tenant_id, category_id, "category_not_found")
         async with self._transaction():
-            # Pure M2M links carry no history: remove them physically (RolePermission pattern).
-            for subcategory_id in await self.links.subcategory_ids(
-                category_id, scope=self._scope(tenant_id)
-            ):
-                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            # The link checks run INSIDE the transaction (no TOCTOU between check and delete).
+            await self._require_category_free(category_id)
+            # Soft delete keeps the M2M links: they come back with the restored category.
             await self.categories.soft_delete(category)
             await self._audit(
                 actor, tenant_id, "product_change", "category", category.id, {"deleted": True}
             )
+
+    async def _require_category_free(self, category_id: UUID) -> None:
+        """Active subcategories (M2M) or active placements in them refuse the deletion."""
+        linked = select(CategorySubcategory.subcategory_id).where(
+            CategorySubcategory.category_id == category_id
+        )
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(Subcategory)
+            .where(Subcategory.id.in_(linked), Subcategory.is_deleted.is_(False))
+        )
+        if count:
+            raise DomainError("Category has subcategories", code="category_in_use")
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(ProductPlacement)
+            .where(
+                ProductPlacement.subcategory_id.in_(linked), ProductPlacement.is_deleted.is_(False)
+            )
+        )
+        if count:
+            raise DomainError("Category has placements", code="category_in_use")
 
     async def category_subcategory_ids(
         self, actor: int, tenant_id: UUID, category_id: UUID
@@ -629,6 +705,12 @@ class CatalogService:
     async def list_subcategories(self, actor: int, tenant_id: UUID) -> ScopedPage[Subcategory]:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.subcategories.list_for_tenant(self._scope(tenant_id))
+
+    async def list_deleted_subcategories(
+        self, actor: int, tenant_id: UUID
+    ) -> ScopedPage[Subcategory]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.subcategories.list_for_tenant(self._scope(tenant_id), only_deleted=True)
 
     async def get_subcategory(
         self, actor: int, tenant_id: UUID, subcategory_id: UUID
@@ -685,23 +767,19 @@ class CatalogService:
         subcategory = await self._entity(
             self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
         )
-        count = await self.session.scalar(
-            select(func.count())
-            .select_from(ProductPlacement)
-            .where(
-                ProductPlacement.subcategory_id == subcategory_id,
-                ProductPlacement.is_deleted.is_(False),
-            )
-        )
-        if count:
-            raise DomainError("Subcategory has placements", code="subcategory_in_use")
         async with self._transaction():
-            # Pure M2M links carry no history: remove them physically (RolePermission
-            # pattern), mirroring delete_category - no dead links to a tombstone.
-            for category_id in await self.links.category_ids(
-                subcategory_id, scope=self._scope(tenant_id)
-            ):
-                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            # The link check runs INSIDE the transaction (no TOCTOU between check and delete).
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductPlacement)
+                .where(
+                    ProductPlacement.subcategory_id == subcategory_id,
+                    ProductPlacement.is_deleted.is_(False),
+                )
+            )
+            if count:
+                raise DomainError("Subcategory has placements", code="subcategory_in_use")
+            # Soft delete keeps the M2M links (task 3): no physical unlink of a tombstone.
             await self.subcategories.soft_delete(subcategory)
             await self._audit(
                 actor, tenant_id, "product_change", "subcategory", subcategory.id, {"deleted": True}
@@ -713,9 +791,49 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.products.list_for_tenant(self._scope(tenant_id))
 
+    async def list_deleted_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.products.list_for_tenant(self._scope(tenant_id), only_deleted=True)
+
     async def get_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> Product:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self._entity(self.products, tenant_id, product_id, "product_not_found")
+
+    async def shop_currency(self, actor: int, tenant_id: UUID) -> str:
+        """Currency of the shop (``tenant_settings.currency``, default RUB) - the one a
+        product is priced in (fix-wave III, task 2). No storefront gate: an admin of a
+        closed shop prices products too."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self._shop_currency(tenant_id)
+
+    async def _shop_currency(self, tenant_id: UUID) -> str:
+        currency = await self.session.scalar(
+            select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
+        )
+        return currency or DEFAULT_SHOP_CURRENCY
+
+    @staticmethod
+    def _single_price_fields(
+        currency: str, prices: Mapping[str, Decimal | None]
+    ) -> dict[str, Decimal | None]:
+        """Creation contract: exactly one positive price, in the shop currency column;
+        the other two are ``None``. Prices are validated one by one (``invalid_price``)."""
+        fields: dict[str, Decimal | None] = {}
+        for column in PRICE_COLUMNS.values():
+            value = prices.get(column)
+            fields[column] = None if value is None else _validate_price(value)
+        expected = PRICE_COLUMNS.get(currency)
+        if expected is None:
+            raise ValidationError(
+                f"Unknown shop currency {currency!r}", code="unknown_shop_currency"
+            )
+        priced = sorted(column for column, value in fields.items() if value is not None)
+        if priced != [expected]:
+            raise ValidationError(
+                f"Exactly one price is required, in the shop currency ({currency})",
+                code=INVALID_PRODUCT_PRICE,
+            )
+        return fields
 
     async def create_product(
         self,
@@ -723,18 +841,34 @@ class CatalogService:
         tenant_id: UUID,
         *,
         name: str,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
         description: str | None = None,
     ) -> Product:
+        """Create a product with ONE price in the shop currency (fix-wave III, task 2):
+        the price of that currency is required and positive, the other two are ``None``
+        (:data:`INVALID_PRODUCT_PRICE` otherwise). The shop currency is read ``FOR SHARE``
+        inside the write transaction (the ``billing.currency_lock`` pattern): a concurrent
+        currency change and the creation serialize on the settings row, so a product is
+        never created in a currency the shop has just left (fix-wave III, task 2).
+        """
         await self._require(actor, tenant_id, PRODUCTS_CREATE, write=True)
         value = _validate_name(name)
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
         lang = await self._default_lang(tenant_id)
         async with self._transaction():
+            currency = (
+                await self.session.scalar(
+                    select(TenantSettings.currency)
+                    .where(TenantSettings.tenant_id == tenant_id)
+                    .with_for_update(read=True)
+                )
+                or DEFAULT_SHOP_CURRENCY
+            )
+            prices = self._single_price_fields(
+                currency,
+                {"price_rub": price_rub, "price_usd": price_usd, "price_eur": price_eur},
+            )
             product = await self.products.create(
                 Product(
                     tenant_id=tenant_id,
@@ -744,9 +878,7 @@ class CatalogService:
                         if description
                         else None
                     ),
-                    price_rub=price_rub,
-                    price_usd=price_usd,
-                    price_eur=price_eur,
+                    **prices,
                 )
             )
             await self._audit(
@@ -763,9 +895,9 @@ class CatalogService:
     @staticmethod
     def _product_prices_payload(product: Product) -> dict[str, str | None]:
         return {
-            "rub": str(product.price_rub),
-            "usd": str(product.price_usd),
-            "eur": str(product.price_eur),
+            "rub": None if product.price_rub is None else str(product.price_rub),
+            "usd": None if product.price_usd is None else str(product.price_usd),
+            "eur": None if product.price_eur is None else str(product.price_eur),
         }
 
     @staticmethod
@@ -825,19 +957,37 @@ class CatalogService:
         tenant_id: UUID,
         product_id: UUID,
         *,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> Product:
+        """Set the price of one currency (fix-wave III, task 2): only the given columns
+        change (``None`` = untouched), a value must be positive; the same values are a no-op.
+        ``clear_price_*`` (fix-wave III review, variant A) resets that column to NULL; the
+        price of the shop currency cannot be cleared (``base_price_clear_refused``), a
+        column set and cleared at once is refused (``invalid_price``)."""
         await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
+        given, cleared = _base_price_kwargs(
+            (price_rub, price_usd, price_eur),
+            (clear_price_rub, clear_price_usd, clear_price_eur),
+        )
+        if not given and not cleared:
+            raise ValidationError("At least one price is required", code=INVALID_PRODUCT_PRICE)
+        await self._refuse_base_price_clear(tenant_id, cleared)
+        changes: dict[str, Decimal | None] = {
+            column: _validate_price(value) for column, value in given.items()
+        }
+        changes.update({column: None for column in cleared})
+        if all(getattr(product, column) == value for column, value in changes.items()):
+            self._noop = True
+            return product
         async with self._transaction():
-            product.price_rub = price_rub
-            product.price_usd = price_usd
-            product.price_eur = price_eur
+            for column, value in changes.items():
+                setattr(product, column, value)
             await self.session.flush()
             await self._audit(
                 actor,
@@ -898,10 +1048,176 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
         async with self._transaction():
+            # Inside the transaction (no TOCTOU). Only items ON SALE block the deletion:
+            # SOLD / ARCHIVED units are history and leave with the product.
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductItem)
+                .where(
+                    ProductItem.product_id == product_id,
+                    ProductItem.is_deleted.is_(False),
+                    ProductItem.status == "AVAILABLE",
+                )
+            )
+            items_on_sale = int(count or 0)
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductPlacement)
+                .where(
+                    ProductPlacement.product_id == product_id,
+                    ProductPlacement.is_deleted.is_(False),
+                )
+            )
+            placements = int(count or 0)
+            # Both counters are collected BEFORE the decision: the alert names each blocker.
+            if items_on_sale or placements:
+                raise DomainError(
+                    "Product has items on sale or placements",
+                    code="product_in_use",
+                    details={"items_on_sale": items_on_sale, "placements": placements},
+                )
             await self.products.soft_delete(product)
             await self._audit(
                 actor, tenant_id, "product_change", "product", product.id, {"deleted": True}
             )
+
+    # --- restore (task 3) -------------------------------------------------------------------
+
+    async def _restore_entity(
+        self,
+        repo: BaseRepository[Any],
+        tenant_id: UUID,
+        entity_id: UUID,
+        *,
+        entity: str,
+        code: str,
+        actor: int,
+    ) -> bool:
+        """``is_deleted=false`` only (``is_active`` is untouched); ``False`` = skipped."""
+        async with self._transaction():
+            return await self._restore_in_transaction(
+                repo, tenant_id, entity_id, entity=entity, code=code, actor=actor
+            )
+
+    async def _restore_in_transaction(
+        self,
+        repo: BaseRepository[Any],
+        tenant_id: UUID,
+        entity_id: UUID,
+        *,
+        entity: str,
+        code: str,
+        actor: int,
+    ) -> bool:
+        """One restore inside the caller's transaction; ``False`` = a live entity is skipped."""
+        row = await repo.get_by_id(entity_id, include_deleted=True)
+        if row is None or getattr(row, "tenant_id", None) != tenant_id:
+            raise EntityNotFoundError(f"{entity} not found", code=code)
+        if not getattr(row, "is_deleted", False):
+            return False  # a live entity is not restored (quietly)
+        await repo.restore(row)
+        await self._audit(
+            actor,
+            tenant_id,
+            "product_change",
+            entity,
+            row.id,
+            {"restored": True},
+            log_action="product_change",
+        )
+        return True
+
+    async def _restore_many(
+        self,
+        repo: BaseRepository[Any],
+        actor: int,
+        tenant_id: UUID,
+        ids: Sequence[UUID],
+        *,
+        entity: str,
+    ) -> dict[str, list[UUID]]:
+        """One permission check and ONE transaction for the whole batch; ``ok`` / ``skipped``
+        by id (a live or unknown/foreign id is skipped, the batch is not interrupted)."""
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        code = f"{entity}_not_found"
+        ok: list[UUID] = []
+        skipped: list[UUID] = []
+        async with self._transaction():
+            for entity_id in ids:
+                try:
+                    restored = await self._restore_in_transaction(
+                        repo, tenant_id, entity_id, entity=entity, code=code, actor=actor
+                    )
+                except EntityNotFoundError:
+                    restored = False  # unknown / foreign id: skipped, the batch continues
+                (ok if restored else skipped).append(entity_id)
+        return {"ok": ok, "skipped": skipped}
+
+    async def restore_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.sections,
+            tenant_id,
+            section_id,
+            entity="section",
+            code="section_not_found",
+            actor=actor,
+        )
+
+    async def restore_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.categories,
+            tenant_id,
+            category_id,
+            entity="category",
+            code="category_not_found",
+            actor=actor,
+        )
+
+    async def restore_subcategory(self, actor: int, tenant_id: UUID, subcategory_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.subcategories,
+            tenant_id,
+            subcategory_id,
+            entity="subcategory",
+            code="subcategory_not_found",
+            actor=actor,
+        )
+
+    async def restore_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.products,
+            tenant_id,
+            product_id,
+            entity="product",
+            code="product_not_found",
+            actor=actor,
+        )
+
+    async def restore_many_sections(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.sections, actor, tenant_id, ids, entity="section")
+
+    async def restore_many_categories(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.categories, actor, tenant_id, ids, entity="category")
+
+    async def restore_many_subcategories(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(
+            self.subcategories, actor, tenant_id, ids, entity="subcategory"
+        )
+
+    async def restore_many_products(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.products, actor, tenant_id, ids, entity="product")
 
     # --- placements -----------------------------------------------------------------------
 
@@ -1207,6 +1523,15 @@ class CatalogService:
 
     # --- bulk editing ---------------------------------------------------------------------
 
+    async def _refuse_base_price_clear(self, tenant_id: UUID, cleared: set[str]) -> None:
+        """Service guard (fix-wave III review, variant A): the price of the shop currency
+        keeps the product priced - clearing it is refused before any mutation."""
+        if (await self._shop_currency(tenant_id)).lower() in cleared:
+            raise ValidationError(
+                "The price of the shop currency cannot be cleared",
+                code="base_price_clear_refused",
+            )
+
     async def _bulk_products(
         self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID]
     ) -> list[Product]:
@@ -1267,19 +1592,38 @@ class CatalogService:
         tenant_id: UUID,
         product_ids: Sequence[UUID],
         *,
-        price_rub: Decimal,
-        price_usd: Decimal,
-        price_eur: Decimal,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> int:
+        """Bulk product prices (fix-wave III, task 2): one currency, one price.
+
+        A given value (> 0) is written to its column of every selected product; ``None``
+        leaves the column untouched. ``clear_price_*`` (fix-wave III review, variant A)
+        resets that column to NULL of every selected product; the price of the shop
+        currency cannot be cleared (``base_price_clear_refused``), a column set and
+        cleared at once is refused (``invalid_price``). One transaction, one audit row per
+        product, the unchanged ``bulk_set_prices`` tenant-log event.
+        """
+        given, cleared = _base_price_kwargs(
+            (price_rub, price_usd, price_eur),
+            (clear_price_rub, clear_price_usd, clear_price_eur),
+        )
+        if not given and not cleared:
+            raise ValidationError("Nothing to change", code="nothing_to_change")
+        await self._refuse_base_price_clear(tenant_id, cleared)
         products = await self._bulk_products(actor, tenant_id, product_ids)
-        price_rub = _validate_price(price_rub)
-        price_usd = _validate_price(price_usd)
-        price_eur = _validate_price(price_eur)
+        for column, value in given.items():
+            given[column] = _validate_price(value)
         async with self._transaction():
             for product in products:
-                product.price_rub = price_rub
-                product.price_usd = price_usd
-                product.price_eur = price_eur
+                for column, value in given.items():
+                    setattr(product, column, value)
+                for column in cleared:
+                    setattr(product, column, None)
                 await self._audit(
                     actor,
                     tenant_id,
@@ -1325,24 +1669,40 @@ class CatalogService:
         tenant_id: UUID,
         placement_ids: Sequence[UUID],
         *,
-        price_rub: Decimal | None,
-        price_usd: Decimal | None,
-        price_eur: Decimal | None,
+        price_rub: Decimal | None = None,
+        price_usd: Decimal | None = None,
+        price_eur: Decimal | None = None,
+        clear_price_rub: bool = False,
+        clear_price_usd: bool = False,
+        clear_price_eur: bool = False,
     ) -> int:
-        """Bulk override prices with per-field semantics: a value sets the override,
-        ``None`` resets it to NULL (base price). One transaction, audit per placement."""
+        """Bulk override prices (fix-wave III, task 2): one currency, one price.
+
+        A given value (> 0) sets the override in that column of every selected placement;
+        ``clear_price_*`` resets it to NULL (base price); a column without either is left
+        as is. One transaction, one audit row per placement, the unchanged
+        ``bulk_set_prices`` tenant-log event.
+        """
+        given = {"rub": price_rub, "usd": price_usd, "eur": price_eur}
+        cleared = {"rub": clear_price_rub, "usd": clear_price_usd, "eur": clear_price_eur}
+        if all(value is None and not cleared[code] for code, value in given.items()):
+            raise ValidationError("Nothing to change", code="nothing_to_change")
+        for code, value in given.items():
+            if value is not None and cleared[code]:
+                raise ValidationError(
+                    "A price cannot be set and cleared at once", code="invalid_price"
+                )
         placements = await self._bulk_placements(actor, tenant_id, placement_ids)
-        if price_rub is not None:
-            price_rub = _validate_price(price_rub)
-        if price_usd is not None:
-            price_usd = _validate_price(price_usd)
-        if price_eur is not None:
-            price_eur = _validate_price(price_eur)
+        for code, value in given.items():
+            if value is not None:
+                given[code] = _validate_price(value)
         async with self._transaction():
             for placement in placements:
-                placement.price_override_rub = price_rub
-                placement.price_override_usd = price_usd
-                placement.price_override_eur = price_eur
+                for code, value in given.items():
+                    if value is not None:
+                        setattr(placement, f"price_override_{code}", value)
+                    elif cleared[code]:
+                        setattr(placement, f"price_override_{code}", None)
                 await self._audit(
                     actor,
                     tenant_id,

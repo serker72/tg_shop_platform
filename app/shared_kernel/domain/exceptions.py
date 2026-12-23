@@ -7,6 +7,8 @@ imports. Entry points translate these errors into transport-specific responses
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 __all__ = [
     "ConfigurationError",
     "DomainError",
@@ -29,10 +31,19 @@ class DomainError(Exception):
             entry points for mapping/logging; defaults to ``None``.
     """
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        details: Mapping[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
+        #: Optional machine-readable context of the error (e.g. the blocking counters
+        #: of ``product_in_use``); the entry points format the text from it.
+        self.details: Mapping[str, object] = dict(details or {})
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(message={self.message!r}, code={self.code!r})"

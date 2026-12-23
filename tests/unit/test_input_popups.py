@@ -94,7 +94,7 @@ async def test_invalid_text_input_in_the_dialog_gets_one_reply_and_the_notice() 
     shop = cast("Any", _tenant("Shop A", "shop-a"))
     env, bot, _control = await _open_card(shop)
     await env.press(f"{shop.name} ({shop.slug})")
-    await env.press("Переименовать")
+    await env.press("Имя")
     await env.send("x" * 200)  # longer than the limit of the name
     assert len(bot.replies) == 1, bot.replies
     assert "от 1 до 128" in bot.replies[0][0] and bot.replies[0][1] is not None  # quotes the input

@@ -53,6 +53,8 @@ class FakeItems:
         self.uploads: list[tuple[int, UUID, UUID, list[tuple[bytes, str]]]] = []
         self.error: Exception | None = None
         self.pending_error: Exception | None = None  # F11: no ``stock.manage`` -> refusal
+        #: ``True`` = the caller has only ``stock.view_own`` (own units counted).
+        self.own_only = False
 
     def _check(self, tenant_id: UUID) -> None:
         if tenant_id != self.tenant_id:
@@ -62,6 +64,16 @@ class FakeItems:
         self._check(tenant_id)
         rows = [u for u in self.units.values() if u.product_id == product_id]
         return SimpleNamespace(rows=rows, truncated=False)
+
+    async def product_stock(self, actor: int, tenant_id: UUID, product_id: UUID) -> Any:
+        """Stock counters of a product (fix-wave III, task 5): AVAILABLE / all not deleted."""
+        self._check(tenant_id)
+        rows = [u for u in self.units.values() if u.product_id == product_id and not u.is_deleted]
+        return SimpleNamespace(
+            available=len([u for u in rows if u.status == "AVAILABLE"]),
+            total=len(rows),
+            own_only=self.own_only,
+        )
 
     async def list_pending(self, actor: int, tenant_id: UUID) -> Any:
         self._check(tenant_id)
@@ -139,9 +151,9 @@ async def _open_items(env: Env, tenant: SimpleNamespace, product: SimpleNamespac
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
     await env.press(".*Каталог.*", regex=True)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
-    await env.press("Единицы")
+    await env.press("Товары")
 
 
 def _env(tenant: SimpleNamespace, catalog: FakeCatalog, items: FakeItems) -> Env:
@@ -321,9 +333,9 @@ async def test_items_list_and_approve_flow() -> None:
     items.units[unit.id] = unit
     env = _env(tenant, catalog, items)
     await _open_items(env, tenant, product)
-    assert "Единицы товара" in env.text()
+    assert "Товары позиции" in env.text()
     await env.press(".*photo.*", regex=True)
-    assert "Единица товара" in env.text()
+    assert "Товар позиции" in env.text()
     await env.press("Одобрить")
     assert items.approved == [unit.id]
 
@@ -338,7 +350,7 @@ async def test_forged_item_id_rejected() -> None:
     env = _env(tenant, catalog, items)
     await _open_items(env, tenant, product)
     await env.forge("it_item", unit.id.hex, uuid4().hex)
-    assert "Единица не найдена" in env.text()
+    assert "Товар не найден" in env.text()
 
 
 async def test_deny_after_delete_hides_buttons() -> None:
@@ -352,7 +364,7 @@ async def test_deny_after_delete_hides_buttons() -> None:
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
     del items.units[unit.id]  # entity removed while the card is open
-    await env.press("📌 Закрепить: вкл/выкл")
+    await env.press("📌 Закрепить")
     assert "Нет доступа." in env.text()
     assert not any("Одобрить" in label for label in env.buttons())
 
@@ -417,7 +429,7 @@ async def test_view_only_cannot_mutate() -> None:
     )
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
-    assert "Единица товара" in env.text()
+    assert "Товар позиции" in env.text()
     assert not any("Одобрить" in label for label in env.buttons())
     assert not any("В архив" in label for label in env.buttons())
 
@@ -432,7 +444,7 @@ async def test_fixed_toggle_success_flow() -> None:
     env = _env(tenant, catalog, items)
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
-    await env.press("📌 Закрепить: вкл/выкл")
+    await env.press("📌 Закрепить")
     assert unit.is_fixed is True
 
 
@@ -473,7 +485,7 @@ async def test_shop_moderation_toggle_calls_service() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press("Включить модерацию")
     calls = [c for c in env.tenants.calls if c[0] == "set_requires_moderation"]
     assert calls and calls[-1][-1] is True
@@ -486,7 +498,7 @@ async def test_shop_moderation_forced_global_indicator() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     assert "принудительно включена глобально" in env.text()
 
 
@@ -535,7 +547,7 @@ async def test_reject_from_card() -> None:
     await env.press(".*photo.*", regex=True)
     await env.press("Отклонить")
     assert unit.id not in items.units
-    assert "Единицы товара" in env.text()
+    assert "Товары позиции" in env.text()
 
 
 async def test_multi_file_preview_sends_album() -> None:
@@ -567,7 +579,7 @@ async def test_shop_moderation_disable_calls_service() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press("Выключить модерацию")
     calls = [c for c in env.tenants.calls if c[0] == "set_requires_moderation"]
     assert calls and calls[-1][-1] is False
@@ -851,7 +863,7 @@ async def test_album_download_failure_refuses_whole_album(monkeypatch: pytest.Mo
     await owner
     assert items.uploads == []
     assert "Не удалось скачать альбом" in env.text()
-    assert "Отправьте фото или видео единицы" in env.text()  # the upload window stays
+    assert "Отправьте фото или видео товара" in env.text()  # the upload window stays
 
 
 async def test_album_service_refusal_shows_notice_and_stays(
@@ -869,7 +881,7 @@ async def test_album_service_refusal_shows_notice_and_stays(
     await owner
     assert items.uploads == []
     assert not env.text().startswith("Отправьте")  # the refusal notice precedes the prompt
-    assert "Отправьте фото или видео единицы" in env.text()
+    assert "Отправьте фото или видео товара" in env.text()
     assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
 
 
@@ -907,12 +919,12 @@ async def test_shop_settings_show_pending_approval_count() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
     items.units[uuid4()] = _unit(tenant.id, product.id)  # «🕓»: uploaded under moderation
     items.units[uuid4()] = _unit(tenant.id, product.id, is_published=True)
     await env.press("Назад")
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     assert "Ожидает одобрения: 1" in env.text()
 
 
@@ -1000,8 +1012,8 @@ async def test_upload_window_text_gets_notice_and_stays() -> None:
     append.assert_not_called()
     flush.assert_not_called()
     assert "Нужно фото или видео." in env.text()
-    assert "Отправьте фото или видео единицы" in env.text()  # the same window
-    assert env.buttons().count("Назад") == 1 and "В меню" in env.buttons()
+    assert "Отправьте фото или видео товара" in env.text()  # the same window
+    assert env.buttons().count("⬅️ Назад") == 1 and "🏠 В меню" in env.buttons()
 
 
 async def test_start_in_upload_window_resets_to_main_menu() -> None:
@@ -1074,7 +1086,7 @@ async def test_album_oversized_part_refuses_whole_album(monkeypatch: pytest.Monk
     assert items.uploads == []
     cast(Any, env.client.bot).download.assert_not_awaited()
     assert "Файл слишком большой" in env.text()
-    assert "Отправьте фото или видео единицы" in env.text()  # the upload window stays
+    assert "Отправьте фото или видео товара" in env.text()  # the upload window stays
 
 
 async def test_album_late_part_of_closed_group_is_deleted_and_consumed(
@@ -1119,7 +1131,7 @@ async def test_shop_settings_hide_pending_count_without_stock_manage() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
 
 
@@ -1163,7 +1175,7 @@ async def test_upload_single_and_album_use_delete_and_send_show_mode(
     env.messages.show_modes = []
     await _send_part(env, 901, media_group_id=None)
     assert len(items.uploads) == 1
-    assert "Единицы товара" in env.text()
+    assert "Товары позиции" in env.text()
     assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
 
     clock = _VirtualAlbumClock()
@@ -1174,7 +1186,7 @@ async def test_upload_single_and_album_use_delete_and_send_show_mode(
     clock.release()
     await owner
     assert len(items_alb.uploads) == 1 and len(items_alb.uploads[0][3]) == 2
-    assert "Единицы товара" in env_alb.text()
+    assert "Товары позиции" in env_alb.text()
     assert (env_alb.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
 
 
@@ -1257,7 +1269,7 @@ async def test_album_of_unsupported_content_is_rejected_once(
     env.messages.show_modes = []
     await _send_part(env, 1201, media_group_id="g-docs", kind="document")
     before = env.text()
-    assert "Нужно фото или видео." in before and "Отправьте фото или видео единицы" in before
+    assert "Нужно фото или видео." in before and "Отправьте фото или видео товара" in before
     assert items.uploads == []
     assert len(env.messages.show_modes or []) == 1
     assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND
@@ -1310,7 +1322,7 @@ async def test_album_of_unsupported_content_concurrent_parts_rejected_once(
         _send_part(env, 1302, media_group_id="g-race", kind="document"),
     )
     assert "Нужно фото или видео." in env.text()
-    assert "Отправьте фото или видео единицы" in env.text()
+    assert "Отправьте фото или видео товара" in env.text()
     assert items.uploads == []
     assert len(env.messages.show_modes or []) == 1
     assert (env.messages.show_modes or [])[-1] == ShowMode.DELETE_AND_SEND

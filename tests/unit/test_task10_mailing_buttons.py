@@ -362,8 +362,8 @@ def test_obsolete_stub_texts_are_gone() -> None:
 def test_button_row_label_has_no_stub_suffix() -> None:
     from app.modules.mailings.presentation.tg_master.buttons import _row_label
 
-    assert _row_label("Акции", "category") == "Акции · Категория"
-    assert _row_label("Сайт", "link") == "Сайт · Ссылка"
+    assert _row_label("Акции", "category") == "Акции · 🏷 Категория"
+    assert _row_label("Сайт", "link") == "Сайт · 🔗 Ссылка"
 
 
 async def test_count_invalid_buttons_skips_tombstones(fake_repo: type[_FakeScopedRepo]) -> None:

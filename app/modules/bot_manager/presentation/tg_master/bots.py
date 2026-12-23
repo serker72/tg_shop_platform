@@ -37,6 +37,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -276,8 +277,14 @@ def _action(method: str, target: Any) -> Callable[..., Awaitable[None]]:
 
 def _card_id(manager: DialogManager, *, pending: bool = False) -> UUID:
     value = getattr(manager, "item_id", None)
-    if value != manager.dialog_data.get("bot_id") or (
-        pending and value != manager.dialog_data.get("pending_bot")
+    if value is None and pending:
+        # The confirm «Да» is a plain Button (no ListGroup item): the pending bot of the
+        # dialog data is the source; a stale card still fails the ``bot_id`` check below.
+        value = manager.dialog_data.get("pending_bot")
+    if (
+        value is None
+        or value != manager.dialog_data.get("bot_id")
+        or (pending and value != manager.dialog_data.get("pending_bot"))
     ):
         raise EntityNotFoundError("Stale bot card", code="bot_not_found")
     return _uuid(value)
@@ -310,13 +317,10 @@ async def _prompt(manager: DialogManager) -> dict[str, Any]:
             actor_id(manager), _tenant(manager)
         )
     except DomainError as error:
-        return {"notice": compose(manager, _error(error)), "can_mutate": False, "card_items": []}
+        return {"notice": compose(manager, _error(error)), "can_mutate": False}
     return {
         "notice": compose(manager, "" if allowed else _("Магазин доступен только для просмотра.")),
         "can_mutate": allowed,
-        "card_items": [manager.dialog_data["pending_bot"]]
-        if allowed and manager.dialog_data.get("pending_bot")
-        else [],
     }
 
 
@@ -379,10 +383,10 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         **nav_wizard_texts(),
         "add": _("➕ Добавить бота"),
-        "back": _("Назад"),
-        "back_root": _("Назад"),
-        "copy": _("Скопировать /newbot"),
-        "enter": _("Ввести токен"),
+        "back": _("⬅️ Назад"),
+        "back_root": _("⬅️ Назад"),
+        "copy": _("📋 /newbot"),
+        "enter": _("🔑 Ввести токен"),
         "token": _("Отправьте токен"),
         "new_token": _("Отправьте новый токен"),
         "instruction": _(
@@ -397,8 +401,8 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "replace": _("🔑 Заменить токен"),
         "delete": _("🗑 Удалить"),
         "confirm": _("Удалить бота?"),
-        "yes": _("Да, удалить"),
-        "no": _("Нет"),
+        "yes": _("✅ Да, удалить"),
+        "no": _("❌ Нет"),
     }
 
 
@@ -518,15 +522,11 @@ def bots_dialog() -> Dialog:
         ),
         Window(
             Format("{notice}{confirm}"),
-            ListGroup(
-                Button(
-                    Format("{data[yes]}"), id="yes", on_click=_action("deactivate", BotsSG.list)
-                ),
-                id="confirm",
-                items="card_items",
-                item_id_getter=str,
+            confirm_row(
+                Button(Format("{yes}"), id="yes", on_click=_action("deactivate", BotsSG.list)),
+                BotsSG.card,
+                "no",
             ),
-            nav_menu_row(SwitchTo(Format("{no}"), id="no", state=BotsSG.card)),
             state=BotsSG.confirm,
             getter=prompt_getter,
         ),

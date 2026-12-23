@@ -41,7 +41,47 @@ from app.modules.iam.admin_service import (
     validate_role_slug,
     validate_telegram_user_id,
 )
-from app.modules.iam.permissions import ROLES_MANAGE, SEED_PERMISSIONS
+from app.modules.iam.permissions import (
+    ACCOUNTING_MANAGE,
+    ACCOUNTING_VIEW,
+    BOTS_MANAGE,
+    CASES_CLOSE,
+    CASES_REFUND,
+    CASES_REPLACE,
+    CASES_REPLY,
+    CASES_VIEW,
+    LOGS_VIEW,
+    MAILINGS_MANAGE,
+    MODERATORS_MANAGE,
+    ORDERS_MANAGE,
+    ORDERS_VIEW,
+    PAYOUTS_APPROVE,
+    PAYOUTS_REQUEST,
+    PAYOUTS_VIEW,
+    PREORDERS_MANAGE,
+    PREORDERS_VIEW,
+    PRODUCTS_CREATE,
+    PRODUCTS_DELETE,
+    PRODUCTS_EDIT,
+    PRODUCTS_RESTOCK,
+    PRODUCTS_VIEW,
+    PROXIES_MANAGE,
+    REFERRALS_MANAGE,
+    REFERRALS_VIEW,
+    REVIEWS_MANAGE,
+    REVIEWS_VIEW,
+    ROLES_MANAGE,
+    SEED_PERMISSIONS,
+    SETTINGS_MANAGE,
+    STATISTICS_VIEW,
+    STOCK_MANAGE,
+    STOCK_VIEW,
+    STOCK_VIEW_OWN,
+    TENANTS_MANAGE,
+    TENANTS_VIEW_ALL,
+    USERS_MANAGE,
+    USERS_VIEW,
+)
 from app.modules.iam.presentation.tg_master.common import (
     parse_uuid,
     snapshot_of,
@@ -64,6 +104,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -83,8 +124,49 @@ __all__ = [
 
 PAGE_SIZE: Final = 10
 PERMS_WIDGET: Final = "r_perms"
-#: Permission slug -> Russian description of the catalogue (38 rows).
-PERMISSION_NAMES: Final[dict[str, str]] = dict(SEED_PERMISSIONS)
+#: Permission slug -> title shown in the Master Bot windows (glossary: a catalog card is
+#: «Позиция», a stock unit is «Товар»). Translatable and NOT the DB seed of
+#: ``permissions.py``; the slug set must stay equal to ``SEED_PERMISSIONS`` (test guard).
+PERMISSION_NAMES: Final[dict[str, str]] = {
+    PRODUCTS_VIEW: _("Просмотр позиций"),
+    PRODUCTS_CREATE: _("Создание позиций"),
+    PRODUCTS_EDIT: _("Редактирование позиций"),
+    PRODUCTS_DELETE: _("Удаление позиций"),
+    ORDERS_VIEW: _("Просмотр заказов"),
+    ORDERS_MANAGE: _("Управление заказами"),
+    CASES_VIEW: _("Просмотр обращений"),
+    CASES_REPLY: _("Ответ на обращения"),
+    CASES_REFUND: _("Возврат по обращению"),
+    CASES_REPLACE: _("Замена по обращению"),
+    CASES_CLOSE: _("Закрытие обращений"),
+    USERS_VIEW: _("Просмотр пользователей"),
+    USERS_MANAGE: _("Управление пользователями"),
+    REFERRALS_VIEW: _("Просмотр рефералов"),
+    REVIEWS_VIEW: _("Просмотр отзывов"),
+    REVIEWS_MANAGE: _("Управление отзывами"),
+    PREORDERS_VIEW: _("Просмотр предзаказов"),
+    PREORDERS_MANAGE: _("Управление предзаказами"),
+    PAYOUTS_VIEW: _("Просмотр выплат"),
+    PAYOUTS_REQUEST: _("Запрос выплат"),
+    PAYOUTS_APPROVE: _("Одобрение выплат"),
+    ACCOUNTING_VIEW: _("Просмотр бухгалтерии"),
+    ACCOUNTING_MANAGE: _("Управление бухгалтерией"),
+    STATISTICS_VIEW: _("Просмотр статистики"),
+    MODERATORS_MANAGE: _("Управление модераторами"),
+    ROLES_MANAGE: _("Управление ролями"),
+    SETTINGS_MANAGE: _("Управление настройками"),
+    TENANTS_VIEW_ALL: _("Доступ ко всем магазинам"),
+    PROXIES_MANAGE: _("Управление прокси"),
+    LOGS_VIEW: _("Просмотр логов"),
+    TENANTS_MANAGE: _("Управление магазинами"),
+    BOTS_MANAGE: _("Управление ботами"),
+    MAILINGS_MANAGE: _("Управление рассылками"),
+    PRODUCTS_RESTOCK: _("Загрузка / пополнение товаров"),
+    STOCK_VIEW: _("Просмотр стока"),
+    STOCK_MANAGE: _("Управление стоком / остатками"),
+    REFERRALS_MANAGE: _("Управление рефералами"),
+    STOCK_VIEW_OWN: _("Просмотр только своего стока"),
+}
 
 
 def module_of(slug: str) -> str:
@@ -106,7 +188,7 @@ MODULES: Final[dict[str, tuple[str, ...]]] = _group_modules()
 # stock.* were appended to LATER_PERMISSIONS last, so «Сток» is the last group - by design.
 def module_titles() -> dict[str, str]:
     return {
-        "products": _("Товары"),
+        "products": _("Позиции"),
         "stock": _("Сток"),
         "orders": _("Заказы"),
         "cases": _("Обращения"),
@@ -175,11 +257,11 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
 
 def _labels() -> dict[str, Any]:
     return {
-        "btn_create": _("Создать роль"),
+        "btn_create": _("➕ Роль"),
         "btn_bulk": _("Массовое назначение"),
-        "btn_perms": _("Права роли"),
-        "btn_rename": _("Переименовать"),
-        "btn_save": _("Сохранить"),
+        "btn_perms": _("🔑 Права роли"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_save": _("💾 Сохранить"),
         **nav_texts(),
     }
 
@@ -643,7 +725,7 @@ def roles_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 Button(
                     Format("{btn_perms}"),
                     id="r_perms_open",
@@ -672,6 +754,7 @@ def roles_dialog() -> Dialog:
                     when="can_activate",
                 ),
                 Button(Format("{btn_delete}"), id="delete", on_click=on_ask, when="can_delete"),
+                width=2,
             ),
             nav_menu_row(_back(RolesSG.list, "r_card_back")),
             state=RolesSG.card,
@@ -735,8 +818,9 @@ def roles_dialog() -> Dialog:
         ),
         Window(
             text,
-            Button(Format("{btn_yes}"), id="r_yes", on_click=on_confirm),
-            nav_menu_row(_back(RolesSG.card, "r_no")),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="r_yes", on_click=on_confirm), RolesSG.card, "r_no"
+            ),
             state=RolesSG.confirm,
             getter=confirm_getter,
         ),

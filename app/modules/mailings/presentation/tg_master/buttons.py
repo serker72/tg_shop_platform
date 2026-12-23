@@ -35,6 +35,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     nav_menu_row,
     nav_wizard_texts,
     wizard_back_button,
@@ -75,11 +76,11 @@ def _error(error: DomainError) -> str:
 
 def _type_label(button_type: str) -> str:
     return {
-        "category": _("Категория"),
-        "subcategory": _("Подкатегория"),
-        "product": _("Товар"),
-        "link": _("Ссылка"),
-        "contest": _("Розыгрыш"),
+        "category": _("🏷 Категория"),
+        "subcategory": _("📁 Подкатегория"),
+        "product": _("📦 Позиция"),
+        "link": _("🔗 Ссылка"),
+        "contest": _("🎁 Розыгрыш"),
     }.get(button_type, button_type)
 
 
@@ -352,13 +353,12 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         **nav_wizard_texts(),
         "add": _("➕ Добавить кнопку"),
-        "back": _("Назад"),
-        "back_root": _("Назад"),
-        "yes": _("Да, удалить"),
-        "no": _("Нет"),
+        "back": _("⬅️ Назад"),
+        "back_root": _("⬅️ Назад"),
+        "yes": _("✅ Да, удалить"),
         "edit": _("✏️ Редактировать"),
         "delete": _("🗑 Удалить"),
-        "keep": _("Оставить текущее"),
+        "keep": _("↩️ Оставить"),
     }
 
 
@@ -439,8 +439,11 @@ def buttons_dialog() -> Dialog:
         ),
         Window(
             Format("{notice}{prompt}"),
-            Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
-            nav_menu_row(SwitchTo(Format("{no}"), id="mb_no", state=MailingButtonsSG.list)),
+            confirm_row(
+                Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
+                MailingButtonsSG.list,
+                "mb_no",
+            ),
             state=MailingButtonsSG.confirm_delete,
             getter=confirm_getter,
         ),

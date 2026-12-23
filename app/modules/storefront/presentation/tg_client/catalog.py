@@ -758,7 +758,7 @@ def build_catalog_router(
             callback,
             locale,
             result,
-            title=_("Товары"),
+            title=_("Позиции"),
             item_prefix=SF_PRODUCT_PREFIX,
             pager_prefix=(
                 f"{SF_SUBCATEGORY_PREFIX}{parsed[0].hex}:" if parsed else SF_SUBCATEGORY_PREFIX
@@ -1005,7 +1005,7 @@ def build_catalog_router(
             callback,
             locale,
             result,
-            title=_("Товары"),
+            title=_("Позиции"),
             item_prefix=SF_PRODUCT_PREFIX,
             pager_prefix=(
                 f"{SF_MAILING_SUBCATEGORY_PREFIX}{parsed[0].hex}:"
@@ -1258,7 +1258,7 @@ def build_catalog_router(
         elif code == "buy_disabled":
             await _answer(callback, _("Покупки в магазине отключены."))
         elif code == "invalid_price":
-            await _answer(callback, _("Цена товара некорректна. Обратитесь к администратору."))
+            await _answer(callback, _("Цена позиции некорректна. Обратитесь к администратору."))
         elif code in ("store_closed", "product_not_found", "invalid_quantity"):
             await _answer(callback, _("Недоступно."))
         else:
@@ -1428,7 +1428,7 @@ def build_catalog_router(
                 with _locale_ctx(i18n, locale):
                     await _answer(
                         callback,
-                        _("Подтверждение устарело или уже использовано. Откройте товар заново."),
+                        _("Подтверждение устарело или уже использовано. Откройте позицию заново."),
                     )
                 return
             result: PurchaseResult | None = None

@@ -17,7 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Column, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Group, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -36,7 +36,11 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
 _log = structlog.get_logger(__name__)
 
 _PROVIDERS: Final = ("btcpay", "cryptobot", "binance")
-_PROVIDER_LABELS: Final = {"btcpay": "BTCPay", "cryptobot": "CryptoBot", "binance": "Binance"}
+_PROVIDER_LABELS: Final = {
+    "btcpay": "⚡️ BTCPay",
+    "cryptobot": "💠 CryptoBot",
+    "binance": "🟡 Binance",
+}
 
 
 def _tenant_id(manager: DialogManager) -> UUID | None:
@@ -77,7 +81,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     switch = {
         "btcpay_fields": can_edit and provider == "btcpay",
         "cred_fields": can_edit and provider in ("btcpay", "cryptobot"),
-        "key_label": _("API-ключ") if provider == "btcpay" else _("API-токен"),
+        "key_label": _("🔑 API-ключ") if provider == "btcpay" else _("🔑 API-токен"),
     }
     if not can_edit:
         return {
@@ -97,7 +101,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             ),
             "binance": _("Binance не настроен. Сохраните комиссию и включите шлюз."),
         }
-        return {"text": texts[provider], "can_edit": True, "toggle": _("Включить"), **switch}
+        return {"text": texts[provider], "can_edit": True, "toggle": _("▶️ Включить"), **switch}
     lines = [
         _("{provider}: {state}").format(
             provider=label, state=_("включён") if row.is_enabled else _("выключен")
@@ -123,7 +127,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     return {
         "text": "\n".join(lines),
         "can_edit": True,
-        "toggle": _("Выключить") if row.is_enabled else _("Включить"),
+        "toggle": _("⏸ Выключить") if row.is_enabled else _("▶️ Включить"),
         **switch,
     }
 
@@ -272,7 +276,7 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
-        nav_menu_row(SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
+        nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
         state=state,
         parse_mode=ParseMode.HTML,
         getter=input_getter,
@@ -284,7 +288,7 @@ def billing_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 *(
                     Button(
                         Format(f"{{prov_{provider}}}"),
@@ -293,21 +297,22 @@ def billing_dialog() -> Dialog:
                         when="can_edit",
                     )
                     for provider in _PROVIDERS
-                )
+                ),
+                width=2,
             ),
-            nav_menu_row(Button(Format(_("Назад")), id="b_prov_back", on_click=_back_to_tenant)),
+            nav_menu_row(Button(Format(_("⬅️ Назад")), id="b_prov_back", on_click=_back_to_tenant)),
             state=BillingSG.providers,
             parse_mode=ParseMode.HTML,
             getter=providers_getter,
         ),
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("URL")), id="b_url", state=BillingSG.url_input, when="cred_fields"
+                    Format(_("🔗 URL")), id="b_url", state=BillingSG.url_input, when="cred_fields"
                 ),
                 SwitchTo(
-                    Format(_("Store ID")),
+                    Format(_("🆔 Store ID")),
                     id="b_store",
                     state=BillingSG.store_input,
                     when="btcpay_fields",
@@ -316,18 +321,22 @@ def billing_dialog() -> Dialog:
                     Format("{key_label}"), id="b_key", state=BillingSG.key_input, when="cred_fields"
                 ),
                 SwitchTo(
-                    Format(_("Webhook secret")),
+                    Format(_("🔐 Webhook secret")),
                     id="b_secret",
                     state=BillingSG.secret_input,
                     when="btcpay_fields",
                 ),
                 SwitchTo(
-                    Format(_("Комиссия %")), id="b_fee", state=BillingSG.fee_input, when="can_edit"
+                    Format(_("💲 Комиссия %")),
+                    id="b_fee",
+                    state=BillingSG.fee_input,
+                    when="can_edit",
                 ),
                 Button(Format("{toggle}"), id="b_toggle", on_click=on_toggle, when="can_edit"),
+                width=2,
             ),
             # F20 5b: «Назад» of the parameters -> the provider list, not the shop card.
-            nav_menu_row(SwitchTo(Format(_("Назад")), id="b_back", state=BillingSG.providers)),
+            nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id="b_back", state=BillingSG.providers)),
             state=BillingSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

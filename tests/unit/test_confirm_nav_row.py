@@ -27,7 +27,7 @@ async def test_confirm_nav_row_is_no_then_menu() -> None:
     assert cast("Any", no.state) == _States.card
     assert menu.widget_id == "wiz_menu"  # the shared «В меню» button
     assert cast("Any", no.text).text == "{btn_no}"  # the label comes from ``nav_wizard_texts``
-    assert nav_wizard_texts()["btn_no"] == "Нет"
+    assert nav_wizard_texts()["btn_no"] == "❌ Нет"
 
 
 def _dialog(part: str) -> Any:

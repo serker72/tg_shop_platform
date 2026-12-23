@@ -35,7 +35,7 @@ from aiogram.exceptions import (
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.config import Settings
@@ -252,11 +252,11 @@ async def stream_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
         "has_channel": has_channel,
         "has_thread": has_thread,
         "allowed": True,
-        "btn_chat": _("Задать chat_id"),
-        "btn_thread": _("Задать топик"),
-        "btn_clear_thread": _("Убрать топик"),
-        "btn_toggle": _("Выключить") if enabled else _("Включить"),
-        "btn_test": _("Тестовая отправка"),
+        "btn_chat": _("🆔 Задать chat_id"),
+        "btn_thread": _("#️⃣ Задать топик"),
+        "btn_clear_thread": _("❌ Убрать топик"),
+        "btn_toggle": _("⏸ Выключить") if enabled else _("▶️ Включить"),
+        "btn_test": _("📤 Тестовая отправка"),
         **nav_texts(),
     }
 
@@ -676,7 +676,7 @@ def log_channels_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 Button(
                     Format("{btn_chat}"),
                     id="lc_chat",
@@ -699,6 +699,7 @@ def log_channels_dialog() -> Dialog:
                     Format("{btn_toggle}"), id="lc_toggle", on_click=on_toggle, when="has_channel"
                 ),
                 Button(Format("{btn_test}"), id="lc_test", on_click=on_test, when="allowed"),
+                width=2,
             ),
             nav_menu_row(SwitchTo(Format("{btn_back}"), id="lc_back", state=LogChannelsSG.list)),
             state=LogChannelsSG.stream,

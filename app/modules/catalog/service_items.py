@@ -12,6 +12,7 @@ negation. SOLD units are immutable (no edit/archive/delete). Reuses the task-05
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -41,7 +42,20 @@ from app.shared_kernel.infrastructure.tenant_log_events import (
     unique_log_key,
 )
 
-__all__ = ["CatalogItemsService", "MEDIA_MAX_BYTES", "media_type_of"]
+__all__ = ["CatalogItemsService", "MEDIA_MAX_BYTES", "ProductStock", "media_type_of"]
+
+
+@dataclass(frozen=True)
+class ProductStock:
+    """Stock counters of a product (fix-wave III, task 5): ``available`` = not deleted
+    AVAILABLE units, ``total`` = every not deleted unit."""
+
+    available: int
+    total: int
+    #: ``True`` = the caller has only ``stock.view_own``: the counters cover the caller's own
+    #: units only (the card marks the line «(ваши)», fix-wave III, task 5).
+    own_only: bool = False
+
 
 _log = structlog.get_logger(__name__)
 
@@ -211,6 +225,21 @@ class CatalogItemsService(CatalogService):
             # Author filter INSIDE the SQL window: cap/truncated stay honest.
             conditions.append(ProductItem.uploaded_by == await self._actor_user_id(actor))
         return await self.items.list_filtered(self._scope(tenant_id), *conditions)
+
+    async def product_stock(self, actor: int, tenant_id: UUID, product_id: UUID) -> ProductStock:
+        """Stock counters of ONE product for the card (fix-wave III, task 5): one aggregate
+        query, soft-deleted units excluded. Gate: ``stock.view`` (whole stock) or
+        ``stock.view_own`` (own units only, same rule as :meth:`list_items`).
+        """
+        own_only = await self._require_view(actor, tenant_id)
+        await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        rows = await self.items.stock_by_products(
+            self._scope(tenant_id),
+            [product_id],
+            uploaded_by=await self._actor_user_id(actor) if own_only else None,
+        )
+        available, total = rows.get(product_id, (0, 0))
+        return ProductStock(available=available, total=total, own_only=own_only)
 
     async def list_pending(self, actor: int, tenant_id: UUID) -> ScopedPage[ProductItem]:
         """Approval queue: unpublished AVAILABLE units of the caller's tenant."""

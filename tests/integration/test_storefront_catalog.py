@@ -252,7 +252,7 @@ async def test_navigation_sections_to_card(session_factory: Any, session: AsyncS
 
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
     edits = _only(bot, EditMessageText)
-    assert edits and "Товары" in edits[-1].text
+    assert edits and "Позиции" in edits[-1].text
     data = _button_data(edits[-1].reply_markup, "Товар")
     assert data == f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"
 
@@ -297,7 +297,7 @@ async def test_back_from_card_replaces_photo_message(
     methods = _methods(bot)
     assert any(isinstance(m, DeleteMessage) for m in methods)
     sends = _only(bot, SendMessage)
-    assert sends and "Товары" in sends[-1].text
+    assert sends and "Позиции" in sends[-1].text
     assert not any(isinstance(m, EditMessageText) for m in methods)
 
 
@@ -305,7 +305,9 @@ async def test_inactive_deleted_and_unpublished_are_hidden(
     session_factory: Any, session: AsyncSession
 ) -> None:
     tenant_id = await _shop(session)
-    seed = await _seed(session, tenant_id, items=0)
+    # fix-wave III task 3: one live unit keeps the seed branch visible; the hidden
+    # rows below must not be the reason it disappears.
+    seed = await _seed(session, tenant_id, items=1)
     session.add_all(
         [
             Section(tenant_id=tenant_id, name_i18n={"ru": "Скрытый"}, is_active=False),
@@ -322,13 +324,12 @@ async def test_inactive_deleted_and_unpublished_are_hidden(
     )
     session.add(hidden_product)
     await session.flush()
-    session.add(
-        ProductPlacement(
-            tenant_id=tenant_id,
-            product_id=hidden_product.id,
-            subcategory_id=seed.subcategory.id,
-        )
+    hidden_placement = ProductPlacement(
+        tenant_id=tenant_id,
+        product_id=hidden_product.id,
+        subcategory_id=seed.subcategory.id,
     )
+    session.add(hidden_placement)
     # an unpublished unit does not count towards availability
     session.add(
         ProductItem(
@@ -358,8 +359,18 @@ async def test_inactive_deleted_and_unpublished_are_hidden(
         dispatcher, bot, _callback_update(f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
     caption = bot.send_photo.await_args.kwargs["caption"]
-    assert "Доступно: 0" in caption
-    assert not _has_button(bot.send_photo.await_args.kwargs["reply_markup"], "Купить")
+    assert "Доступно: 1" in caption  # the unpublished unit is not counted
+    assert _has_button(bot.send_photo.await_args.kwargs["reply_markup"], "Купить")
+
+    # the card of the inactive product is not opened either
+    await _feed(
+        dispatcher,
+        bot,
+        _callback_update(f"{SF_PRODUCT_PREFIX}{hidden_placement.id.hex}"),
+        tenant_id,
+    )
+    answers = _only(bot, AnswerCallbackQuery)
+    assert answers and answers[-1].text == "Недоступно."
 
 
 async def test_placement_sort_order_then_created_at_order(
@@ -368,7 +379,7 @@ async def test_placement_sort_order_then_created_at_order(
     """BF1 (D5): lower ``sort_order`` goes first whatever the placement age; equal sort
     orders keep ``created_at`` (older first)."""
     tenant_id = await _shop(session)
-    seed = await _seed(session, tenant_id, items=0)
+    seed = await _seed(session, tenant_id, items=1)  # fix-wave III task 3: units keep it visible
     base = datetime(2026, 1, 1, tzinfo=UTC)
     seed.placement.sort_order = 5  # the oldest placement goes last
     seed.placement.created_at = base
@@ -382,6 +393,16 @@ async def test_placement_sort_order_then_created_at_order(
         )
         session.add(product)
         await session.flush()
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=product.id,
+                media_type="photo",
+                media={"files": [{"key": "k", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+        )
         session.add(
             ProductPlacement(
                 tenant_id=tenant_id,
@@ -419,14 +440,16 @@ async def test_unlimited_availability(
     await _feed(
         dispatcher, bot, _callback_update(f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"), tenant_id
     )
-    caption = bot.send_photo.await_args.kwargs["caption"]
-    markup = bot.send_photo.await_args.kwargs["reply_markup"]
     if present:
+        caption = bot.send_photo.await_args.kwargs["caption"]
+        markup = bot.send_photo.await_args.kwargs["reply_markup"]
         assert "В наличии" in caption
         assert _has_button(markup, "Купить")
     else:
-        assert "Нет в наличии" in caption
-        assert not _has_button(markup, "Купить")
+        # fix-wave III task 3: an unlimited product without a live unit is hidden like any other
+        answers = _only(bot, AnswerCallbackQuery)
+        assert answers and answers[-1].text == "Недоступно."
+        assert bot.send_photo.await_count == 0
 
 
 @pytest.mark.parametrize("closed", ["store", "tenant"])
@@ -499,6 +522,35 @@ async def test_client_language_and_shop_default(
     tenant_id = await _shop(session, language="en")
     section = Section(tenant_id=tenant_id, name_i18n={"en": "Books", "ru": "Книги"})
     session.add(section)
+    await session.flush()
+    # fix-wave III task 3: a section without a purchasable product is hidden
+    category = Category(tenant_id=tenant_id, section_id=section.id, name_i18n={"ru": "Кат"})
+    session.add(category)
+    await session.flush()
+    subcategory = Subcategory(tenant_id=tenant_id, name_i18n={"ru": "Подкат"})
+    session.add(subcategory)
+    await session.flush()
+    session.add(
+        CategorySubcategory(
+            category_id=category.id, subcategory_id=subcategory.id, tenant_id=tenant_id
+        )
+    )
+    product = Product(tenant_id=tenant_id, name_i18n={"ru": "Товар"}, price_rub=Decimal("10.00"))
+    session.add(product)
+    await session.flush()
+    session.add(
+        ProductPlacement(tenant_id=tenant_id, product_id=product.id, subcategory_id=subcategory.id)
+    )
+    session.add(
+        ProductItem(
+            tenant_id=tenant_id,
+            product_id=product.id,
+            media_type="photo",
+            media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+            is_published=True,
+            status="AVAILABLE",
+        ),
+    )
     await session.flush()
     dispatcher, bot = _dispatcher(session_factory), _bot()
     # client locale from the middleware kwargs wins

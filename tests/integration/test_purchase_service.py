@@ -347,7 +347,8 @@ async def test_unlimited_without_units_rejected(
     async with maker() as session:
         with pytest.raises(DomainError) as exc:
             await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
-        assert exc.value.code == "not_enough_items"
+        # a product without a live AVAILABLE unit is hidden by the storefront (task 3)
+        assert exc.value.code == "product_not_found"
 
 
 async def test_unlimited_quantity_fixed_one(maker: async_sessionmaker[AsyncSession]) -> None:
@@ -585,7 +586,8 @@ async def test_exact_balance_zero_remainder_then_refused(
     async with maker() as session:
         with pytest.raises(DomainError) as exc:
             await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
-        assert exc.value.code == "insufficient_funds"
+        # the only unit is sold -> no live AVAILABLE unit, the storefront hides the product
+        assert exc.value.code == "product_not_found"
     async with maker() as session:
         assert await session.scalar(select(Balance.amount)) == Decimal("0.00")
         assert await session.scalar(select(func.count()).select_from(Order)) == 1
@@ -762,3 +764,25 @@ async def test_purchase_log_events_carry_running_purchase_numbers(
                 await conn.execute(
                     outbox_messages.delete().where(outbox_messages.c.id.in_([r[0] for r in rows]))
                 )
+
+
+@pytest.mark.req("R-III.1")
+async def test_purchase_of_product_without_price_in_shop_currency_is_not_found(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Fix-wave III (triage): a product without a price in the SHOP currency has no price at
+    all (the value is never taken from another currency) - the purchase is refused as
+    ``product_not_found``; nothing is written."""
+    seed = await _seed(maker)
+    async with maker() as session:
+        await session.execute(
+            update(Product).where(Product.id == seed.product_id).values(price_rub=None)
+        )
+        await session.commit()
+    async with maker() as session:
+        with pytest.raises(DomainError) as exc:
+            await _service(session).purchase(seed.tenant_id, BUYER, seed.placement_id, 1)
+        assert exc.value.code == "product_not_found"
+    async with maker() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+        assert await session.scalar(select(Balance.amount)) == Decimal("100.00")

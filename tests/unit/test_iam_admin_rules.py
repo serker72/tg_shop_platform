@@ -6,7 +6,7 @@ import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -280,6 +280,7 @@ async def test_currency_change_without_money_history_is_audited(
     settings = repo.get_tenant_settings.return_value
     settings.currency = "RUB"
     repo.tenant_has_money_history.return_value = False
+    repo.tenant_has_unpriced_products.return_value = False
     records: list[dict[str, Any]] = []
 
     async def _audit(*args: Any, **kw: Any) -> None:
@@ -324,6 +325,51 @@ def test_money_history_tables_follow_the_model_names() -> None:
     )
     assert [c.table.name for c in _MONEY_HISTORY_TENANT_IDS] == list(_MONEY_HISTORY_TABLES)
     assert all(c.name == "tenant_id" for c in _MONEY_HISTORY_TENANT_IDS)
+
+
+def test_products_table_literals_follow_the_model() -> None:
+    """Fix-wave III, task 2: the Core literals of the unpriced-products guard are the
+    ``products`` table and its NULLable price columns."""
+    from app.modules.catalog.models import Product
+    from app.modules.iam.admin_repository import _PRODUCTS_TABLE
+
+    assert _PRODUCTS_TABLE.name == Product.__tablename__
+    assert {c.name for c in _PRODUCTS_TABLE.c} == {
+        "tenant_id",
+        "is_deleted",
+        "is_active",
+        "price_rub",
+        "price_usd",
+        "price_eur",
+    }
+    assert all(
+        Product.__table__.c[name].nullable for name in ("price_rub", "price_usd", "price_eur")
+    )
+
+
+def test_unpriced_products_guard_pins_the_statement_literals() -> None:
+    """Fix-wave III (triage): only ACTIVE, not deleted products of the shop without a price in
+    the new currency block the change - the three filters are pinned as compiled SQL."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.modules.iam.admin_repository import tenant_has_unpriced_products_stmt
+
+    stmt = cast(Any, tenant_has_unpriced_products_stmt(uuid4(), "USD"))
+    sql = str(stmt.compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    assert "products.tenant_id = " in sql
+    assert "products.is_deleted IS false" in sql
+    assert "products.is_active IS true" in sql
+    assert "products.price_usd IS NULL" in sql
+
+
+def test_currency_unpriced_products_has_an_admin_text() -> None:
+    """The refusal is shown to the administrator as a text (not the generic fallback)."""
+    from app.modules.iam.presentation.tg_master.common import _error_messages
+    from app.shared_kernel.presentation.tg_master.common import error_text
+
+    text = error_text(svc.CURRENCY_UNPRICED_PRODUCTS)
+    assert text == _error_messages()[svc.CURRENCY_UNPRICED_PRODUCTS]
+    assert "Смена валюты отклонена" in text
 
 
 def test_permission_slug_format() -> None:

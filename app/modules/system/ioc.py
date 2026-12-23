@@ -8,6 +8,7 @@ Requires ``async_sessionmaker[AsyncSession]`` / ``AsyncSession`` (``DatabaseProv
 from __future__ import annotations
 
 from dishka import Provider, Scope, provide
+from faststream_outbox import OutboxBroker
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,6 +16,7 @@ from app.modules.iam.service import PermissionService
 from app.modules.system.cache import SystemSettingsCache
 from app.modules.system.maintenance import MaintenanceGate
 from app.modules.system.service import SystemSettingsService
+from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
 
 __all__ = ["SystemProvider"]
 
@@ -38,5 +40,12 @@ class SystemProvider(Provider):
         session: AsyncSession,
         permissions: PermissionService,
         settings_cache: SystemSettingsCache,
+        outbox_broker: OutboxBroker,
     ) -> SystemSettingsService:
-        return SystemSettingsService(session, permissions, settings_cache=settings_cache)
+        """Fix-wave III, task 4: the global moderation switch is a ``tenant.logs`` source."""
+        return SystemSettingsService(
+            session,
+            permissions,
+            settings_cache=settings_cache,
+            tenant_log=TenantLogPublisher(outbox_broker),
+        )

@@ -364,7 +364,7 @@ def adjustment_dialog() -> Dialog:
                 on_click=on_tenant_pick,
                 when="can_edit",
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=AdjustmentSG.tenants,
             parse_mode=ParseMode.HTML,
             getter=tenants_getter,
@@ -373,7 +373,7 @@ def adjustment_dialog() -> Dialog:
             Format("{text}"),
             TextInput(id="adj_customer_in", type_factory=str, on_success=on_customer_input),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_cust_back", state=AdjustmentSG.tenants)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_cust_back", state=AdjustmentSG.tenants)
             ),
             state=AdjustmentSG.customer_input,
             parse_mode=ParseMode.HTML,
@@ -382,11 +382,13 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Row(
-                Button(Format(_("Пополнить")), id="adj_plus", on_click=on_credit, when="can_edit"),
-                Button(Format(_("Списать")), id="adj_minus", on_click=on_debit, when="can_edit"),
+                Button(
+                    Format(_("💳 Пополнить")), id="adj_plus", on_click=on_credit, when="can_edit"
+                ),
+                Button(Format(_("💸 Списать")), id="adj_minus", on_click=on_debit, when="can_edit"),
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_dir_back", state=AdjustmentSG.customer_input)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_dir_back", state=AdjustmentSG.customer_input)
             ),
             state=AdjustmentSG.direction,
             parse_mode=ParseMode.HTML,
@@ -396,7 +398,7 @@ def adjustment_dialog() -> Dialog:
             Format("{text}"),
             TextInput(id="adj_amount_in", type_factory=str, on_success=on_amount),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_amt_back", state=AdjustmentSG.direction)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_amt_back", state=AdjustmentSG.direction)
             ),
             state=AdjustmentSG.amount_input,
             parse_mode=ParseMode.HTML,
@@ -406,7 +408,7 @@ def adjustment_dialog() -> Dialog:
             Format("{text}"),
             TextInput(id="adj_reason_in", type_factory=str, on_success=on_reason),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_rsn_back", state=AdjustmentSG.amount_input)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_rsn_back", state=AdjustmentSG.amount_input)
             ),
             state=AdjustmentSG.reason_input,
             parse_mode=ParseMode.HTML,
@@ -415,9 +417,9 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="adj_payment_in", type_factory=str, on_success=on_payment_input),
-            Button(Format(_("Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
+            Button(Format(_("⏭ Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_pay_back", state=AdjustmentSG.reason_input)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_pay_back", state=AdjustmentSG.reason_input)
             ),
             state=AdjustmentSG.payment_input,
             parse_mode=ParseMode.HTML,
@@ -426,13 +428,13 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(
-                Format(_("Подтвердить корректировку")),
+                Format(_("✅ Подтвердить")),
                 id="adj_ok",
                 on_click=on_confirm,
                 when="can_edit",
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_cf_back", state=AdjustmentSG.payment_input)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_cf_back", state=AdjustmentSG.payment_input)
             ),
             state=AdjustmentSG.confirm,
             parse_mode=ParseMode.HTML,
@@ -441,7 +443,7 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="adj_res_back", state=AdjustmentSG.tenants)
+                SwitchTo(Format(_("⬅️ Назад")), id="adj_res_back", state=AdjustmentSG.tenants)
             ),
             state=AdjustmentSG.result,
             parse_mode=ParseMode.HTML,

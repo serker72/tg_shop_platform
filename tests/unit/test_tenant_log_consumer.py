@@ -366,7 +366,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
                 "details": {"count": 4, "entity_ids": ["a", "b"], "is_active": False},
                 "actor_display": "@admin",
             },
-            ["Товар: Ключ", "Затронуто: 4", "Активен: нет"],
+            ["Позиция: Ключ", "Затронуто: 4", "Активен: нет"],
         ),
         (
             TenantLogEventType.CATALOG_CHANGE,
@@ -390,7 +390,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
                 "details": {"prices": {"rub": "1.00"}, "sort_order": 5},
                 "actor_display": "@admin",
             },
-            ["изменение порядка размещения", "Размещение товара: Ключ", "Порядок: 5"],
+            ["изменение порядка размещения", "Размещение позиции: Ключ", "Порядок: 5"],
         ),
         (
             TenantLogEventType.STOCK_UPLOAD,
@@ -401,7 +401,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
                 "media_keys": ["k1", "k2"],
                 "actor_display": "@staff",
             },
-            ["Ключ", "Единиц: 1", "Медиа: 2"],
+            ["Ключ", "Товаров: 1", "Медиа: 2"],
         ),
         (
             TenantLogEventType.STOCK_ITEM_CHANGE,

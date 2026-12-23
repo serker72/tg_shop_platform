@@ -18,7 +18,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, StartMode, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.config import Settings
@@ -64,6 +64,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -175,7 +176,7 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "text": compose_heading(dialog_manager, _("Сотрудники: {count}").format(count=len(users))),
         "users": [(str(u.telegram_user_id), _user_label(u)) for u in users],
         "can_add": snapshot_of(dialog_manager).decide(USERS_MANAGE).allowed,
-        "btn_add": _("Добавить сотрудника"),
+        "btn_add": _("➕ Сотрудник"),
         **nav_texts(),
     }
 
@@ -189,11 +190,11 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "can_moderate": False,
         "can_roles": False,
         "has_user": False,
-        "btn_effective": _("Фактические права"),
-        "btn_tenants": _("Магазины сотрудника"),
-        "btn_roles": _("Роли сотрудника"),
-        "btn_overrides": _("Персональные права"),
-        "btn_timezone": _("Мой часовой пояс"),
+        "btn_effective": _("🔎 Фактические"),
+        "btn_tenants": _("🏪 Магазины"),
+        "btn_roles": _("🔑 Роли"),
+        "btn_overrides": _("👤 Персональные"),
+        "btn_timezone": _("🕐 Часовой пояс"),
         "can_timezone": False,
     }
     if not _allowed(dialog_manager):
@@ -516,7 +517,7 @@ async def on_onboarding_query(
 async def onboarding_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     dialog_manager.dialog_data.pop("onboarding_zones", None)
     if await self_timezone_user(dialog_manager) is None:
-        return _denied(dialog_manager, zones=[], btn_skip=_("Пропустить"))
+        return _denied(dialog_manager, zones=[], btn_skip=_("⏭ Пропустить"))
     return {
         "text": compose(
             dialog_manager,
@@ -524,18 +525,18 @@ async def onboarding_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
             _("Часовой пояс: {timezone}").format(timezone=await _default_timezone(dialog_manager)),
         ),
         "zones": [(zone, zone) for zone in TIMEZONE_PRESETS],
-        "btn_skip": _("Пропустить"),
+        "btn_skip": _("⏭ Пропустить"),
     }
 
 
 async def onboarding_results_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     zones = dialog_manager.dialog_data.get("onboarding_zones", [])
     if await self_timezone_user(dialog_manager) is None:
-        return _denied(dialog_manager, zones=[], btn_skip=_("Пропустить"))
+        return _denied(dialog_manager, zones=[], btn_skip=_("⏭ Пропустить"))
     return {
         "text": compose(dialog_manager, _("Выберите часовой пояс")),
         "zones": [(z, z) for z in zones],
-        "btn_skip": _("Пропустить"),
+        "btn_skip": _("⏭ Пропустить"),
         **nav_texts(),
     }
 
@@ -751,7 +752,7 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 SwitchTo(
                     Format("{btn_tenants}"),
                     id="u_tenants",
@@ -786,6 +787,7 @@ def staff_dialog() -> Dialog:
                 Button(
                     Format("{btn_restore}"), id="u_restore", on_click=on_restore, when="is_deleted"
                 ),
+                width=2,
             ),
             nav_menu_row(_back(StaffSG.list, "u_card_back")),
             state=StaffSG.card,
@@ -820,8 +822,9 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            Button(Format("{btn_yes}"), id="u_yes", on_click=on_confirm),
-            nav_menu_row(_back(StaffSG.card, "u_no")),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="u_yes", on_click=on_confirm), StaffSG.card, "u_no"
+            ),
             state=StaffSG.confirm,
             getter=confirm_getter,
         ),

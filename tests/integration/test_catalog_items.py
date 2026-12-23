@@ -77,8 +77,6 @@ async def make_product(session: AsyncSession, tenant_id: UUID) -> UUID:
         tenant_id,
         name="P",
         price_rub=Decimal("1"),
-        price_usd=Decimal("1"),
-        price_eur=Decimal("1"),
     )
     return product.id
 

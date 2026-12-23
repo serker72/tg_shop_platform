@@ -12,6 +12,7 @@ from aiogram_dialog.test_tools.bot_client import FakeBot
 from app.modules.logging.filter_options import FilterOption
 from app.modules.logging.models import UserActivity
 from app.modules.logging.presentation.tg_master.logs import (
+    _buttons,
     _filter,
     _freeze,
     _line,
@@ -113,49 +114,50 @@ async def test_result_filter_in_the_dialog(tmp_path: Path) -> None:
         "21.11 11:54:00 | Master | @name | cmd: /start | ⚠ captcha",
         "21.11 11:54:00 | Master | @name | cmd: /start | ⚠ maintenance",
     ]
-    await env.press("Фильтры")
-    assert "Результат" in env.buttons()
-    await env.press("Результат")
+    await env.press("🔍 Фильтры")
+    assert "☑️ Результат" in env.buttons()
+    await env.press("☑️ Результат")
     assert [
         text
         for text in (
-            "Только с результатом",
-            "Без результата",
-            "⚠ captcha",
-            "⚠ maintenance",
-            "✅ success",
+            "С результатом",
+            "⬜ Без результата",
+            "⚠ Каптча",
+            "⚠ Техработы",
+            "✅ Успех",
         )
         if text not in env.buttons()
     ] == []
-    await env.press("⚠ captcha")
+    await env.press("⚠ Каптча")
+    # the stored value and the 5th segment stay raw; only the button label is translated
     assert "Результат: ⚠ captcha" in env.text()
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     assert calls[-1].result == "captcha" and calls[-1].result_present is None
     assert "Результат: ⚠ captcha" in env.text()
     with patch.object(env.client.bot, "send_document", new=AsyncMock()):
-        await env.press("Экспорт TXT")
+        await env.press("📤 Экспорт TXT")
     assert exporter.export_txt.await_args.args[1] == calls[-1]
 
     async def preset(button: str) -> ActivityFilter:
-        await env.press("Фильтры")
-        assert "✓ Результат" in env.buttons()
-        await env.press("✓ Результат")  # the marked category button
+        await env.press("🔍 Фильтры")
+        assert "✓ ☑️ Результат" in env.buttons()
+        await env.press("✓ ☑️ Результат")  # the marked category button
         await env.press(button)
         await env.press("Назад")
-        await env.press("Применить")
+        await env.press("✅ Применить")
         return cast(ActivityFilter, calls[-1])
 
-    only = await preset("Только с результатом")
+    only = await preset("С результатом")
     assert only.result is None and only.result_present is True and "Результат: есть" in env.text()
-    empty = await preset("Без результата")
+    empty = await preset("⬜ Без результата")
     assert empty.result_present is False and "Результат: нет" in env.text()
-    await env.press("Фильтры")
-    await env.press("✓ Результат")
-    await env.press("Очистить")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ ☑️ Результат")
+    await env.press("🧹 Очистить")
     assert "Результат: " not in env.text()
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     assert calls[-1].result is None and calls[-1].result_present is None
 
 
@@ -277,7 +279,7 @@ async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     await env.press("Логи")
     assert "1/2" in env.text()
     assert "Порядок по времени события: сначала новые" in env.text()
-    assert "Показать сначала старые" in env.buttons()
+    assert "Сначала старые" in env.buttons()
     assert env.text().splitlines()[-12:] == [
         f"21.11 11:54:00 | Master | @viewer_{i:02d} | cmd: /start" for i in range(12)
     ]
@@ -293,49 +295,49 @@ async def test_applied_filters_navigation_and_export(tmp_path: Path) -> None:
     assert len(calls) == before_back + 1
     await env.press("›")
     queries_before_draft = len(calls)
-    await env.press("Фильтры")
+    await env.press("🔍 Фильтры")
     assert "ID товара" not in env.buttons()
-    await env.press("Пользователи")
-    await env.press("Telegram ID")
+    await env.press("👥 Пользователи")
+    await env.press("🆔 Telegram ID")
     assert "Пример: 123456789" in env.text()
     await env.send("123")
     await env.press("Назад")
-    assert "✓ Пользователи" in env.buttons()
-    await env.press("Очистить")
-    assert "Пользователи" in env.buttons()
+    assert "✓ 👥 Пользователи" in env.buttons()
+    await env.press("🧹 Очистить")
+    assert "👥 Пользователи" in env.buttons()
     assert len(calls) == queries_before_draft
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     assert calls[-1][0] == before and "2/2" in env.text()
-    await env.press("Фильтры")
-    await env.press("Пользователи")
-    await env.press("Telegram ID")
+    await env.press("🔍 Фильтры")
+    await env.press("👥 Пользователи")
+    await env.press("🆔 Telegram ID")
     await env.send("456")
     await env.press("Назад")
-    await env.press("Действие")
-    await env.press("Тип действия")
+    await env.press("⚡ Действие")
+    await env.press("⚡ Тип действия")
     await env.send("command")
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     assert (calls[-1][0].telegram_user_id, calls[-1][0].action_type) == (456, "command")
     assert calls[-1][2] is None and "1/2" in env.text()
     applied, order, _, scope, _ = calls[-1]
     assert order == "newest"
     await env.press("›")
     assert "2/2" in env.text() and calls[-1][2] is not None
-    await env.press("Показать сначала старые")
+    await env.press("Сначала старые")
     assert calls[-1] == (applied, "oldest", None, scope, False)
     assert "Порядок по времени события: сначала старые" in env.text()
     assert "1/2" in env.text() and env.text().splitlines()[-12].endswith("@name | cmd: /start")
-    assert "1" not in env.buttons() and "Показать сначала новые" in env.buttons()
+    assert "1" not in env.buttons() and "Сначала новые" in env.buttons()
     await env.press("›")
     assert "2/2" in env.text() and calls[-1][2] is not None
-    await env.press("Показать сначала новые")
+    await env.press("Сначала новые")
     assert calls[-1] == (applied, "newest", None, scope, False)
     assert "Порядок по времени события: сначала новые" in env.text()
     assert "1/2" in env.text() and "@viewer_00" in env.text()
-    assert "1" not in env.buttons() and "Показать сначала старые" in env.buttons()
+    assert "1" not in env.buttons() and "Сначала старые" in env.buttons()
     with patch.object(env.client.bot, "send_document", new=AsyncMock()) as send:
-        await env.press("Экспорт TXT")
+        await env.press("📤 Экспорт TXT")
     send.assert_awaited_once()
     assert exporter.export_txt.await_args.args[1] == calls[-1][0]
     exporter.record_delivery_success.assert_awaited_once()
@@ -506,48 +508,48 @@ async def test_scoped_picker_rechecks_forged_id_and_bot_shortcut() -> None:
     await env.start()
     await env.press("Логи")
     assert "0/0" in env.text()
-    await env.press("Фильтры")
-    await env.press("Боты")
-    await env.press("Бот магазина")
+    await env.press("🔍 Фильтры")
+    await env.press("🤖 Боты")
+    await env.press("🤖 Бот магазина")
     await env.forge("pick:555", "pick:555", "pick:666")
     assert options.get.await_args.args[-1] == "666"
     await env.press("Shop Bot")
     await env.press("Назад")
-    await env.press("Пользователи")
+    await env.press("👥 Пользователи")
     await env.press("Посетители выбранного магазина")
     await env.press("@visitor")
-    await env.press("Сотрудник")
+    await env.press("👤 Сотрудник")
     await env.press("@staff")
-    await env.press("Telegram ID")
+    await env.press("🆔 Telegram ID")
     await env.send("333")
-    await env.press("Username")
+    await env.press("@ Username")
     await env.send("@snapshot")
     await env.press("Назад")
-    await env.press("✓ Боты")
-    await env.press("Бот магазина")
+    await env.press("✓ 🤖 Боты")
+    await env.press("🤖 Бот магазина")
     await env.press("Other Bot")
     assert "Магазин посетителя: Shop A" in env.text()
     assert "пересечение пусто" in env.text()
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     applied = repo.search.await_args.args[0]
     assert (applied.bot_id, applied.telegram_user_id, applied.visitor) == (556, 333, (shop, 222))
     assert applied.user_id is not None and str(applied.user_id) == staff.key
     assert applied.username == "snapshot" and applied.tenant_ids == frozenset({other})
     assert "пересечение пусто" in env.text()
     assert repo.search.await_args.kwargs["scope"] == expected_scope
-    await env.press("Фильтры")
-    await env.press("Очистить")
-    await env.press("Боты")
+    await env.press("🔍 Фильтры")
+    await env.press("🧹 Очистить")
+    await env.press("🤖 Боты")
     await env.press("Master Bot")
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     assert repo.search.await_args.args[0].bot_id == 777
     assert repo.search.await_args.kwargs["scope"] == expected_scope
 
 
 @pytest.mark.req("R-II.6")
-@pytest.mark.parametrize("button", ["Показать сначала старые", "Экспорт TXT"])
+@pytest.mark.parametrize("button", ["Сначала старые", "📤 Экспорт TXT"])
 async def test_open_logs_dialog_rechecks_revoked_permission(button: str) -> None:
     repo = AsyncMock()
     repo.search.return_value = Page([], None, None, False, 0)
@@ -574,58 +576,58 @@ async def test_period_presets_custom_and_visible_input() -> None:
     await env.start()
     await env.press("Логи")
     for label, days in [("7 д", 7), ("30 д", 30), ("24 ч", 1)]:
-        await env.press("Фильтры")
-        await env.press("✓ Период")
+        await env.press("🔍 Фильтры")
+        await env.press("✓ 📅 Период")
         await env.press(label)
         await env.press("Назад")
-        assert "✓ Период" in env.buttons()
-        await env.press("Применить")
+        assert "✓ 📅 Период" in env.buttons()
+        await env.press("✅ Применить")
         applied = repo.search.await_args.args[0]
         assert applied.end_at - applied.start_at == timedelta(days=days)
         assert f"Период: {label}" in env.text()
-    await env.press("Фильтры")
-    await env.press("Пользователи")
-    await env.press("Username")
+    await env.press("🔍 Фильтры")
+    await env.press("👥 Пользователи")
+    await env.press("@ Username")
     assert "Текущее: —" in env.text() and "Пример: @example" in env.text()
     await env.send("@Example_User")
-    await env.press("Username")
+    await env.press("@ Username")
     assert "Текущее: example_user" in env.text()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     await env.press("Назад")
-    await env.press("✓ Период")
+    await env.press("✓ 📅 Период")
     await env.press("30 д")
-    await env.press("Начало периода")
+    await env.press("Начало")
     displayed = datetime.fromisoformat(env.text().split("Текущее: ")[1].splitlines()[0])
     assert abs(displayed - (datetime.now(UTC) - timedelta(days=30))) < timedelta(minutes=1)
     assert "Пример:" in env.text()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     assert "Период: 30 д" in env.text()
-    await env.press("Конец периода")
+    await env.press("Конец")
     before_end = datetime.fromisoformat(env.text().split("Текущее: ")[1].splitlines()[0])
     await env.send((before_end - timedelta(days=1)).isoformat())
-    await env.press("Начало периода")
+    await env.press("Начало")
     kept = datetime.fromisoformat(env.text().split("Текущее: ")[1].splitlines()[0])
     assert abs(kept - (before_end - timedelta(days=30))) < timedelta(seconds=1)
     await env.send("2026-01-01 03:00+03:00")
-    await env.press("Конец периода")
+    await env.press("Конец")
     assert "Текущее:" in env.text() and "Пример:" in env.text()
     await env.send("2026-01-02 00:00Z")
     await env.press("Назад")
-    assert "✓ Период" in env.buttons()
-    await env.press("Применить")
+    assert "✓ 📅 Период" in env.buttons()
+    await env.press("✅ Применить")
     applied = repo.search.await_args.args[0]
     assert applied.start_at == datetime(2026, 1, 1, tzinfo=UTC)
     assert applied.end_at == datetime(2026, 1, 2, tzinfo=UTC)
     assert applied.username == "example_user"
-    await env.press("Фильтры")
-    await env.press("✓ Период")
-    await env.press("Очистить")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ 📅 Период")
+    await env.press("🧹 Очистить")
     assert "Период: 24 ч" in env.text()
     await env.press("Назад")
-    assert "✓ Период" in env.buttons() and "✓ Пользователи" in env.buttons()
-    await env.press("Очистить")
-    assert "✓ Период" in env.buttons() and "Пользователи" in env.buttons()
-    await env.press("Применить")
+    assert "✓ 📅 Период" in env.buttons() and "✓ 👥 Пользователи" in env.buttons()
+    await env.press("🧹 Очистить")
+    assert "✓ 📅 Период" in env.buttons() and "👥 Пользователи" in env.buttons()
+    await env.press("✅ Применить")
     cleared = repo.search.await_args.args[0]
     assert cleared.end_at - cleared.start_at == timedelta(hours=24)
     assert "Период: 24 ч" in env.text()
@@ -681,20 +683,20 @@ async def test_local_range_display_and_applied_export(
     assert f"{displayed_time} | Master | @visitor | click" in env.text()
     assert activity.created_at is created_at
 
-    await env.press("Фильтры")
-    await env.press("✓ Период")
-    await env.press("Начало периода")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ 📅 Период")
+    await env.press("Начало")
     assert zone_label in env.text()
     await env.send("2026-02-01 00:00")
-    await env.press("Конец периода")
+    await env.press("Конец")
     await env.send("2026-02-01 10:00")
-    await env.press("Начало периода")
+    await env.press("Начало")
     offset = "+01:00" if staff_zone else "+09:00"
     assert f"Текущее: 2026-02-01 00:00:00{offset}" in env.text()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     await env.press("Назад")
     repo.search.assert_awaited_once()
-    await env.press("Применить")
+    await env.press("✅ Применить")
     applied, order = repo.search.await_args.args[:2]
     expected_start = datetime(2026, 1, 31, start_hour, tzinfo=UTC)
     assert (applied.start_at, applied.end_at) == (
@@ -706,15 +708,15 @@ async def test_local_range_display_and_applied_export(
     scope = repo.search.await_args.kwargs["scope"]
 
     # A valid but cancelled draft must not leak into the list or TXT export.
-    await env.press("Фильтры")
-    await env.press("✓ Период")
-    await env.press("Конец периода")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ 📅 Период")
+    await env.press("Конец")
     await env.send("2026-02-01 11:00")
     await env.press("Назад")
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     assert repo.search.await_args.args[:2] == (applied, order)
     with patch.object(env.client.bot, "send_document", new=AsyncMock()) as send:
-        await env.press("Экспорт TXT")
+        await env.press("📤 Экспорт TXT")
     send.assert_awaited_once()
     exporter.export_txt.assert_awaited_once_with(
         ACTOR, applied, order, scope=scope, timezone=effective_zone
@@ -752,24 +754,24 @@ async def test_invalid_dst_input_preserves_draft_and_accepts_explicit_instants(
     env.client.bot = ReplyBot()  # type: ignore[no-untyped-call]
     await env.start()
     await env.press("Логи")
-    await env.press("Фильтры")
-    await env.press("✓ Период")
-    await env.press("Начало периода")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ 📅 Период")
+    await env.press("Начало")
     await env.send("2026-10-25 02:30+02:00")
-    await env.press("Конец периода")
+    await env.press("Конец")
     await env.send("2026-10-25 01:30Z")
     draft_summary = "25.10.2026 02:30 – 25.10.2026 02:30"
     assert draft_summary in env.text()
 
-    await env.press("Начало периода")
+    await env.press("Начало")
     await env.client.send(invalid_local)
     assert len(replies) == 1 and "Europe/Berlin" in replies[0] and hint in replies[0]
     # The editor must stay open; cancelling the input must reveal the same draft.
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     assert draft_summary in env.text()
     repo.search.assert_awaited_once()
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     applied = repo.search.await_args.args[0]
     assert applied.start_at == datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
     assert applied.end_at == datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
@@ -798,17 +800,17 @@ async def test_extreme_utc_start_bound_is_applied_and_displayed(zone: str, start
     env = Env(SUPER, users=[staff], activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Фильтры")
-    await env.press("✓ Период")
-    await env.press("Начало периода")
+    await env.press("🔍 Фильтры")
+    await env.press("✓ 📅 Период")
+    await env.press("Начало")
     await env.send(start_iso)
-    await env.press("Конец периода")
+    await env.press("Конец")
     await env.send(end.isoformat())
-    await env.press("Начало периода")
+    await env.press("Начало")
     assert f"Текущее: {utc_label}" in env.text()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
 
     assert repo.search.await_count == 2
     applied = repo.search.await_args.args[0]
@@ -827,10 +829,10 @@ async def test_logs_back_exits_to_main_menu_without_reading_logs(revoked: bool) 
     await env.start()
     await env.press("Логи")
     env.assert_html_heading("<b>Логи активности</b>")
-    assert "В меню" not in env.buttons()
+    assert "🏠 В меню" not in env.buttons()
     if revoked:
         env.snapshot = replace(VIEWER, role_permissions={})
-    assert env.buttons().count("Назад") == 1
+    assert env.buttons().count("⬅️ Назад") == 1
     await env.press("Назад")
     env.assert_html_heading("<b>Панель управления платформой</b>")
     assert ("Логи" in env.buttons()) is not revoked
@@ -838,10 +840,10 @@ async def test_logs_back_exits_to_main_menu_without_reading_logs(revoked: bool) 
 
 
 def _assert_log_editor_navigation(env: Env, expected: str) -> None:
-    navigation = {"Назад", "Отмена", "К фильтрам"}
+    navigation = {"⬅️ Назад", "❌ Отмена", "🔍 К фильтрам"}
     assert [button for button in env.buttons() if button in navigation] == [expected]
     # menu-button wave: every editor window carries «В меню» as its own bottom row
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
 
 
 async def test_log_filter_editor_headings_and_back_actions() -> None:
@@ -852,39 +854,39 @@ async def test_log_filter_editor_headings_and_back_actions() -> None:
     env = Env(SUPER, activity_repository=repo, filter_options=options)
     await env.start()
     await env.press("Логи")
-    await env.press("Фильтры")
+    await env.press("🔍 Фильтры")
     env.assert_html_heading("<b>Фильтры логов</b>")
-    _assert_log_editor_navigation(env, "Отмена")
-    await env.press("Пользователи")
+    _assert_log_editor_navigation(env, "❌ Отмена")
+    await env.press("👥 Пользователи")
     env.assert_html_heading("<b>Пользователи</b>")
-    _assert_log_editor_navigation(env, "Назад")
-    await env.press("Telegram ID")
+    _assert_log_editor_navigation(env, "⬅️ Назад")
+    await env.press("🆔 Telegram ID")
     env.assert_html_heading("<b>Введите Telegram ID</b>")
-    _assert_log_editor_navigation(env, "Отмена")
+    _assert_log_editor_navigation(env, "❌ Отмена")
     assert "Пример: 123456789" in env.text()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     env.assert_html_heading("<b>Пользователи</b>")
-    _assert_log_editor_navigation(env, "Назад")
+    _assert_log_editor_navigation(env, "⬅️ Назад")
     await env.press("Назад")
     env.assert_html_heading("<b>Фильтры логов</b>")
-    _assert_log_editor_navigation(env, "Отмена")
-    await env.press("Боты")
-    await env.press("Бот магазина")
+    _assert_log_editor_navigation(env, "❌ Отмена")
+    await env.press("🤖 Боты")
+    await env.press("🤖 Бот магазина")
     env.assert_html_heading("<b>Бот магазина</b> · 1")
-    _assert_log_editor_navigation(env, "Назад")
+    _assert_log_editor_navigation(env, "⬅️ Назад")
     await env.press("Назад")
     env.assert_html_heading("<b>Боты</b>")
-    _assert_log_editor_navigation(env, "Назад")
+    _assert_log_editor_navigation(env, "⬅️ Назад")
     await env.press("Назад")
     env.assert_html_heading("<b>Фильтры логов</b>")
-    _assert_log_editor_navigation(env, "Отмена")
+    _assert_log_editor_navigation(env, "❌ Отмена")
     repo.search.assert_awaited_once()
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     env.assert_html_heading("<b>Логи активности</b>")
     # LogsSG.list — category b root: «Назад» present, «В меню» absent (menu-button wave).
-    assert "Назад" in env.buttons()
-    assert "В меню" not in env.buttons()
-    assert not ({"Отмена", "К фильтрам"} & set(env.buttons()))
+    assert "⬅️ Назад" in env.buttons()
+    assert "🏠 В меню" not in env.buttons()
+    assert not ({"❌ Отмена", "🔍 К фильтрам"} & set(env.buttons()))
 
 
 # --- round 3: first/last page jumps (reverse-keyset last) --------------------------------
@@ -953,7 +955,7 @@ async def test_last_reverse_keyset_and_first_reset(order: str, total: int) -> No
     await env.start()
     await env.press("Логи")
     if order == "oldest":
-        await env.press("Показать сначала старые")
+        await env.press("Сначала старые")
     pages = (total + 11) // 12
     assert f"1/{pages}" in env.text()
     assert "1" not in env.buttons() and "›" in env.buttons()  # first page: no first
@@ -1005,19 +1007,19 @@ async def test_first_last_keep_applied_filters_and_order() -> None:
     env = Env(SUPER, activity_repository=repo, master_telegram_bot_id=1)
     await env.start()
     await env.press("Логи")
-    await env.press("Фильтры")
-    await env.press("Пользователи")
-    await env.press("Telegram ID")
+    await env.press("🔍 Фильтры")
+    await env.press("👥 Пользователи")
+    await env.press("🆔 Telegram ID")
     await env.send("456")
     await env.press("Назад")
-    await env.press("Применить")
+    await env.press("✅ Применить")
     applied = calls[-1][0]
     assert applied.telegram_user_id == 456
     await env.press("›")
     await env.press("3")
     assert "3/3" in env.text()
     assert calls[-1][0] == applied and calls[-1][1] == "oldest" and calls[-1][5] == 6
-    await env.press("Показать сначала старые")
+    await env.press("Сначала старые")
     assert calls[-1][0] == applied and calls[-1][2] is None
     await env.press("3")
     assert "3/3" in env.text()
@@ -1142,16 +1144,27 @@ async def test_last_page_survives_choices_pagination_offset() -> None:
     await env.press("Логи")
     await env.press("3")
     assert "3/3" in env.text()
-    await env.press("Фильтры")
-    await env.press("Боты")
-    await env.press("Бот магазина")
+    await env.press("🔍 Фильтры")
+    await env.press("🤖 Боты")
+    await env.press("🤖 Бот магазина")
     await env.press("→")  # choices offset becomes 10 in the same dialog_data
     assert "Bot 10" in env.buttons()
     await env.press("Назад")
     await env.press("Назад")
-    await env.press("Отмена")
+    await env.press("❌ Отмена")
     assert "3/3" in env.text()  # still the last page, no offset collision
     assert "@v_29" in env.text() and "@v_23" not in env.text()
     assert calls[-1][1] == "oldest" and calls[-1][5] == 6
     await env.client.click(env.messages.last_message(), Forged(env._data("prev")))
     assert "2/3" in env.text()
+
+
+def test_result_filter_buttons_are_translated_msgids() -> None:
+    """The result filter buttons are «Каптча» / «Техработы» / «Успех» (icons kept)."""
+    buttons = _buttons()
+    assert buttons["result_captcha"] == "⚠ Каптча"
+    assert buttons["result_maintenance"] == "⚠ Техработы"
+    assert buttons["result_success"] == "✅ Успех"
+    assert not any(
+        label.endswith((" captcha", " maintenance", " success")) for label in buttons.values()
+    )

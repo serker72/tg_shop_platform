@@ -105,6 +105,7 @@ __all__ = [
     "CURRENCY_LOCKED",
     "EMPTY_TELEGRAM_USER_ID_LIST",
     "MAX_BULK_ROLE_USERS",
+    "CURRENCY_UNPRICED_PRODUCTS",
     "EXPIRES_AT_NOT_IN_FUTURE",
     "GLOBAL_PERMISSION_TENANT_OVERRIDE",
     "INVALID_CURRENCY",
@@ -166,6 +167,8 @@ CURRENCY_LOCKED: Final = "currency_locked"
 EMPTY_TELEGRAM_USER_ID_LIST: Final = "empty_telegram_user_id_list"
 #: Upper bound of one bulk role batch (the whole batch is refused above it).
 MAX_BULK_ROLE_USERS: Final = 100
+#: Fix-wave III, task 2: live products without a price in the new currency block the change.
+CURRENCY_UNPRICED_PRODUCTS: Final = "currency_unpriced_products"
 EXPIRES_AT_NOT_IN_FUTURE: Final = "expires_at_not_in_future"
 GLOBAL_PERMISSION_TENANT_OVERRIDE: Final = "global_permission_tenant_override"
 MODERATOR_HAS_GLOBAL_ACCESS: Final = "moderator_has_global_access"
@@ -552,7 +555,12 @@ class _AdminService:
         before: Mapping[str, Any] | None = None,
         after: Mapping[str, Any] | None = None,
         log_tenants: list[UUID] | None = None,
+        log_action: str | None = None,
+        log_extra: Mapping[str, Any] | None = None,
     ) -> None:
+        """``log_action``: the ``_LOG_EVENTS`` key when the audit action differs from it
+        (fix-wave III, task 4: the moderation flag is audited as ``settings_change``);
+        ``log_extra``: extra payload keys of the tenant log event (``shop_name``)."""
         payload = {"before": _jsonable(before), "after": _jsonable(after)}
         await self._audit_logger.record(
             self._session,
@@ -568,7 +576,7 @@ class _AdminService:
             ),
         )
         # Tenant log hook: ONLY the mapped audit actions (see ``_LOG_EVENTS``) become events.
-        mapped = _LOG_EVENTS.get(action)
+        mapped = _LOG_EVENTS.get(log_action or action)
         if mapped is None or self._tenant_log is None or entity_id is None:
             return
         await self._publish_log(
@@ -580,6 +588,7 @@ class _AdminService:
             before=payload["before"],
             after=payload["after"],
             log_tenants=log_tenants,
+            extra=log_extra,
         )
 
     async def _log_tenants(
@@ -636,6 +645,7 @@ class _AdminService:
         before: Mapping[str, Any] | None,
         after: Mapping[str, Any] | None,
         log_tenants: list[UUID] | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         """Append ``settings_change`` / ``role_change`` / ``staff_change`` to ``tenant.logs``
         inside the caller's transaction; one event per affected shop (unique key each).
@@ -660,6 +670,7 @@ class _AdminService:
                     for key, value in (after or {}).items()
                 },
                 "actor_display": actor_display,
+                **dict(extra or {}),
             }
         elif event_type is TenantLogEventType.STAFF_CHANGE:
             payload = {
@@ -987,6 +998,8 @@ class TenantAdminService(_AdminService):
                 tenant_id=tenant_id,
                 before={"requires_moderation": before},
                 after={"requires_moderation": enabled},
+                log_action="iam.tenant.settings_update",
+                log_extra={"shop_name": tenant.name},
             )
         return tenant
 
@@ -998,7 +1011,10 @@ class TenantAdminService(_AdminService):
 
         ``currency`` (BF1): the same value is a no-op; a change is refused with
         :data:`CURRENCY_LOCKED` while the shop has at least one payment, order or balance
-        transaction (soft-deleted rows included). The change is audited like every other
+        transaction (soft-deleted rows included). Fix-wave III, task 2: after that rule and
+        before the audit, a change is refused with :data:`CURRENCY_UNPRICED_PRODUCTS` while
+        the shop has live products without a price in the NEW currency (fill them first).
+        The change is audited like every other
         field (``before`` / ``after`` carry the ``currency`` key). Serialization (fix-wave A1):
         the settings row is locked ``FOR UPDATE`` here and money transactions read the
         currency ``FOR SHARE`` (``billing.currency_lock``), so a payment / ledger write and
@@ -1018,6 +1034,13 @@ class TenantAdminService(_AdminService):
                 raise ValidationError(
                     "Currency is locked: the shop has payments, orders or balance transactions",
                     code=CURRENCY_LOCKED,
+                )
+            if "currency" in values and await self._repo.tenant_has_unpriced_products(
+                tenant_id, values["currency"]
+            ):
+                raise ValidationError(
+                    "Currency change refused: fill in the product prices in the new currency",
+                    code=CURRENCY_UNPRICED_PRODUCTS,
                 )
             code = values.get("default_language_code")
             if code is not None and not await self._repo.language_is_live(code):
