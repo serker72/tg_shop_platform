@@ -288,7 +288,7 @@ async def test_effective_permissions_view_real_db(
         page = await general_getter(manager)
     text = page["text"]
     assert "Роли: Поддержка" in text
-    assert "✅ Просмотр товаров — роль: Поддержка" in text
+    assert "✅ Просмотр позиций — роль: Поддержка" in text
     assert "✅ Просмотр логов — персонально: разрешено" in text
     assert f"выдал: {actor}" in text and "дежурство" in text
 
@@ -374,11 +374,11 @@ async def test_dialog_log_channels_real_db(
         manager.switch_to.assert_awaited_once_with(LogChannelsSG.stream)
         window = await log_channels_stream_getter(manager)
         assert "Состояние: ✅ включён" in window["text"]
-        assert "Топик форума: #5" in window["text"] and window["btn_toggle"] == "Выключить"
+        assert "Топик форума: #5" in window["text"] and window["btn_toggle"] == "⏸ Выключить"
 
         await log_channels_on_toggle(AsyncMock(), cast(Any, None), manager)
         window = await log_channels_stream_getter(manager)
-        assert "Состояние: ⛔ выключен" in window["text"] and window["btn_toggle"] == "Включить"
+        assert "Состояние: ⛔ выключен" in window["text"] and window["btn_toggle"] == "▶️ Включить"
         listing = await log_channels_list_getter(manager)
         assert listing["streams"][2][1] == "⛔ Операции — -1001234567890, топик #5"
     async with build_session_factory(clean_db)() as session:

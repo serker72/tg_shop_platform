@@ -252,7 +252,7 @@ async def test_navigation_sections_to_card(session_factory: Any, session: AsyncS
 
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)
     edits = _only(bot, EditMessageText)
-    assert edits and "Товары" in edits[-1].text
+    assert edits and "Позиции" in edits[-1].text
     data = _button_data(edits[-1].reply_markup, "Товар")
     assert data == f"{SF_PRODUCT_PREFIX}{seed.placement.id.hex}"
 
@@ -297,7 +297,7 @@ async def test_back_from_card_replaces_photo_message(
     methods = _methods(bot)
     assert any(isinstance(m, DeleteMessage) for m in methods)
     sends = _only(bot, SendMessage)
-    assert sends and "Товары" in sends[-1].text
+    assert sends and "Позиции" in sends[-1].text
     assert not any(isinstance(m, EditMessageText) for m in methods)
 
 

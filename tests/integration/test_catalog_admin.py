@@ -25,7 +25,7 @@ from app.modules.catalog.service import (
     CatalogService,
     PlacementCopyResult,
 )
-from app.modules.iam.models import Tenant, TenantSettings
+from app.modules.iam.models import Tenant, TenantSettings, User
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.models import AuditLog
 from app.shared_kernel.domain.exceptions import (
@@ -396,24 +396,28 @@ async def test_delete_category_blocked_by_active_links(session: AsyncSession) ->
     category = await service.create_category(ACTOR, tenant_id, section_id=section.id, name="Cat")
     product_id, subcategory_id, placement_id = await _product_with_placement(service, tenant_id)
     await service.toggle_category_link(ACTOR, tenant_id, category.id, subcategory_id, linked=True)
-    # an active placement in a linked subcategory
+    # an active placement in a linked subcategory (ids are read before the rollback expires
+    # the ORM objects: ``_transaction`` rolls the session back on a DomainError)
+    category_id, subcategory_id_live = category.id, subcategory_id
     with pytest.raises(DomainError) as caught:
-        await service.delete_category(ACTOR, tenant_id, category.id)
+        await service.delete_category(ACTOR, tenant_id, category_id)
     assert caught.value.code == "category_in_use"
-    category_row = await service.categories.get_by_id(category.id)
+    category_row = await service.categories.get_by_id(category_id)
     assert category_row is not None and category_row.is_deleted is False
     await service.delete_placement(ACTOR, tenant_id, placement_id)
     # the subcategory itself is still an active link
     with pytest.raises(DomainError) as caught:
-        await service.delete_category(ACTOR, tenant_id, category.id)
+        await service.delete_category(ACTOR, tenant_id, category_id)
     assert caught.value.code == "category_in_use"
-    await service.toggle_category_link(ACTOR, tenant_id, category.id, subcategory_id, linked=False)
-    await service.delete_category(ACTOR, tenant_id, category.id)
+    await service.toggle_category_link(
+        ACTOR, tenant_id, category_id, subcategory_id_live, linked=False
+    )
+    await service.delete_category(ACTOR, tenant_id, category_id)
     assert (await service.list_categories(ACTOR, tenant_id)).rows == []
     # the deleted category keeps its own section link and comes back with the restore
-    await service.restore_category(ACTOR, tenant_id, category.id)
+    await service.restore_category(ACTOR, tenant_id, category_id)
     assert [row.id for row in (await service.list_categories(ACTOR, tenant_id)).rows] == [
-        category.id
+        category_id
     ]
 
 
@@ -593,17 +597,30 @@ async def test_delete_product_blocked_only_by_items_on_sale(session: AsyncSessio
         session, permissions=RecordingPermissions(), audit=SqlAuditLogger(), storage=AsyncMock()
     )
     tenant_id = await make_tenant(session)
+    # upload_item resolves the actor's users.id (no silent create) - as in test_catalog_items.
+    if (
+        await session.scalars(select(User.id).where(User.telegram_user_id == ACTOR))
+    ).one_or_none() is None:
+        session.add(User(telegram_user_id=ACTOR))
+        await session.flush()
     product = await service.create_product(ACTOR, tenant_id, name="P", price_rub=Decimal("10"))
     item = await items.upload_item(ACTOR, tenant_id, product.id, files=[(b"x", "photo")])
+    # the ids are read before the refused delete rolls the session back and expires the objects
+    product_id, item_id = product.id, item.id
     with pytest.raises(DomainError) as caught:
-        await service.delete_product(ACTOR, tenant_id, product.id)
+        await service.delete_product(ACTOR, tenant_id, product_id)
     assert caught.value.code == "product_in_use"
     await session.execute(
-        update(ProductItem).where(ProductItem.id == item.id).values(status="SOLD")
+        update(ProductItem).where(ProductItem.id == item_id).values(status="SOLD")
     )
     await session.commit()
-    await service.delete_product(ACTOR, tenant_id, product.id)
-    assert (await service.get_product(ACTOR, tenant_id, product.id)).is_deleted is True
+    await service.delete_product(ACTOR, tenant_id, product_id)
+    # the live read hides tombstones: the product is gone from the catalog
+    with pytest.raises(DomainError) as gone:
+        await service.get_product(ACTOR, tenant_id, product_id)
+    assert gone.value.code == "product_not_found"
+    tombstone = await service.products.get_by_id(product_id, include_deleted=True)
+    assert tombstone is not None and tombstone.is_deleted is True
 
 
 async def test_list_deleted_ignores_live_rows_beyond_the_cap(session: AsyncSession) -> None:

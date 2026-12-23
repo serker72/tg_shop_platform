@@ -639,7 +639,7 @@ async def test_mailing_subcategory_entry_is_new_message(
     assert not _only(bot, EditMessageText)
     assert not _only(bot, DeleteMessage)
     sent = _only(bot, SendMessage)
-    assert sent and "Товары" in sent[-1].text
+    assert sent and "Позиции" in sent[-1].text
     assert _has_button(sent[-1].reply_markup, "Товар 0")
     assert _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
     assert await _nav_cur(redis_client, seed.customer_id, "products") == back
@@ -1022,5 +1022,5 @@ async def test_mailing_products_back_from_photo_card_replaces_media_screen(
     assert not _only(bot, EditMessageText)
     assert [m.message_id for m in _only(bot, DeleteMessage)] == [79]
     sent = _only(bot, SendMessage)
-    assert sent and "Товары" in sent[-1].text
+    assert sent and "Позиции" in sent[-1].text
     assert _button_data(sent[-1].reply_markup, "Назад") == SF_MAILING_BACK_CALLBACK
