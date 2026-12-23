@@ -258,7 +258,7 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
 def _labels() -> dict[str, Any]:
     return {
         "btn_create": _("➕ Роль"),
-        "btn_bulk": _("Массовое назначение"),
+        "btn_bulk": _("👥 Массовое"),
         "btn_perms": _("🔑 Права роли"),
         "btn_rename": _("✏️ Имя"),
         "btn_save": _("💾 Сохранить"),

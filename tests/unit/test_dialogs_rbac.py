@@ -1009,8 +1009,8 @@ async def test_bulk_window_opens_from_card_with_back_button() -> None:
     role = make_role("Custom", "custom")
     env = Env(ROLES_ADMIN, roles=[role])
     await _open_card(env, "Custom \\(custom\\)")
-    assert "Массовое назначение" in env.buttons()
-    await env.press("Массовое назначение")
+    assert "👥 Массовое" in env.buttons()
+    await env.press("👥 Массовое")
     text = env.text()
     assert "Массовое назначение роли «Custom»" in text
     assert "Введите Telegram ID сотрудников через запятую или пробел." in text
@@ -1026,7 +1026,7 @@ async def test_bulk_assign_shows_counters_and_drops_stale_ones() -> None:
         applied=(501, 502), skipped=(503,)
     )
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Массовое назначение")
+    await env.press("👥 Массовое")
     await env.send("501, 502; 503")
     assert "Назначено: 2, пропущено: 1." in env.text()
     assert env.access.calls == [("assign_role_bulk", ACTOR, [501, 502, 503], role.id)]
@@ -1046,7 +1046,7 @@ async def test_bulk_assign_error_drops_previous_counters() -> None:
         applied=(501,), skipped=()
     )
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Массовое назначение")
+    await env.press("👥 Массовое")
     await env.send("501")
     assert "Назначено: 1, пропущено: 0." in env.text()
 
@@ -1065,7 +1065,7 @@ async def test_invalid_bulk_ids_drops_previous_counters() -> None:
         applied=(501, 502), skipped=(503,)
     )
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Массовое назначение")
+    await env.press("👥 Массовое")
     await env.send("501, 502, 503")
     assert "Назначено: 2, пропущено: 1." in env.text()
 
@@ -1084,7 +1084,7 @@ async def test_bulk_assign_all_skipped_shows_no_changes() -> None:
         applied=(), skipped=(501,)
     )
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Массовое назначение")
+    await env.press("👥 Массовое")
     await env.send("501")
     assert "Без изменений." in env.text()
     assert "Назначено: 0, пропущено: 1." in env.text()
@@ -1095,7 +1095,7 @@ async def test_invalid_bulk_ids_raise_an_alert_and_call_nothing() -> None:
     role = make_role("Custom", "custom")
     env = Env(ROLES_ADMIN, roles=[role])
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Массовое назначение")
+    await env.press("👥 Массовое")
     await env.send("501, +502")
     assert "Некорректный Telegram ID." in env.text()
     assert env.access.calls == []

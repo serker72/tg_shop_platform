@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 18:36+0300\n"
+"POT-Creation-Date: 2026-12-23 20:27+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -360,6 +360,9 @@ msgstr ""
 msgid ""
 "Введите Telegram ID сотрудника (число). Username подхватится при его "
 "первом /start."
+msgstr ""
+
+msgid "Введите Telegram ID сотрудников через запятую или пробел."
 msgstr ""
 
 msgid ""
@@ -986,6 +989,10 @@ msgstr ""
 msgid "Магазины: {count}"
 msgstr ""
 
+#, python-brace-format
+msgid "Массовое назначение роли «{name}»."
+msgstr ""
+
 msgid "Массовое редактирование размещений"
 msgstr ""
 
@@ -1065,6 +1072,13 @@ msgid "Название: от 1 до 128 символов."
 msgstr ""
 
 msgid "Назначение прокси"
+msgstr ""
+
+msgid "Назначено"
+msgstr ""
+
+#, python-brace-format
+msgid "Назначено: {applied}, пропущено: {skipped}."
 msgstr ""
 
 msgid "Настройки"
@@ -1906,6 +1920,9 @@ msgstr ""
 msgid "Прокси: {proxy}"
 msgstr ""
 
+msgid "Пропущено"
+msgstr ""
+
 #, python-brace-format
 msgid "Пропущено (уже размещено): {skipped}"
 msgstr ""
@@ -2151,6 +2168,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Слишком много неверных ответов. Попробуйте снова через {seconds} сек."
+msgstr ""
+
+msgid "Слишком много сотрудников: за один раз можно не более 100 Telegram ID."
 msgstr ""
 
 msgid "Смена валюты отклонена: заполните цены позиций в новой валюте."
@@ -2440,6 +2460,9 @@ msgid "Укажите название кнопки."
 msgstr ""
 
 msgid "Укажите причину (до 500 символов)."
+msgstr ""
+
+msgid "Укажите хотя бы один Telegram ID."
 msgstr ""
 
 msgid "Укажите хотя бы один корректный chat ID."
@@ -3238,6 +3261,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "👤 Сотрудник: {title}"
+msgstr ""
+
+msgid "👥 Массовое"
 msgstr ""
 
 #, python-brace-format
