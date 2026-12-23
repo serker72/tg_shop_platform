@@ -17,7 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Cancel, Column, SwitchTo
+from aiogram_dialog.widgets.kbd import Cancel, Group, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -142,7 +142,7 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
         nav_menu_row(
-            SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=UserbotPlatformSG.menu)
+            SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=UserbotPlatformSG.menu)
         ),
         state=state,
         parse_mode=ParseMode.HTML,
@@ -154,21 +154,22 @@ def userbot_platform_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("api_id")),
+                    Format(_("🔑 api_id")),
                     id="ubp_id",
                     state=UserbotPlatformSG.id_input,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("api_hash")),
+                    Format(_("🔐 api_hash")),
                     id="ubp_hash",
                     state=UserbotPlatformSG.hash_input,
                     when="can_edit",
                 ),
+                width=2,
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=UserbotPlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

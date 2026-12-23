@@ -17,9 +17,12 @@ from app.modules.catalog.service import CatalogService
 from app.modules.iam.admin_service import TenantAdminService
 from app.modules.iam.models import Tenant, TenantLogChannel, TenantSettings, User
 from app.modules.logging.audit import SqlAuditLogger
+from app.modules.system.service import SystemSettingsService
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker, outbox_messages
 from app.shared_kernel.infrastructure.tenant_log_events import (
     TENANT_LOG_QUEUE,
+    LogStream,
+    TenantLogEventType,
     TenantLogPublisher,
 )
 
@@ -180,8 +183,6 @@ async def test_public_entry_points_publish_their_events(
             catalog_tenant_id,
             name="Ключ",
             price_rub=Decimal("1"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("1"),
         )
         item = await items.upload_item(
             actor,
@@ -274,8 +275,6 @@ async def test_placement_sort_order_change_reaches_outbox(
             tenant_id,
             name="Товар",
             price_rub=Decimal("10"),
-            price_usd=Decimal("1"),
-            price_eur=Decimal("1"),
         )
         subcategory = await catalog.create_subcategory(actor, tenant_id, name="Подкатегория")
         placement = await catalog.create_placement(actor, tenant_id, product.id, subcategory.id)
@@ -295,3 +294,107 @@ async def test_placement_sort_order_change_reaches_outbox(
         assert change["payload"]["details"] == {"sort_order": 7}
     finally:
         await _purge(engine, rows)
+
+
+# --- fix-wave III, task 4: moderation switches (tests only, RED by design) -------------------
+
+
+class _SuperAllow(_Allow):
+    """Permission stub of a superuser (the global moderation switch is superuser only)."""
+
+    async def get_snapshot(self, actor: int) -> object:
+        return SimpleNamespace(is_superuser=True)
+
+
+class _Recorder(TenantLogPublisher):
+    """The REAL publisher over the REAL outbox, recording every ``publish`` call."""
+
+    def __init__(self, broker: Any) -> None:
+        super().__init__(broker)
+        self.calls: list[dict[str, Any]] = []
+
+    async def publish(self, session: Any, **kwargs: Any) -> bool:
+        self.calls.append(kwargs)
+        return await super().publish(session, **kwargs)
+
+
+async def test_shop_moderation_flag_switch_reaches_outbox(
+    engine: AsyncEngine, clean_db: AsyncEngine
+) -> None:
+    """Fix-wave III (4): the shop moderation flag switch writes ONE ``settings_change`` into the
+    REAL ``tenant.logs`` outbox; a repeated switch to the same state writes nothing."""
+    from contextlib import suppress
+
+    outbox = build_outbox_broker(engine)
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        tenant = Tenant(name="FW4 shop", slug=f"fw4-{uuid4().hex[:8]}")
+        owner = User(telegram_user_id=next(_IDS), telegram_user_name="owner", is_superuser=True)
+        session.add_all([tenant, owner])
+        await session.commit()
+        session.add(TenantLogChannel(tenant_id=tenant.id, stream="ops", chat_id=CHAT_ID))
+        await session.commit()
+        admin = TenantAdminService(
+            session,
+            _Allow(),  # type: ignore[arg-type]
+            tenant_log=TenantLogPublisher(outbox),
+        )
+        await admin.set_requires_moderation(owner.telegram_user_id, tenant.id, True)
+        with suppress(Exception):
+            await admin.set_requires_moderation(owner.telegram_user_id, tenant.id, True)
+    rows = await _tenant_events(engine, tenant.id)
+    try:
+        moderation = [
+            env
+            for _, env in rows
+            if env["type"] == "settings_change"
+            and "requires_moderation" in env["payload"].get("changes", {})
+        ]
+        assert len(moderation) == 1
+        event = moderation[0]
+        assert event["stream"] == "ops"
+        assert event["payload"]["changes"]["requires_moderation"] == {
+            "before": False,
+            "after": True,
+        }
+        assert event["payload"]["actor_display"] == "@owner"
+    finally:
+        await _purge(engine, rows)
+
+
+async def test_global_moderation_switch_reaches_every_active_shop(
+    engine: AsyncEngine, clean_db: AsyncEngine
+) -> None:
+    """Fix-wave III (4): the global moderation switch publishes ONE event per ACTIVE shop (with
+    an ``ops`` channel and without one); the REAL outbox keeps the shops with a channel."""
+    outbox = build_outbox_broker(engine)
+    rec = _Recorder(outbox)
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        with_channel = Tenant(name="FW4 A", slug=f"fw4a-{uuid4().hex[:8]}")
+        without_channel = Tenant(name="FW4 B", slug=f"fw4b-{uuid4().hex[:8]}")
+        inactive = Tenant(name="FW4 off", slug=f"fw4c-{uuid4().hex[:8]}", is_active=False)
+        owner = User(telegram_user_id=next(_IDS), telegram_user_name="owner", is_superuser=True)
+        session.add_all([with_channel, without_channel, inactive, owner])
+        await session.commit()
+        session.add(TenantLogChannel(tenant_id=with_channel.id, stream="ops", chat_id=CHAT_ID))
+        await session.commit()
+        service = SystemSettingsService(session, _SuperAllow(), tenant_log=rec)  # type: ignore[arg-type]
+        await service.set_global_requires_moderation(owner.telegram_user_id, True)
+    assert sorted(call["tenant_id"] for call in rec.calls) == sorted(
+        [with_channel.id, without_channel.id]
+    )
+    for call in rec.calls:
+        assert call["stream"] == LogStream.OPS
+        assert call["event_type"] is TenantLogEventType.SETTINGS_CHANGE
+        assert call["payload"]["changes"]["global_requires_moderation"]["after"] is True
+        assert call["payload"]["actor_display"] == "@owner"
+    rows = await _tenant_events(engine, with_channel.id)
+    try:
+        events = [
+            env
+            for _, env in rows
+            if "global_requires_moderation" in env["payload"].get("changes", {})
+        ]
+        assert len(events) == 1 and events[0]["type"] == "settings_change"
+    finally:
+        await _purge(engine, rows)
+    assert await _tenant_events(engine, without_channel.id) == []

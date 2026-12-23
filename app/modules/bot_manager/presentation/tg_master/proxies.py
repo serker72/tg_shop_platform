@@ -6,7 +6,7 @@ from hashlib import sha256
 from html import escape
 from typing import Any, cast
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import structlog
 from aiogram.enums import ParseMode
@@ -57,6 +57,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -183,11 +184,11 @@ def _details(proxy: ProxySummary) -> str:
 async def _labels(**_kwargs: Any) -> dict[str, str]:
     return {
         **nav_wizard_texts(),
-        "back": _("Назад"),
+        "back": _("⬅️ Назад"),
         "add": _("➕ Добавить прокси"),
         "edit": _("✏️ Изменить"),
-        "yes": _("Да"),
-        "no": _("Нет"),
+        "yes": _("✅ Да"),
+        "no": _("❌ Нет"),
     }
 
 
@@ -283,7 +284,6 @@ async def _arm(callback: CallbackQuery, widget: Any, manager: DialogManager, ite
         await callback.answer(_("Карточка прокси устарела. Повторите действие."), show_alert=True)
         return
     manager.dialog_data["pending"] = {
-        "token": uuid4().hex,
         "id": proxy.id.hex,
         "action": action,
         "status": proxy.status,
@@ -298,14 +298,14 @@ async def _confirmation(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     try:
         proxy = await _current(manager)
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "confirmation": []}
+        return {"text": compose(manager, _error(error)), "confirmed": False}
     if (
         not pending
         or pending["id"] != proxy.id.hex
         or pending["status"] != proxy.status
         or pending["updated_at"] != proxy.version.updated_at.isoformat()
     ):
-        return {"text": _("Карточка прокси устарела. Повторите действие."), "confirmation": []}
+        return {"text": _("Карточка прокси устарела. Повторите действие."), "confirmed": False}
     if pending["action"] == "ban":
         lines = [hbold(_("Заблокировать прокси?")), _summary_lines(proxy)]
         if proxy.bot_count:
@@ -314,17 +314,15 @@ async def _confirmation(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
         lines = [_("Вернуть прокси в активный пул?"), _details(proxy)]
     return {
         "text": compose(manager, *lines),
-        "confirmation": [(pending["token"], _("Да"))],
+        "yes": _("✅ Да"),
+        "confirmed": True,
     }
 
 
-async def _apply(
-    callback: CallbackQuery, widget: Any, manager: DialogManager, item_id: str
-) -> None:
+async def _apply(callback: CallbackQuery, widget: Any, manager: DialogManager) -> None:
     pending = manager.dialog_data.get("pending")
     if (
         not pending
-        or pending["token"] != item_id
         or pending["id"] != manager.dialog_data.get("proxy_id")
         or pending["action"] not in {"ban", "activate"}
     ):
@@ -452,7 +450,7 @@ async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, st
         limit = await _global_capacity(manager)
         text = _capacity_prompt(limit)
         if manager.dialog_data.get("purpose") == PROXY_PURPOSE_STORE_BOT:
-            use_global_capacity = _("Использовать {limit}").format(limit=limit)
+            use_global_capacity = _("🔢 Использовать {limit}").format(limit=limit)
     else:
         text = _(
             "Отправьте URL прокси:\n"
@@ -686,7 +684,7 @@ async def _edit_capacity_view(dialog_manager: DialogManager, **_kwargs: Any) -> 
     # The button follows the TARGET type of the edit draft (userbot -> store included);
     # the service still rejects changing a busy proxy or dropping below the live load.
     use_global = (
-        _("Использовать {limit}").format(limit=limit)
+        _("🔢 Использовать {limit}").format(limit=limit)
         if edit.get("purpose") == PROXY_PURPOSE_STORE_BOT
         else ""
     )
@@ -892,14 +890,11 @@ def proxies_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Select(
-                Format("{item[1]}"),
-                id="pc",
-                item_id_getter=lambda item: item[0],
-                items="confirmation",
-                on_click=_apply,
+            confirm_row(
+                Button(Format("{yes}"), id="pc", on_click=_apply, when="confirmed"),
+                ProxiesSG.card,
+                "card",
             ),
-            nav_menu_row(SwitchTo(Format("{no}"), id="card", state=ProxiesSG.card)),
             state=ProxiesSG.confirm,
             getter=_confirmation,
             parse_mode=ParseMode.HTML,

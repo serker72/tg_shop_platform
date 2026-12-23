@@ -76,6 +76,15 @@ from tests.unit.test_dialog_mailings import (
 pytestmark = pytest.mark.req("R-II.4")
 
 #: category c of discovery.md §3 minus staff.onboarding/onboarding_results (package 1-7).
+#: States of the «Удалённые» windows of the catalog (task 3, stage B); absent until then.
+_DELETED_WINDOW_STATES = (
+    "sections_deleted",
+    "categories_deleted",
+    "subcategories_deleted",
+    "products_deleted",
+)
+
+
 _C_STATES: dict[str, set[Any]] = {
     "tenants": {
         TenantsSG.deleted,
@@ -129,16 +138,26 @@ _C_STATES: dict[str, set[Any]] = {
         CatalogSG.product_rename,
         CatalogSG.product_description,
         CatalogSG.product_prices,
+        CatalogSG.product_price_currency,
         CatalogSG.product_media,
         CatalogSG.placements,
         CatalogSG.placement_card,
+        CatalogSG.placement_price_currency,
         CatalogSG.placement_prices,
         CatalogSG.placement_description,
         CatalogSG.placement_sort_order,
         CatalogSG.bulk,
+        CatalogSG.bulk_prices_currency,
         CatalogSG.bulk_prices,
         CatalogSG.placement_bulk,
+        CatalogSG.placement_bulk_prices_currency,
         CatalogSG.placement_bulk_prices,
+        # task 3: the windows of the soft-deleted records (declared by stage B)
+        *{
+            state
+            for state in (getattr(CatalogSG, name, None) for name in _DELETED_WINDOW_STATES)
+            if state is not None
+        },
     },
     "items": {ItemsSG.list, ItemsSG.pending, ItemsSG.card, ItemsSG.description},
     "billing": {
@@ -321,7 +340,7 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_134_windows() -> None:
+def test_matrix_total_is_142_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes."""
     total = 0
@@ -329,7 +348,7 @@ def test_matrix_total_is_134_windows() -> None:
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 134
+    assert total == 142
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------
@@ -361,11 +380,11 @@ async def test_menu_button_from_mailings_list_resets_stack() -> None:
     tenant = _tenant("Shop", "shop")
     service = _mail_service(tenant.id, buttons=[_button()], bots=[_bot_row()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
-    await _open_shop(env, "📨 Рассылки")
-    assert "В меню" in env.buttons()
+    await _open_shop(env, "📢 Рассылки")
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     assert "Магазины" in env.buttons()
-    assert "Мой часовой пояс" in env.buttons()
+    assert "Часовой пояс" in env.buttons()
     assert all(not c["dialog_data"] for c in _contexts(env))
 
 
@@ -378,7 +397,7 @@ async def test_menu_button_from_mailings_preview_cleans_and_resets() -> None:
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9001)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9001)
@@ -401,7 +420,7 @@ async def test_menu_button_preview_already_deleted_is_idempotent() -> None:
         message="Bad Request: message to delete not found",
     )
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")  # must not raise
     assert "Магазины" in env.buttons()
@@ -423,7 +442,7 @@ async def test_menu_button_double_cleanup_window_then_open_main_menu() -> None:
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9003)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")  # per-wizard cleanup AND run_reset_cleanups both fire
     assert bot.delete_message.await_count == 1  # second run sees an empty registry
@@ -433,7 +452,7 @@ async def test_menu_button_double_cleanup_window_then_open_main_menu() -> None:
 async def test_menu_button_absent_on_first_level_roots() -> None:
     env = Env(SUPER, users=[_user(ACTOR)])
     await env.start()
-    assert "В меню" not in env.buttons()  # MainMenu
+    assert "🏠 В меню" not in env.buttons()  # MainMenu
     for section in (
         "Магазины",
         "Персонал",
@@ -441,12 +460,12 @@ async def test_menu_button_absent_on_first_level_roots() -> None:
         "Настройки",
         "Логи",
         "Прокси",
-        "Внешние группы",
+        "Группы",
     ):
         if section not in env.buttons():
             continue
         await env.press(section)
-        assert "В меню" not in env.buttons(), section
+        assert "🏠 В меню" not in env.buttons(), section
         await env.press("Назад")
 
 
@@ -818,7 +837,7 @@ async def test_f20_payment_systems_button_opens_the_provider_choice() -> None:
     from app.shared_kernel.presentation.tg_master.tenant_card import tenant_card_action
 
     action = tenant_card_action("t_btcpay")  # the id stays as an alias (stable callback_data)
-    assert action is not None and action.label() == "💳 Платежные системы"
+    assert action is not None and action.label() == "💳 Оплата"
     manager = cast(Any, _Mgr())
     tenant_id = uuid4()
     await action.open(manager, tenant_id)
@@ -845,7 +864,8 @@ async def test_f20_provider_pick_opens_its_parameters(monkeypatch: pytest.Monkey
     manager.dialog_data["billing_provider"] = "btcpay"
     data = await billing.providers_getter(manager)
     assert data["can_edit"] is True and "BTCPay: включён" in data["text"]
-    assert data["prov_binance"] == "Binance" and data["prov_cryptobot"] == "CryptoBot"
+    # stage B (buttons-emoji): the agreed provider anchors.
+    assert data["prov_binance"] == "🟡 Binance" and data["prov_cryptobot"] == "💠 CryptoBot"
     await billing._pick_provider("binance")(None, None, manager)
     assert manager.dialog_data["billing_provider"] == "binance"
     assert manager.switched == [BillingSG.menu]

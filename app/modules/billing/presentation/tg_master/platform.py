@@ -15,7 +15,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Start, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Group, Start, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -60,7 +60,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         return {
             "text": _("Binance (платформа) не настроен. Заполните API key и API secret."),
             "can_edit": True,
-            "toggle": _("Включить"),
+            "toggle": _("▶️ Включить"),
         }
     lines = [
         _("Binance (платформа): {state}").format(
@@ -82,7 +82,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
         # shown once here and never leaks into a later window of this dialog.
         "text": compose(dialog_manager, "\n".join(lines)),
         "can_edit": True,
-        "toggle": _("Выключить") if row.is_enabled else _("Включить"),
+        "toggle": _("⏸ Выключить") if row.is_enabled else _("▶️ Включить"),
     }
 
 
@@ -172,7 +172,7 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
         nav_menu_row(
-            SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu)
+            SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu)
         ),
         state=state,
         parse_mode=ParseMode.HTML,
@@ -185,27 +185,27 @@ def binance_platform_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("API key")),
+                    Format(_("🔑 API key")),
                     id="bp_key",
                     state=BinancePlatformSG.key_input,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("API secret")),
+                    Format(_("🔐 API secret")),
                     id="bp_secret",
                     state=BinancePlatformSG.secret_input,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("Курс RUB")),
+                    Format(_("💱 Курс RUB")),
                     id="bp_rub",
                     state=BinancePlatformSG.rub_input,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("Курс EUR")),
+                    Format(_("💱 Курс EUR")),
                     id="bp_eur",
                     state=BinancePlatformSG.eur_input,
                     when="can_edit",
@@ -213,13 +213,14 @@ def binance_platform_dialog() -> Dialog:
                 Button(Format("{toggle}"), id="bp_toggle", on_click=on_toggle, when="can_edit"),
                 # IA menu A (F20): «Операции» is a top-level superuser section of the main menu.
                 Start(
-                    Format(_("Корректировка баланса")),
+                    Format(_("💳 Корректировка")),
                     id="bp_adj",
                     state=AdjustmentSG.tenants,
                     when="can_edit",
                 ),
+                width=2,
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=BinancePlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

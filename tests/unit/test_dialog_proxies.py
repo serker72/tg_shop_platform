@@ -156,7 +156,7 @@ async def test_open_proxy_dialog_hides_data_when_read_is_denied(
         service.get_proxy.side_effect = PermissionDeniedError("internal detail")
         await env.press("Заблокировать")
         service.get_proxy.assert_awaited_with(proxy.id, ACTOR)
-        assert "Да" not in env.buttons()
+        assert "✅ Да" not in env.buttons()
         service.ban.assert_not_awaited()
         # A denied callback also refreshes the window through its getter.
         assert "Заблокировать" not in env.buttons()
@@ -572,15 +572,16 @@ async def test_proxy_confirmation_cancel_and_old_nonce_cannot_apply(
             "бан: 02.01.2026 03:04 UTC",
         ]
     _assert_secret_is_hidden(env)
-    old = env._data("pc:")
+    old = env._data("\x1dpc")
     await env.press("Нет")
     assert button in env.buttons()
     service.ban.assert_not_awaited()
     service.activate.assert_not_awaited()
 
+    # «Да» is a plain Button: the callback carries no token, the fresh ``pending`` entry
+    # of the dialog data is the single source (a stale card is refused by ``_apply``).
     await env.press(button)
-    assert env._data("pc:") != old
-    await env.client.click(env.messages.last_message(), Forged(old))
+    assert env._data("\x1dpc") == old
     service.ban.assert_not_awaited()
     service.activate.assert_not_awaited()
     await env.press("Да")
@@ -594,7 +595,7 @@ async def test_proxy_confirmation_sends_original_version_after_concurrent_change
     env, service = await _open(proxy)
     await _open_card(env, proxy)
     await env.press("Заблокировать")
-    assert "Да" in env.buttons()
+    assert "✅ Да" in env.buttons()
     newer = replace(proxy.version, updated_at=_MOMENT + timedelta(seconds=1))
     changed = replace(proxy, version=newer)
     service.get_proxy.side_effect = None
@@ -1100,7 +1101,7 @@ async def test_legacy_add_label_back_uses_current_list_transition(
     env, service = await _open(proxy)
     await _open_add(env)
     _stored_proxy_context(env)["dialog_data"].pop("pool_purpose")
-    assert env.buttons() == ["Назад", "В меню"]
+    assert env.buttons() == ["⬅️ Назад", "🏠 В меню"]
     legacy_data = env._data("list").removesuffix("list") + "purpose_back"
     assert len(legacy_data.encode()) <= 64
     service.list_proxies.reset_mock()
@@ -1254,7 +1255,7 @@ async def test_old_pool_cancel_callback_closes_instead_of_showing_types(
     proxy: ProxySummary,
 ) -> None:
     env, service = await _open(proxy)
-    assert env.buttons().count("Назад") == 1
+    assert env.buttons().count("⬅️ Назад") == 1
     service.list_proxies.reset_mock()
     await env.forge("types", "types", "__cancel__")
     env.assert_html_heading("<b>Панель управления платформой</b>")
@@ -1364,3 +1365,19 @@ async def test_legacy_edit_capacity_preserves_version_and_changes_pool_only_on_s
         assert notice in env.text()
         await env.press("Назад")
         assert _stored_proxy_context(env)["state"] == "ProxiesSG:types"
+
+
+async def test_proxy_confirm_replayed_callback_does_not_apply_twice(
+    proxy: ProxySummary,
+) -> None:
+    """F4: after the first «Да» the ``pending`` entry is gone - a replayed confirm callback
+    (same data) is refused instead of applying the action a second time."""
+    env, service = await _open(proxy)
+    await _open_card(env, proxy)
+    await env.press("Заблокировать")
+    data = env._data("\x1dpc")
+    await env.client.click(env.messages.last_message(), Forged(data))
+    service.ban.assert_awaited_once()
+    await env.client.click(env.messages.last_message(), Forged(data))
+    service.ban.assert_awaited_once()
+    service.activate.assert_not_awaited()

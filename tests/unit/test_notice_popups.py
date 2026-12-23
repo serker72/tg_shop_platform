@@ -24,7 +24,7 @@ async def test_forged_card_button_of_a_deleted_shop_alerts() -> None:
     a modal alert."""
     shop = _tenant("Shop A", "shop-a", deleted=True)
     env, bot, _control = await _open_card(shop)
-    await env.press("Удалённые магазины")
+    await env.press("Удалённые")
     await env.press(f"{shop.name} ({shop.slug})")
     assert "Восстановить" in env.buttons() and "Лог-каналы" not in env.buttons()
     await env.forge("t_restore", "t_restore", "t_log_channels")
@@ -36,11 +36,11 @@ async def test_text_input_success_sends_nothing_and_buttons_toast() -> None:
     shop = cast(Any, _tenant("Shop A", "shop-a"))
     env, bot, control = await _open_card(shop)
     await env.press(f"{shop.name} ({shop.slug})")
-    await env.press("Переименовать")
+    await env.press("Имя")
     await env.send("Shop B")
     assert shop.name == "Shop B" and bot.popups == []  # a valid text input: no popup, no reply
     assert bot.replies == []
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press(r".*Магазин открыт", regex=True)  # a Select row: mutate -> a toast
     assert bot.popups == [("Готово.", False)] and "Готово." in env.text()
     await env.press("Назад")

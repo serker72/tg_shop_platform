@@ -92,7 +92,7 @@ async def test_menu_getter_shows_binance_without_credential_fields(wired: Any) -
         is_enabled=False, url=None, store_id=None, api_key=None, fee_percent=0.0
     )
     data = await billing_settings.menu_getter(manager)
-    assert data["key_label"] == "API-токен"
+    assert data["key_label"] == "🔑 API-токен"  # stage B (buttons-emoji): key anchor
     assert data["cred_fields"] is False and data["btcpay_fields"] is False
     assert "Binance" in data["text"] and "Ключи Binance" in data["text"]
 

@@ -36,6 +36,7 @@ __all__ = [
     "list_handler",
     "menu_button",
     "confirm_nav_row",
+    "confirm_row",
     "nav_menu_row",
     "nav_texts_getter",
     "nav_wizard_texts",
@@ -94,10 +95,11 @@ def bot_of(manager: Any) -> Any | None:
 def nav_wizard_texts() -> dict[str, str]:
     """Merge into the getter of every wizard window (dialog-level getter is enough)."""
     return {
-        "wiz_back": _("Назад"),
-        "wiz_list": _("В список"),
-        "wiz_menu": _("В меню"),
-        "btn_no": _("Нет"),
+        "wiz_back": _("⬅️ Назад"),
+        "wiz_list": _("📋 В список"),
+        "wiz_menu": _("🏠 В меню"),
+        "btn_no": _("❌ Нет"),
+        "btn_yes": _("✅ Да"),
     }
 
 
@@ -123,9 +125,31 @@ def nav_menu_row(back: Any = None) -> Row:
 
 
 def confirm_nav_row(no_state: Any, widget_id: str) -> Row:
-    """Bottom row ``[Нет][В меню]`` of a confirm window (F27): «Нет» returns to ``no_state``
-    and changes nothing; the second button is the shared «В меню». Last widget of the Window."""
+    """Bottom row ``[Нет][В меню]`` under a «Да» button of its own (legacy confirm windows):
+    «Нет» returns to ``no_state`` and changes nothing. Last widget of the Window."""
     return nav_menu_row(SwitchTo(Format("{btn_no}"), id=widget_id, state=no_state))
+
+
+def confirm_row(
+    yes_widget: Button,
+    no_state: Any,
+    widget_id: str = "no",
+    *,
+    no_widget: Button | None = None,
+) -> Row:
+    """The single confirm row ``[Да][Нет][В меню]`` of a confirm window.
+
+    ``yes_widget`` is the window's ready «Да» ``Button`` (its own id and handler are kept);
+    «Нет» is a ``SwitchTo`` with ``widget_id`` (the former id of the «Нет» button) to
+    ``no_state`` and changes nothing. ``no_widget`` replaces the ``SwitchTo`` when «Нет»
+    needs its own handler (e.g. a draft cleanup). Last widget of the Window.
+    """
+    no = (
+        no_widget
+        if no_widget is not None
+        else SwitchTo(Format("{btn_no}"), id=widget_id, state=no_state)
+    )
+    return Row(yes_widget, no, menu_button())
 
 
 def wizard_back(state: Any, *, id: str = "wiz_back") -> SwitchTo:

@@ -25,6 +25,7 @@ from dishka.integrations.aiogram import CONTAINER_NAME
 
 from app.core.i18n import gettext as _
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_wizard_texts
 
 __all__ = [
     "ALERT_LIMIT",
@@ -65,7 +66,7 @@ NOTICE_KEY: Final = "notice"
 LABEL_LIMIT: Final = 60
 
 #: Provider of ``DomainError.code`` -> localized text (evaluated per lookup).
-ErrorTexts = Callable[[], Mapping[str, str]]
+ErrorTexts = Callable[[], Mapping[str, str | Callable[..., str]]]
 
 _error_text_providers: list[ErrorTexts] = []
 _stale_cache_texts: dict[str, Callable[[], str]] = {}
@@ -105,13 +106,20 @@ async def resolve[T](manager: DialogManager, kind: type[T]) -> T:
 # --- texts ---------------------------------------------------------------------------------
 
 
-def error_text(code: str | None) -> str:
-    """Localized text of a ``DomainError.code``; an unknown code -> generic text + log."""
-    messages: dict[str, str] = {}
+def error_text(code: str | None, **details: object) -> str:
+    """Localized text of a ``DomainError.code``; an unknown code -> generic text + log.
+
+    ``details`` is the optional ``DomainError.details``: a provider may return a callable
+    that formats the text from them (``product_in_use`` names its blockers).
+    """
+    messages: dict[str, Any] = {}
     for provider in _error_text_providers:
         messages.update(provider())
     if code in messages:
-        return messages[code]
+        message: str | Callable[..., str] = messages[code]
+        if callable(message):
+            return str(message(**details))
+        return message
     if code is not None and code.startswith("invalid_"):
         return _("Некорректные данные.")
     _log.warning("master_bot_unknown_error_code", code=code)
@@ -290,14 +298,14 @@ def compose_heading(manager: DialogManager, title: str, *lines: str) -> str:
 
 
 def nav_texts() -> dict[str, Any]:
+    # «Да»/«Нет» have a single source: :func:`nav_wizard_texts` of the wizard navigation.
     return {
-        "btn_back": _("Назад"),
-        "btn_yes": _("Да"),
-        "btn_no": _("Нет"),
-        "btn_activate": _("Активировать"),
-        "btn_deactivate": _("Деактивировать"),
-        "btn_delete": _("Удалить"),
-        "btn_restore": _("Восстановить"),
+        **{k: v for k, v in nav_wizard_texts().items() if k in {"btn_yes", "btn_no"}},
+        "btn_back": _("⬅️ Назад"),
+        "btn_activate": _("▶️ Активировать"),
+        "btn_deactivate": _("⏸ Деактивировать"),
+        "btn_delete": _("🗑 Удалить"),
+        "btn_restore": _("♻️ Восстановить"),
     }
 
 
@@ -327,7 +335,8 @@ async def mutate[S, T](
         result = await call(service)
     except DomainError as error:
         _log.info("master_bot_action_rejected", code=error.code)
-        text = error_text(error.code)
+        # ``details`` (e.g. the blockers of ``product_in_use``) format the text, if any.
+        text = error_text(error.code, **error.details)
         set_notice(manager, text)
         if popup:
             await answer_alert(manager, text, alert=True)

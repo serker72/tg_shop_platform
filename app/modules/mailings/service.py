@@ -266,17 +266,23 @@ class MailingService:
         username = await self.session.scalar(
             select(User.telegram_user_name).where(User.telegram_user_id == actor)
         )
+        payload: dict[str, Any] = {
+            "mailing_id": str(mailing.id),
+            "title": _log_title(mailing),
+            "audience_count": mailing.total_recipients,
+            "actor_display": log_display(username=username, telegram_id=actor),
+        }
+        # Fix-wave III, task 4: the media of the mailing goes with the start event (the
+        # consumer attaches it); no media -> no keys, the bytes are read at delivery only.
+        if mailing.media_ref and mailing.media_type in MAILING_MEDIA_TYPES:
+            payload["media_ref"] = str(mailing.media_ref)
+            payload["media_type"] = str(mailing.media_type)
         await self._tenant_log.publish(
             self.session,
             tenant_id=mailing.tenant_id,
             stream=LogStream.OPS,
             event_type=TenantLogEventType.MAILING_STARTED,
-            payload={
-                "mailing_id": str(mailing.id),
-                "title": _log_title(mailing),
-                "audience_count": mailing.total_recipients,
-                "actor_display": log_display(username=username, telegram_id=actor),
-            },
+            payload=payload,
             idempotency_key=tenant_log_idempotency_key(
                 TenantLogEventType.MAILING_STARTED, mailing.id
             ),

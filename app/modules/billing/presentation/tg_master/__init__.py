@@ -26,7 +26,7 @@ async def _open_btcpay(manager: DialogManager, tenant_id: UUID) -> None:
 register_tenant_card_action(
     TenantCardAction(
         id="t_btcpay",
-        label=lambda: "💳 Платежные системы",
+        label=lambda: "💳 Оплата",
         order=20,
         permission=ACCOUNTING_MANAGE,
         open=_open_btcpay,

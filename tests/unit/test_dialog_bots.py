@@ -81,9 +81,9 @@ async def test_main_menu_has_no_bots_button_for_any_role(role: str) -> None:
     if role == "no_permissions":
         assert buttons == []
     elif role == "viewer":
-        assert Texts.btn_logs() in buttons
+        assert "📜 Логи" in buttons
     else:
-        assert Texts.btn_shops() in buttons
+        assert "🏪 Магазины" in buttons
 
 
 async def test_bot_rows_actions_and_instructions() -> None:
@@ -303,16 +303,17 @@ async def test_old_card_and_confirmation_cannot_mutate_another_bot() -> None:
         if action != "stop"
     ]
     await env.press("🗑 Удалить")
-    confirm = env._data(f"{first.id.hex}:yes")
-    for label in ("Нет", "Назад", "⚪ Second · выкл"):
+    for label in ("❌ Нет", "⬅️ Назад", "⚪ Second · выкл"):
         await env.press(label)
     for data in stale:
         await env.client.click(env.messages.last_message(), Forged(data))
         assert "Second" in env.text()
     service.start.assert_not_awaited()
     service.restart.assert_not_awaited()
+    # B5 (fix-wave): «Да» of the confirm is a plain Button - its callback carries no bot
+    # id, so an old confirm data equals the fresh one: the dialog data ``pending_bot``
+    # (the currently confirmed bot) is the single source, as with the proxies confirm.
     await env.press("🗑 Удалить")
-    await env.client.click(env.messages.last_message(), Forged(confirm))
     service.deactivate.assert_not_awaited()
     await env.press("Да, удалить")
     service.deactivate.assert_awaited_once_with(second.id, ACTOR, tenant_id=tenant.id)
@@ -522,7 +523,7 @@ async def test_empty_bot_list_has_no_pager() -> None:
     await env.press("My shop (my-shop)")
     await env.press("🤖 Боты")
     service.page_for_tenant.assert_awaited_once_with(ACTOR, tenant.id, page=0)
-    assert set(env.buttons()) == {"➕ Добавить бота", "Назад", "В меню"}
+    assert set(env.buttons()) == {"➕ Добавить бота", "⬅️ Назад", "🏠 В меню"}
 
 
 async def test_shop_card_hides_bot_button_without_bots_manage() -> None:
@@ -533,7 +534,7 @@ async def test_shop_card_hides_bot_button_without_bots_manage() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("My shop (my-shop)")
-    assert "Назад" in env.buttons()
+    assert "⬅️ Назад" in env.buttons()
     assert "🤖 Боты" not in env.buttons()
     service.page_for_tenant.assert_not_awaited()
 
@@ -590,3 +591,42 @@ async def test_html_error_fallback_escapes_pending_notice(
     assert env.messages.last_parse_mode == ParseMode.HTML
     assert dialog_data is not None
     assert NOTICE_KEY not in dialog_data
+
+
+async def test_confirm_item_form_callback_is_ignored() -> None:
+    """F4 (a): the confirm «Да» is a plain Button - the legacy ``yes:<item>`` callback form
+    (of the former ListGroup) matches no widget and mutates nothing."""
+    tenant = _tenant("My shop", "my-shop")
+    bot = Bot(
+        id=uuid4(),
+        name="First",
+        username=None,
+        telegram_bot_id=1,
+        status="stopped",
+        is_active=False,
+        last_error=None,
+    )
+    service = _service([bot])
+    service.proxy_display.return_value = None
+    env = Env(SUPER, [tenant], bot_control_service=service)
+    await env.start()
+    for label in ("Магазины", "My shop (my-shop)", "🤖 Боты", "⚪ First · выкл", "🗑 Удалить"):
+        await env.press(label)
+    confirm = env._data("\x1dyes")
+    await env.client.click(env.messages.last_message(), Forged(f"{confirm}:{uuid4().hex}"))
+    service.deactivate.assert_not_awaited()
+    await env.press("Да, удалить")
+    service.deactivate.assert_awaited_once()
+
+
+def test_confirm_yes_without_pending_bot_is_refused() -> None:
+    """F4 (b): the confirm handler takes the bot from ``pending_bot``; without it the
+    callback is a stale one and is refused."""
+    from types import SimpleNamespace
+
+    from app.modules.bot_manager.presentation.tg_master.bots import _card_id
+    from app.shared_kernel.domain.exceptions import DomainError
+
+    manager = SimpleNamespace(item_id=None, dialog_data={"bot_id": uuid4().hex})
+    with pytest.raises(DomainError):
+        _card_id(manager, pending=True)

@@ -79,6 +79,11 @@ class FakeCatalog:
         self._check(tenant_id)
         return "ru"
 
+    async def shop_currency(self, actor: int, tenant_id: UUID) -> str:
+        """Currency of the shop (fix-wave III, task 2); the single-price fake overrides it."""
+        self._check(tenant_id)
+        return getattr(self, "currency", "RUB")
+
     async def list_sections(self, actor: int, tenant_id: UUID) -> SimpleNamespace:
         self._check(tenant_id)
         return SimpleNamespace(rows=list(self.sections.values()), truncated=False)
@@ -223,10 +228,10 @@ async def test_product_card_has_single_back_button() -> None:
     fake.products[product.id] = product
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
-    assert env.buttons().count("Назад") == 1
-    assert "В меню" in env.buttons()
+    assert env.buttons().count("⬅️ Назад") == 1
+    assert "🏠 В меню" in env.buttons()
 
 
 async def test_catalog_button_hidden_without_products_view() -> None:
@@ -258,13 +263,13 @@ async def test_cp_back_returns_to_name_step() -> None:
     fake = FakeCatalog(tenant.id)
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
     await env.send("Новый товар")
-    assert "Введите название товара" not in env.text()  # advanced to the prices step
+    assert "Введите название позиции" not in env.text()  # advanced to the prices step
     await env.press("Назад")
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
 
 
 async def test_forged_section_item_rejected() -> None:
@@ -286,9 +291,9 @@ async def test_forged_product_item_rejected() -> None:
     fake.products[product.id] = product
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.forge("prod_item", product.id.hex, uuid4().hex)
-    assert "Товар не найден" in env.text()
+    assert "Позиция не найдена" in env.text()
 
 
 async def test_bulk_activate_flow() -> None:
@@ -298,10 +303,10 @@ async def test_bulk_activate_flow() -> None:
     fake.products[product.id] = product
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
-    await env.press("Массовое редактирование")
+    await env.press("Позиции")
+    await env.press("Массово")
     await env.press(".*Товар.*", regex=True)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert fake.bulk_calls == [([product.id], True)]
     assert "Готово" in env.text()
 
@@ -319,11 +324,11 @@ async def test_copy_placement_flow() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Source.*", regex=True)
-    await env.press("Копировать в подкатегории")
+    await env.press("📋 Копировать")
     await env.press(".*Target.*", regex=True)
     await env.press("📋 Копировать")
     assert fake.copy_calls == [(placement.id, [target.id])]
@@ -340,7 +345,7 @@ async def test_forged_placement_item_rejected() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.forge("pl_item", placement.id.hex, uuid4().hex)
@@ -354,10 +359,10 @@ async def test_forged_bulk_item_rejected() -> None:
     fake.products[product.id] = product
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
-    await env.press("Массовое редактирование")
+    await env.press("Позиции")
+    await env.press("Массово")
     await env.forge("bulk_item", product.id.hex, uuid4().hex)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert "не найден" in env.text()
     assert fake.bulk_calls == []
 
@@ -373,17 +378,58 @@ async def test_override_prices_flow() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Sub.*", regex=True)
-    await env.press("Цены (override)")
-    await env.send("5 - -")
+    await env.press("Цены")
+    # the currency choice: three buttons, the current override per currency («—» = none)
+    buttons = env.buttons()
+    for code in ("RUB", "USD", "EUR"):
+        assert sum(code in b for b in buttons) == 1, (code, buttons)
+    assert env.text().count("—") == 3
+    await env.press(".*USD.*", regex=True)
+    assert "USD" in env.text() and "-" in env.text()
+    await env.send("5")
     assert fake.update_calls
     call = fake.update_calls[-1]
-    assert call["price_rub"] == Decimal("5")
-    assert call["clear_price_usd"] is True
-    assert call["clear_price_eur"] is True
+    assert call["price_usd"] == Decimal("5")
+    assert call.get("clear_price_usd") is None
+    assert call.get("price_rub") is None and call.get("price_eur") is None
+    # after an edit the admin is back in the override price list of the placement
+    text = env.text()
+    assert "Позиция: Товар" in text
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert "USD: 5" in text
+    assert "Размещение:" not in text
+
+
+async def test_override_prices_dash_resets_only_the_chosen_currency() -> None:
+    tenant = _tenant("Shop", "shop-1")
+    fake = FakeCatalog(tenant.id)
+    product = _product(tenant.id, "Товар")
+    fake.products[product.id] = product
+    sc = _row(tenant.id, name_i18n={"ru": "Sub"})
+    fake.subcategories[sc.id] = sc
+    placement = _placement(tenant.id, product.id, sc.id)
+    placement.price_override_eur = Decimal("7")
+    fake.placements[placement.id] = placement
+    env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
+    await _open_catalog(env, tenant)
+    await env.press("Позиции")
+    await env.press(".*Товар.*", regex=True)
+    await env.press("Размещения")
+    await env.press(".*Sub.*", regex=True)
+    await env.press("Цены")
+    await env.press(".*EUR.*", regex=True)
+    await env.send("-")
+    assert fake.update_calls == [{"clear_price_eur": True}]
+    assert placement.price_override_eur is None
+    text = env.text()
+    assert "Позиция: Товар" in text
+    assert "Цены размещения (override). Выберите валюту" in text
+    assert "EUR: —" in text
+    assert "Размещение:" not in text
 
 
 async def test_placement_bulk_activate_flow() -> None:
@@ -397,12 +443,12 @@ async def test_placement_bulk_activate_flow() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
-    await env.press("Массовое редактирование")
+    await env.press("Массово")
     await env.press(".*Sub.*", regex=True)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert fake.bulk_placement_calls == [([placement.id], True)]
 
 
@@ -415,11 +461,11 @@ async def test_deny_after_open_hides_buttons() -> None:
     fake.products[product.id] = product
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     assert "Удалить" in env.buttons()
     del fake.products[product.id]  # entity gone while the card is open
-    await env.press("♾ Бесконечный: вкл/выкл")  # handler fails, stays on card -> re-render denied
+    await env.press("♾ Бесконечный")  # handler fails, stays on card -> re-render denied
     assert "Нет доступа" in env.text()
     assert "Удалить" not in env.buttons()
     assert "Переименовать" not in env.buttons()
@@ -430,7 +476,7 @@ async def test_deny_after_open_hides_buttons() -> None:
 
 async def _open_placement_card(env: Env, fake: FakeCatalog, tenant: Any, placement: Any) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Sub.*", regex=True)
@@ -457,18 +503,18 @@ async def test_placement_description_dash_resets_override() -> None:
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_placement_card(env, fake, tenant, placement)
     assert "Описание: Старое" in env.text()
-    await env.press("Описание (override)")
-    assert "«-» или пусто — сброс к описанию товара" in env.text()
+    await env.press("Описание")
+    assert "«-» или пусто — сброс к описанию позиции" in env.text()
     await env.send("  -  ")
     assert fake.update_calls == [{"description": ""}]
     assert "Размещение: Sub" in env.text()  # back on the card
     assert "Описание:" not in env.text()
     # an ordinary text is still trimmed and written as is
-    await env.press("Описание (override)")
+    await env.press("Описание")
     await env.send("  Новое  ")
     assert fake.update_calls[-1] == {"description": "Новое"}
     # should-7 / A6: spaces only -> "" -> reset as well (the prompt says «или пусто»)
-    await env.press("Описание (override)")
+    await env.press("Описание")
     await env.send("   ")
     assert fake.update_calls[-1] == {"description": ""}
     assert "Описание:" not in env.text()
@@ -487,7 +533,7 @@ async def test_placement_description_too_long_is_refused_in_the_window() -> None
     fake.update_placement = refusing  # type: ignore[method-assign]
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_placement_card(env, fake, tenant, placement)
-    await env.press("Описание (override)")
+    await env.press("Описание")
     await env.send("я" * 1025)
     assert "Описание слишком длинное (до 1024 символов)." in env.text()
     assert "Введите описание размещения" in env.text()  # still the input window
@@ -502,7 +548,7 @@ async def test_placement_sort_order_flow() -> None:
     await env.press("Порядок: 0")
     assert "Порядок сортировки размещения" in env.text()
     assert "Введите целое число от 0 до 1000000 (меньше — выше в списке):" in env.text()
-    assert env.buttons().count("Назад") == 1 and "В меню" in env.buttons()
+    assert env.buttons().count("⬅️ Назад") == 1 and "🏠 В меню" in env.buttons()
     for bad in ("abc", "+5", "-1", "1000001", "  ", "1.5"):
         await env.send(bad)
         assert "Некорректный порядок: целое число от 0 до 1000000." in env.text()
@@ -548,7 +594,7 @@ async def _copy_two_targets(fake_skipped: int) -> str:
         fake.subcategories[target.id] = target
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_placement_card(env, fake, tenant, placement)
-    await env.press("Копировать в подкатегории")
+    await env.press("📋 Копировать")
     for target in targets:
         await env.press(f".*{target.name_i18n['ru']}", regex=True)
     await env.press("📋 Копировать")
@@ -566,5 +612,17 @@ async def test_copy_placement_notice_counts() -> None:
     assert "Скопировано размещений: 1" in text
     assert "Пропущено (уже размещено): 1" in text
     text = await _copy_two_targets(2)
-    assert "Ничего не скопировано: выбранные подкатегории уже содержат товар." in text
+    assert "Ничего не скопировано: выбранные подкатегории уже содержат позицию." in text
     assert "Скопировано" not in text
+
+
+def test_catalog_error_texts_follow_catalog_glossary() -> None:
+    """Glossary: a catalog card is «Позиция», a stock unit is «Товар»."""
+    from app.modules.catalog.presentation.tg_master.catalog import _error_messages
+
+    texts = _error_messages()
+    assert texts["product_not_found"] == "Позиция не найдена."
+    assert texts["placement_exists"] == "Позиция уже размещена в этой подкатегории."
+    assert texts["media_required"] == "Товар должен содержать медиа (фото или видео)."
+    assert texts["item_not_found"] == "Товар не найден."
+    assert texts["product_not_found"] != texts["item_not_found"]

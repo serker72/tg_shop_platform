@@ -17,7 +17,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, StartMode, Window
 from aiogram_dialog.api.internal import CONTEXT_KEY
-from aiogram_dialog.widgets.kbd import Button, Column
+from aiogram_dialog.widgets.kbd import Button, Group, Row
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -87,6 +87,8 @@ MENU_PERMISSIONS: Final = frozenset(s for slugs in SECTION_PERMISSIONS.values() 
 _SHOP_SECTIONS: Final = frozenset({"shops"})
 #: Sections gated by ``is_superuser`` only (the server-side gate of the Binance dialogs).
 _SUPERUSER_SECTIONS: Final = frozenset({"ops"})
+#: Regular (non-superuser) sections in registry order: all but the last go two per row.
+_GRID_SECTIONS: Final = tuple(s for s in SECTION_PERMISSIONS if s not in _SUPERUSER_SECTIONS)
 #: Sections that already have a dialog (the rest answer "in progress").
 _SECTION_DIALOGS: Final[dict[str, State]] = {
     "shops": TenantsSG.list,
@@ -124,15 +126,15 @@ async def main_menu_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict
     data: dict[str, Any] = {f"can_{k}": v for k, v in visible_sections(snapshot).items()}
     data.update(
         title=hbold(Texts.main_menu_title()),
-        btn_shops=Texts.btn_shops(),
-        btn_staff=Texts.btn_staff(),
-        btn_roles=Texts.btn_roles(),
-        btn_settings=Texts.btn_settings(),
-        btn_logs=Texts.btn_logs(),
-        btn_proxies=_("Прокси"),
-        btn_userbot=_("Внешние группы"),
-        btn_ops=_("Операции"),
-        btn_timezone=_("Мой часовой пояс"),
+        btn_shops=_("🏪 Магазины"),
+        btn_staff=_("👥 Сотрудники"),
+        btn_roles=_("🔑 Роли"),
+        btn_settings=_("⚙️ Настройки"),
+        btn_logs=_("📜 Логи"),
+        btn_proxies=_("🌐 Прокси"),
+        btn_userbot=_("🌍 Группы"),
+        btn_ops=_("💱 Операции"),
+        btn_timezone=_("🕐 Часовой пояс"),
         can_timezone=has_panel_access(snapshot),
     )
     return data
@@ -168,8 +170,21 @@ def build_main_menu_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{title}"),
-            Column(
-                *(_button(section) for section in SECTION_PERMISSIONS),
+            # Sections: two per row; the LAST regular section, the superuser-only sections
+            # and the timezone button share one row (short labels), so the menu of a
+            # superuser has no row of a single button. Source of sections: the
+            # ``SECTION_PERMISSIONS`` registry (no hardcoded list here).
+            Group(
+                *(_button(section) for section in _GRID_SECTIONS[:-1]),
+                width=2,
+            ),
+            Row(
+                _button(_GRID_SECTIONS[-1]),
+                *(
+                    _button(section)
+                    for section in SECTION_PERMISSIONS
+                    if section in _SUPERUSER_SECTIONS
+                ),
                 Button(
                     Format("{btn_timezone}"),
                     id="my_tz",

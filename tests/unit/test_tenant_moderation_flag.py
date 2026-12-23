@@ -19,7 +19,8 @@ ACTOR = 880
 
 def make_service(*, current: bool = False) -> tuple[TenantAdminService, SimpleNamespace]:
     service = TenantAdminService.__new__(TenantAdminService)
-    tenant = SimpleNamespace(id=uuid4(), requires_moderation=current)
+    # The real tenant row always has a name (fix-wave III, task 4: ``shop_name`` of the log).
+    tenant = SimpleNamespace(id=uuid4(), name="Shop", requires_moderation=current)
     service._session = AsyncMock()
     service._authorize = AsyncMock()  # type: ignore[method-assign]
     service._live_tenant = AsyncMock(return_value=tenant)  # type: ignore[method-assign]

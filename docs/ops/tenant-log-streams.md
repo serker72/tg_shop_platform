@@ -15,6 +15,18 @@
 | `catalog` — «Каталог» | `catalog_change` (вкл/выкл, создание, правка…), `stock_upload` (единиц, медиа), `stock_item_change` (одобрение/отклонение/правка/архив) |
 | `ops` — «Операции» | `settings_change`, `role_change`, `staff_change`, `balance_adjustment`, `mailing_started`, `mailing_finished` |
 
+### События `settings_change` о модерации
+
+- Локальный флаг модерации магазина (`tenant.requires_moderation`) — одно событие по магазиу,
+  флаг которого переключили; повторная установка того же значения — без события.
+- Глобальный флаг (`global_requires_moderation`) — по одному событию на каждый **активный**
+  (не удалённый) магазин; `changes.global_requires_moderation = {before, after}`,
+  `actor_display` — кто переключил, `shop_name` — имя магазина события. Активных магазинов нет —
+  событий нет.
+- Ошибка записи событий (outbox недоступен и т. п.) не показывается администратору: транзакция
+  событий откатывается, пишется warning `global_moderation_log_failed` (actor, enabled, error);
+  настройка считается сохранённой.
+
 В событии `topup` для Binance `txid` — заявленный клиентом on-chain txid (`Payment.external_id` после `submit_txid`); плейсхолдер `pending:<id>` в лог не попадает.
 
 Настройка — таблица `tenant_log_channels` (одна строка на `(tenant_id, stream)`: `chat_id`,
@@ -120,6 +132,14 @@ transient-ошибка возникла уже после commit, повтор �
   (`reason=telegram_api_error`).
 - Медиа стока отсутствует в MinIO (`StorageObjectNotFoundError`) → warning `tenant_log_media_missing`,
   текст отправляется без этого файла (остальные файлы альбома — как есть).
+- **Медиа рассылки** (`mailing_started` с `media_ref`/`media_type`: `photo` / `video` / `animation` /
+  `document` — каждый через свой метод бота; текст — подписью, если он ≤ 1024 UTF-16-единиц):
+  файл читается из MinIO целиком, поэтому один файл ограничен 20 МБ
+  (`TENANT_LOG_MEDIA_MAX_BYTES` — защита памяти `bot_worker`): больше — warning
+  `tenant_log_media_too_large` и текст без медиа; отсутствует — `tenant_log_media_missing`;
+  любая другая ошибка хранилища (таймаут, недоступность — не `StorageObjectNotFoundError`) —
+  warning `tenant_log_media_unavailable` и текст без медиа. Событие при этом не падает и не идёт
+  в DLQ. Старые события без ключей медиа хранилище не читают.
 - **Окно shutdown**: если процесс останавливается между commit авто-выключения канала и личным
   сообщением админам — уведомление не досылается (повтор видит уже выключенный канал → ACK);
   состояние канала видно в карточке магазина → «Лог-каналы». То же окно при transient-ошибке на
@@ -181,6 +201,7 @@ structlog-события (`bot_worker`): `tenant_log_sent` (info; message_id, tr
 `tenant_log_skipped_disabled` (info; бывший debug не проходил root-уровень INFO и не
 доходил до Loki — task-06), `tenant_log_skipped_no_token` (warning, раз/час),
 `tenant_log_skipped_misconfigured_token` (warning, раз/час), `tenant_log_media_missing` (warning),
+`tenant_log_media_too_large` (warning; size, limit), `tenant_log_media_unavailable` (warning; error),
 `tenant_log_retry_after_wait` (info), `tenant_log_requeue_transient` (warning; backoff),
 `tenant_log_dead_letter` (error; message_id, traceparent),
 `tenant_log_channel_disabled` (error; reason, changed, holders), `tenant_log_admin_notify_failed`

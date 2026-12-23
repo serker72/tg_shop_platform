@@ -29,8 +29,8 @@ from tests.unit.test_dialog_catalog import (
 
 pytestmark = pytest.mark.req("R-III.1")
 
-_ROW = {"Назад", "В список", "В меню"}
-_FIRST = {"Назад", "В меню"}
+_ROW = {"⬅️ Назад", "📋 В список", "🏠 В меню"}
+_FIRST = {"⬅️ Назад", "🏠 В меню"}
 
 
 def _catalog_data(env: Env) -> dict[str, Any]:
@@ -82,30 +82,30 @@ async def test_section_form_edit_back_returns_to_card() -> None:
     await _open_catalog(env, tenant)
     await env.press("Разделы")
     await env.press(".*Раздел.*", regex=True)
-    await env.press(".*ереименовать.*", regex=True)
+    await env.press(".*Имя.*", regex=True)
     assert "Новое название раздела" in env.text()
     assert _ROW <= set(env.buttons())
     await env.press("Назад")
     assert "Новое название раздела" not in env.text()  # back on the card, not the list
-    assert any("ереименовать" in b for b in env.buttons())  # card action present
+    assert any("Имя" in b for b in env.buttons())  # card action present
 
 
 async def test_product_name_first_step_row() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
     buttons = set(env.buttons())
-    assert _FIRST <= buttons and "В список" not in buttons
+    assert _FIRST <= buttons and "📋 В список" not in buttons
 
 
 async def test_product_name_back_cleans_draft() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
     await env.press("Назад")  # prices -> name: the draft is kept
@@ -119,20 +119,20 @@ async def test_product_prices_row_and_back_to_name() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
-    assert "Введите название товара" not in env.text()
+    assert "Введите название позиции" not in env.text()
     assert _ROW <= set(env.buttons())
     await env.press("Назад")
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
 
 
 async def test_product_prices_list_cleanup() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
     await env.press("В список")
@@ -154,7 +154,7 @@ async def test_product_prices_menu_cleanup(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(cat, "_cleanup_create", spy)
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
     await env.press("В меню")
@@ -171,13 +171,13 @@ async def test_placement_pick_first_step_row() -> None:
     fake.subcategories[sc.id] = sc
     env = _env(tenant, fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press("➕ Разместить")
     assert "Выберите подкатегорию" in env.text()
     buttons = set(env.buttons())
-    assert _FIRST <= buttons and "В список" not in buttons
+    assert _FIRST <= buttons and "📋 В список" not in buttons
     await env.press("Назад")
     assert "Выберите подкатегорию" not in env.text()
 
@@ -195,15 +195,15 @@ async def test_placement_copy_row_and_back_to_card() -> None:
     fake.placements[placement.id] = placement
     env = _env(tenant, fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Source.*", regex=True)
-    await env.press("Копировать в подкатегории")
+    await env.press("📋 Копировать")
     assert _ROW <= set(env.buttons())
     await env.press("Назад")
     assert "Отметьте подкатегории" not in env.text()  # back on the placement card
-    assert "Копировать в подкатегории" in env.buttons()  # card action present
+    assert "📋 Копировать" in env.buttons()  # card action present
 
 
 async def test_start_items_preview_uses_single_registry_hook() -> None:
@@ -225,7 +225,7 @@ async def test_cleanup_keeps_navigation_ids() -> None:
     fake.products[product.id] = product
     env = _env(tenant, fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press("➕ Разместить")
@@ -243,7 +243,7 @@ async def test_section_edit_list_pops_edit_flag() -> None:
     await _open_catalog(env, tenant)
     await env.press("Разделы")
     await env.press(".*Раздел.*", regex=True)
-    await env.press(".*ереименовать.*", regex=True)
+    await env.press(".*Имя.*", regex=True)
     assert "edit_section" in _catalog_data(env)
     await env.press("В список")
     assert "edit_section" not in _catalog_data(env)
@@ -263,11 +263,11 @@ async def test_placement_copy_list_cleans_copy_ids() -> None:
     fake.placements[placement.id] = placement
     env = _env(tenant, fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Source.*", regex=True)
-    await env.press("Копировать в подкатегории")
+    await env.press("📋 Копировать")
     await env.press(".*Target.*", regex=True)  # toggle -> copy_ids draft
     assert "copy_ids" in _catalog_data(env)
     await env.press("В список")
@@ -278,12 +278,12 @@ async def test_product_create_reentry_after_cleanup_is_fresh() -> None:
     tenant = _tenant("Shop", "shop-1")
     env = _env(tenant, FakeCatalog(tenant.id))
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
     await env.press("В список")
     await env.press("➕ Добавить")
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
     assert "new_name" not in _catalog_data(env)
 
 
@@ -317,6 +317,6 @@ async def test_items_upload_row() -> None:
     await env.press("➕ Загрузить")
     assert "Отправьте фото или видео" in env.text()
     buttons = set(env.buttons())
-    assert {"Назад", "В меню"} <= buttons and "В список" not in buttons
+    assert {"⬅️ Назад", "🏠 В меню"} <= buttons and "📋 В список" not in buttons
     await env.press("Назад")
     assert "Отправьте фото или видео" not in env.text()

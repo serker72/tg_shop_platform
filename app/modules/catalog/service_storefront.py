@@ -7,9 +7,13 @@ store (``tenant_settings.is_store_open=False``) hides the whole catalog. Effecti
 placement price/description = override if set, else the product base value; texts are
 always resolved through :func:`get_localized` (client language -> shop default ->
 first available). Prices are returned in the shop currency
-(``tenant_settings.currency``). Availability: finite products count live published
-``AVAILABLE`` units; an unlimited product is purchasable iff at least one such unit
-exists (the delivery mechanics themselves are task-08).
+(``tenant_settings.currency``). Availability (fix-wave III task 3): a product is
+visible iff it has at least one live published ``AVAILABLE`` unit of its shop — the
+same predicate on every level; an unlimited product is no exception (it stays visible
+after purchases because its unit is not moved to SOLD). A product without such a
+unit is hidden from the lists together with its empty ancestors (subcategory,
+category, section) and its card is not opened; the master-bot catalog lists are not
+affected.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import DEFAULT_LOCALE
@@ -134,6 +138,60 @@ def _live(model: Any, tenant_id: UUID) -> tuple[Any, ...]:
     )
 
 
+def _live_unit(tenant_id: UUID) -> tuple[Any, ...]:
+    """A purchasable unit: live, published, ``AVAILABLE`` and of the product's shop."""
+    return (
+        ProductItem.tenant_id == tenant_id,
+        ProductItem.is_active.is_(True),
+        ProductItem.is_deleted.is_(False),
+        ProductItem.is_published.is_(True),
+        ProductItem.status == "AVAILABLE",
+    )
+
+
+def _has_units(tenant_id: UUID) -> Any:
+    """The storefront availability predicate: the product owns a purchasable unit.
+
+    Correlated to ``Product`` of the enclosing statement; ``EXISTS`` never
+    duplicates the enclosing row (no JOIN fan-out).
+    """
+    return exists(
+        select(ProductItem.id).where(ProductItem.product_id == Product.id, *_live_unit(tenant_id))
+    )
+
+
+def _priced(placement: Any, product: Any, currency: str) -> Any:
+    """Effective price in the shop currency (override ?? base) is set."""
+    suffix = currency.lower()
+    return func.coalesce(
+        getattr(placement, f"price_override_{suffix}"), getattr(product, f"price_{suffix}")
+    ).is_not(None)
+
+
+def _visible_placements(tenant_id: UUID, currency: str) -> Any:
+    """SELECT of the placements visible in the storefront: live chain placement ->
+    product -> subcategory plus the availability predicate. Callers tie the placement to
+    its ancestor (an ``EXISTS`` over this select hides empty ancestors).
+    """
+    return (
+        select(ProductPlacement.id)
+        .join(Product, Product.id == ProductPlacement.product_id)
+        .join(Subcategory, Subcategory.id == ProductPlacement.subcategory_id)
+        .where(
+            *_live(ProductPlacement, tenant_id),
+            *_live(Product, tenant_id),
+            *_live(Subcategory, tenant_id),
+            _has_units(tenant_id),
+            _priced(ProductPlacement, Product, currency),
+        )
+    )
+
+
+def _has_visible_placement(tenant_id: UUID, currency: str, ancestor: Any, link: Any) -> Any:
+    """``EXISTS`` of a visible placement under ``ancestor`` (correlated to it)."""
+    return exists(_visible_placements(tenant_id, currency).where(link).correlate(ancestor))
+
+
 class StorefrontService:
     """Tenant-scoped storefront reads; ``None`` means the gate is closed / not found."""
 
@@ -200,7 +258,31 @@ class StorefrontService:
             return None
         stmt = (
             select(Section.id, Section.name_i18n)
-            .where(*_live(Section, tenant_id))
+            .where(
+                *_live(Section, tenant_id),
+                # fix-wave III task 3: a section without a visible product is hidden.
+                _has_visible_placement(
+                    tenant_id,
+                    ctx.currency,
+                    Section,
+                    exists(
+                        select(Category.id)
+                        .join(
+                            CategorySubcategory,
+                            CategorySubcategory.subcategory_id == ProductPlacement.subcategory_id,
+                        )
+                        .where(
+                            *_live(Category, tenant_id),
+                            CategorySubcategory.tenant_id == tenant_id,
+                            CategorySubcategory.category_id == Category.id,
+                            Category.section_id == Section.id,
+                        )
+                        # the ancestor IS correlated too: without it ``sections`` lands in
+                        # the inner FROM and the predicate stops depending on the outer row
+                        .correlate(ProductPlacement, Section)
+                    ),
+                ),
+            )
             .order_by(Section.sort_order, Section.created_at, Section.id)
         )
         rows, current, pages, total = await self._paginate(stmt, page=page, per_page=per_page)
@@ -222,10 +304,31 @@ class StorefrontService:
         ctx = await self.context(tenant_id)
         if ctx is None:
             return None
-        # A dead/foreign parent hides the whole screen (``None`` -> «Недоступно.»),
-        # an empty live section legitimately renders the empty list instead.
+        # A dead/foreign/hidden parent (no visible product below it) hides the whole
+        # screen (``None`` -> «Недоступно.»): a section always has a category to show.
+        visible_section = _has_visible_placement(
+            tenant_id,
+            ctx.currency,
+            Section,
+            exists(
+                select(Category.id)
+                .join(
+                    CategorySubcategory,
+                    CategorySubcategory.subcategory_id == ProductPlacement.subcategory_id,
+                )
+                .where(
+                    *_live(Category, tenant_id),
+                    CategorySubcategory.tenant_id == tenant_id,
+                    CategorySubcategory.category_id == Category.id,
+                    Category.section_id == Section.id,
+                )
+                .correlate(ProductPlacement, Section)
+            ),
+        )
         parent = await self._session.scalar(
-            select(Section.id).where(*_live(Section, tenant_id), Section.id == section_id)
+            select(Section.id).where(
+                *_live(Section, tenant_id), Section.id == section_id, visible_section
+            )
         )
         if parent is None:
             return None
@@ -236,6 +339,19 @@ class StorefrontService:
                 *_live(Category, tenant_id),
                 *_live(Section, tenant_id),
                 Category.section_id == section_id,
+                # fix-wave III task 3: a category without a visible product is hidden.
+                _has_visible_placement(
+                    tenant_id,
+                    ctx.currency,
+                    Category,
+                    exists(
+                        select(CategorySubcategory.category_id).where(
+                            CategorySubcategory.tenant_id == tenant_id,
+                            CategorySubcategory.subcategory_id == ProductPlacement.subcategory_id,
+                            CategorySubcategory.category_id == Category.id,
+                        )
+                    ).correlate(ProductPlacement, Category),
+                ),
             )
             .order_by(Category.sort_order, Category.created_at, Category.id)
         )
@@ -258,8 +374,22 @@ class StorefrontService:
         ctx = await self.context(tenant_id)
         if ctx is None:
             return None
+        visible_category = _has_visible_placement(
+            tenant_id,
+            ctx.currency,
+            Category,
+            exists(
+                select(CategorySubcategory.category_id).where(
+                    CategorySubcategory.tenant_id == tenant_id,
+                    CategorySubcategory.subcategory_id == ProductPlacement.subcategory_id,
+                    CategorySubcategory.category_id == Category.id,
+                )
+            ).correlate(ProductPlacement, Category),
+        )
         parent = await self._session.scalar(
-            select(Category.id).where(*_live(Category, tenant_id), Category.id == category_id)
+            select(Category.id).where(
+                *_live(Category, tenant_id), Category.id == category_id, visible_category
+            )
         )
         if parent is None:
             return None
@@ -272,6 +402,14 @@ class StorefrontService:
                 *_live(Category, tenant_id),
                 CategorySubcategory.tenant_id == tenant_id,
                 CategorySubcategory.category_id == category_id,
+                # fix-wave III task 3: a subcategory without a visible product is hidden
+                # (shown once under each of its categories, the EXISTS cannot duplicate).
+                _has_visible_placement(
+                    tenant_id,
+                    ctx.currency,
+                    Subcategory,
+                    ProductPlacement.subcategory_id == Subcategory.id,
+                ),
             )
             .order_by(Subcategory.sort_order, Subcategory.created_at, Subcategory.id)
         )
@@ -294,9 +432,14 @@ class StorefrontService:
         ctx = await self.context(tenant_id)
         if ctx is None:
             return None
+        visible_subcategory = _has_visible_placement(
+            tenant_id, ctx.currency, Subcategory, ProductPlacement.subcategory_id == Subcategory.id
+        )
         parent = await self._session.scalar(
             select(Subcategory.id).where(
-                *_live(Subcategory, tenant_id), Subcategory.id == subcategory_id
+                *_live(Subcategory, tenant_id),
+                Subcategory.id == subcategory_id,
+                visible_subcategory,
             )
         )
         if parent is None:
@@ -320,6 +463,9 @@ class StorefrontService:
                 *_live(Product, tenant_id),
                 *_live(Subcategory, tenant_id),
                 ProductPlacement.subcategory_id == subcategory_id,
+                # fix-wave III task 3: a product without a purchasable unit is hidden.
+                _has_units(tenant_id),
+                _priced(ProductPlacement, Product, ctx.currency),
             )
             .order_by(ProductPlacement.sort_order, ProductPlacement.created_at, ProductPlacement.id)
         )
@@ -336,7 +482,10 @@ class StorefrontService:
         return CatalogPage(entries=entries, page=current, pages=pages, total=total)
 
     async def get_card(self, tenant_id: UUID, placement_id: UUID, lang: str) -> ProductCard | None:
-        """Effective card of a live placement; availability counts live published units."""
+        """Effective card of a live placement with a purchasable unit; ``None`` hides it.
+
+        Availability counts live published units (the same predicate as the lists).
+        """
         ctx = await self.context(tenant_id)
         if ctx is None:
             return None
@@ -365,6 +514,8 @@ class StorefrontService:
                     *_live(ProductPlacement, tenant_id),
                     *_live(Product, tenant_id),
                     *_live(Subcategory, tenant_id),
+                    _has_units(tenant_id),
+                    _priced(ProductPlacement, Product, ctx.currency),
                 )
             )
         ).one_or_none()
@@ -404,7 +555,8 @@ class StorefrontService:
         """Card of the FIRST live placement of a product (task-10 ``sf:mp:`` entry).
 
         The placement is resolved at press time in the ``list_products`` order
-        (sort_order, created_at, id); no live placement -> ``None`` («Недоступно»).
+        (sort_order, created_at, id) among the visible ones; none -> ``None``
+        («Недоступно»).
         """
         ctx = await self.context(tenant_id)
         if ctx is None:
@@ -418,6 +570,8 @@ class StorefrontService:
                 *_live(Product, tenant_id),
                 *_live(Subcategory, tenant_id),
                 ProductPlacement.product_id == product_id,
+                _has_units(tenant_id),
+                _priced(ProductPlacement, Product, ctx.currency),
             )
             .order_by(ProductPlacement.sort_order, ProductPlacement.created_at, ProductPlacement.id)
             .limit(1)

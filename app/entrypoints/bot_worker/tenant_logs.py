@@ -87,6 +87,7 @@ from app.modules.iam.models import Language, Role, Tenant, TenantSettings, User,
 from app.modules.iam.permissions import ROLE_ADMIN, TENANTS_MANAGE
 from app.modules.iam.service import PermissionService
 from app.shared_kernel.domain.storage import (
+    StorageError,
     StorageObjectNotFoundError,
     StorageService,
     StorageUnavailableError,
@@ -124,6 +125,7 @@ __all__ = [
     "build_plan",
     "declare_tenant_log_topology",
     "load_media",
+    "load_mailing_media",
     "parse_envelope",
     "register_tenant_log_consumer",
     "render_event",
@@ -153,6 +155,9 @@ RETRY_AFTER_SINGLE_WAIT: Final = 120
 RETRY_AFTER_TOTAL_WAIT: Final = 15 * 60
 #: ``sendMediaGroup`` accepts 2..10 items; extra keys of an event are ignored.
 MEDIA_MAX: Final = 10
+#: Cap of ONE mailing media file of a ``mailing_started`` log event (bot-worker memory
+#: guard, ``BOT_WORKER_MEM_LIMIT``): a bigger file is a warning, the text goes without it.
+TENANT_LOG_MEDIA_MAX_BYTES: Final = 20 * 1024 * 1024
 #: ``LOG_BOT_TOKEN`` empty: one warning per process per hour, every message is ACKed.
 NO_TOKEN_WARNING_INTERVAL: Final = 3600.0
 #: aiogram raises ``TelegramBadRequest`` with such descriptions for a lost chat / topic.
@@ -349,6 +354,17 @@ def _time_line(gettext: Callable[[str], str], occurred_at: datetime, timezone_id
     return gettext("🕐 {time}").format(time=rendered)
 
 
+def _moderation_switch(changes: Any) -> tuple[str, bool] | None:
+    """``(field, enabled)`` of a moderation switch payload, ``None`` for any other change."""
+    if not isinstance(changes, Mapping) or len(changes) != 1:
+        return None
+    field, change = next(iter(changes.items()))
+    if field not in _MODERATION_FIELDS or not isinstance(change, Mapping):
+        return None
+    after = change.get("after")
+    return (str(field), bool(after)) if isinstance(after, bool) else None
+
+
 def _settings_labels(gettext: Callable[[str], str]) -> dict[str, str]:
     return {
         "is_store_open": gettext("Магазин открыт"),
@@ -361,7 +377,15 @@ def _settings_labels(gettext: Callable[[str], str]) -> dict[str, str]:
         "support_chat_id": gettext("Чат поддержки"),
         "news_chat_id": gettext("Канал новостей"),
         "currency": gettext("Валюта"),
+        # Fix-wave III, task 4: the moderation switches.
+        "requires_moderation": gettext("Модерация магазина"),
+        "global_requires_moderation": gettext("Глобальная модерация"),
     }
+
+
+#: A ``settings_change`` made of exactly ONE of these keys is rendered as a moderation
+#: switch sentence (fix-wave III, task 4) instead of the generic "settings changed" block.
+_MODERATION_FIELDS: Final = ("requires_moderation", "global_requires_moderation")
 
 
 def _detail_labels(gettext: Callable[[str], str]) -> dict[str, str]:
@@ -457,8 +481,8 @@ def _catalog_entities(gettext: Callable[[str], str]) -> dict[str, str]:
         "section": gettext("Раздел"),
         "category": gettext("Категория"),
         "subcategory": gettext("Подкатегория"),
-        "product": gettext("Товар"),
-        "product_placement": gettext("Размещение товара"),
+        "product": gettext("Позиция"),
+        "product_placement": gettext("Размещение позиции"),
     }
 
 
@@ -517,7 +541,7 @@ def render_event(
                     payload.get("customer_display") or payload.get("customer_id"), gettext
                 )
             ),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title") or payload.get("product_id"), gettext)
             ),
             gettext("🔢 Количество: {quantity}").format(
@@ -569,9 +593,35 @@ def render_event(
             ),
         ]
     elif event_type is TenantLogEventType.SETTINGS_CHANGE:
+        changes = payload.get("changes")
+        moderation = _moderation_switch(changes)
+        if moderation is not None:
+            # Fix-wave III, task 4: "moderation of the shop switched" (+ shop, author).
+            field, enabled = moderation
+            if field == "global_requires_moderation":
+                header = (
+                    gettext("🛡 Модерация всех магазинов включена")
+                    if enabled
+                    else gettext("🛡 Модерация всех магазинов выключена")
+                )
+            else:
+                header = (
+                    gettext("🛡 Модерация магазина включена")
+                    if enabled
+                    else gettext("🛡 Модерация магазина выключена")
+                )
+            lines.append(header)
+            if payload.get("shop_name"):
+                lines.append(
+                    gettext("📦 Магазин: {name}").format(
+                        name=_value(payload.get("shop_name"), gettext)
+                    )
+                )
+            lines += _actor_line(payload, gettext)
+            lines.append(_time_line(gettext, occurred_at, timezone_id))
+            return "\n".join(lines)
         lines.append(gettext("⚙️ Изменение настроек магазина"))
         labels = _settings_labels(gettext)
-        changes = payload.get("changes")
         for field, change in changes.items() if isinstance(changes, Mapping) else []:
             before = change.get("before") if isinstance(change, Mapping) else None
             after = change.get("after") if isinstance(change, Mapping) else change
@@ -641,10 +691,12 @@ def render_event(
         media_keys = payload.get("media_keys") or []
         lines += [
             gettext("📥 Загрузка стока"),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title"), gettext)
             ),
-            gettext("🔢 Единиц: {count}").format(count=_value(payload.get("items_count"), gettext)),
+            gettext("🔢 Товаров: {count}").format(
+                count=_value(payload.get("items_count"), gettext)
+            ),
             gettext("📎 Медиа: {count}").format(
                 count=len(media_keys) if isinstance(media_keys, list) else 0
             ),
@@ -652,12 +704,12 @@ def render_event(
         lines += _actor_line(payload, gettext)
     elif event_type is TenantLogEventType.STOCK_ITEM_CHANGE:
         lines += [
-            gettext("🏷 Позиция стока: {action}").format(
+            gettext("🏷 Сток: {action}").format(
                 action=_action_label(
                     str(payload.get("action", "")), _stock_actions(gettext), gettext
                 )
             ),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title"), gettext)
             ),
         ]
@@ -703,10 +755,25 @@ def stream_title(stream: LogStream, gettext: Callable[[str], str]) -> str:
 
 @dataclass(slots=True)
 class Media:
-    """One stock media file re-read from the storage (``file_id`` of another bot is invalid)."""
+    """One file re-read from the storage (``file_id`` of another bot is invalid).
 
-    kind: str  # ``photo`` | ``video``
+    ``kind``: ``photo`` | ``video`` (stock media, by extension) or ``animation`` |
+    ``document`` (mailing media, by the explicit ``media_type`` of the event).
+    """
+
+    kind: str
     file: BufferedInputFile
+
+
+#: ``Media.kind`` -> bot method of a single media file (``send_captioned``).
+_MEDIA_SENDERS: Final[Mapping[str, str]] = {
+    "photo": "send_photo",
+    "video": "send_video",
+    "animation": "send_animation",
+    "document": "send_document",
+}
+#: ``media_type`` values of a mailing the log channel can attach (``text`` has no file).
+_MAILING_MEDIA_KINDS: Final = frozenset({"photo", "video", "animation", "document"})
 
 
 @dataclass(slots=True)
@@ -738,6 +805,47 @@ async def load_media(storage: StorageService, keys: Any, **context: Any) -> list
             )
         )
     return media
+
+
+async def load_mailing_media(
+    storage: StorageService, payload: Mapping[str, Any], **context: Any
+) -> list[Media]:
+    """Fix-wave III, task 4: the media of a ``mailing_started`` event.
+
+    The bytes are read from the storage INSIDE the stream lock (B1); an unreadable file is a
+    ``tenant_log_media_missing`` warning (D5) and the text goes without it. A file over
+    :data:`TENANT_LOG_MEDIA_MAX_BYTES` (``tenant_log_media_too_large``) and any other storage
+    error, a timeout included (``tenant_log_media_unavailable``), are warnings too: the
+    text is sent without the media. Old payloads without the media keys never touch the
+    storage.
+    """
+    key, kind = payload.get("media_ref"), payload.get("media_type")
+    if not isinstance(key, str) or not key or kind not in _MAILING_MEDIA_KINDS:
+        return []
+    try:
+        data = await storage.get(key)
+    except StorageObjectNotFoundError:
+        _log.warning("tenant_log_media_missing", key=key, **context)
+        return []
+    except StorageError as error:
+        # Bot-worker memory guard: a slow / failed storage read must not fail the event.
+        _log.warning("tenant_log_media_unavailable", key=key, error=str(error), **context)
+        return []
+    if len(data) > TENANT_LOG_MEDIA_MAX_BYTES:
+        _log.warning(
+            "tenant_log_media_too_large",
+            key=key,
+            size=len(data),
+            limit=TENANT_LOG_MEDIA_MAX_BYTES,
+            **context,
+        )
+        return []
+    return [
+        Media(
+            kind=str(kind),
+            file=BufferedInputFile(data, filename=key.rsplit("/", 1)[-1]),
+        )
+    ]
 
 
 def build_plan(text: str, media: list[Media]) -> Plan:
@@ -933,11 +1041,8 @@ def register_tenant_log_consumer(
         caption = plan.caption
         first = plan.media[0]
         if len(plan.media) == 1:
-            if first.kind == "video":
-                return bot.send_video(
-                    chat_id, first.file, caption=caption, message_thread_id=thread_id
-                )
-            return bot.send_photo(chat_id, first.file, caption=caption, message_thread_id=thread_id)
+            sender = getattr(bot, _MEDIA_SENDERS[first.kind])
+            return sender(chat_id, first.file, caption=caption, message_thread_id=thread_id)
         inputs = [
             (
                 InputMediaPhoto(media=item.file, caption=caption if index == 0 else None)
@@ -990,6 +1095,9 @@ def register_tenant_log_consumer(
             try:
                 if envelope.event_type is TenantLogEventType.STOCK_UPLOAD:
                     media = await load_media(storage, envelope.payload.get("media_keys"), **context)
+                elif envelope.event_type is TenantLogEventType.MAILING_STARTED:
+                    # Fix-wave III, task 4: the mailing media rides with the start event.
+                    media = await load_mailing_media(storage, envelope.payload, **context)
                 plan = build_plan(text, media)
                 try:
                     if plan.caption is not None:

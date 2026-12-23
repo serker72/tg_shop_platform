@@ -21,7 +21,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Group, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -809,31 +809,41 @@ async def result_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
 
 def binance_ops_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
-    back = SwitchTo(Format(_("Назад")), id="bo_back", state=BinanceOpsSG.menu)
+    back = SwitchTo(Format(_("⬅️ Назад")), id="bo_back", state=BinanceOpsSG.menu)
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("Вывод")), id="bo_w", state=BinanceOpsSG.withdraw_coin, when="can_edit"
+                    Format(_("💸 Вывод")),
+                    id="bo_w",
+                    state=BinanceOpsSG.withdraw_coin,
+                    when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("Redeem")), id="bo_r", state=BinanceOpsSG.redeem_list, when="can_edit"
+                    Format(_("🔁 Redeem")),
+                    id="bo_r",
+                    state=BinanceOpsSG.redeem_list,
+                    when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("Convert")),
+                    Format(_("🔄 Convert")),
                     id="bo_c",
                     state=BinanceOpsSG.convert_coin,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("Балансы")), id="bo_b", state=BinanceOpsSG.balances, when="can_edit"
+                    Format(_("💰 Балансы")), id="bo_b", state=BinanceOpsSG.balances, when="can_edit"
                 ),
                 SwitchTo(
-                    Format(_("Allowlist")), id="bo_a", state=BinanceOpsSG.allowlist, when="can_edit"
+                    Format(_("📋 Allowlist")),
+                    id="bo_a",
+                    state=BinanceOpsSG.allowlist,
+                    when="can_edit",
                 ),
+                width=2,
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=BinanceOpsSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
@@ -849,7 +859,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             SwitchTo(
-                Format(_("Добавить адрес")),
+                Format(_("➕ Адрес")),
                 id="bo_al_add",
                 state=BinanceOpsSG.allowlist_input,
                 when="can_edit",
@@ -868,7 +878,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_al_card_back", state=BinanceOpsSG.allowlist)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_al_card_back", state=BinanceOpsSG.allowlist)
             ),
             state=BinanceOpsSG.allowlist_entry,
             parse_mode=ParseMode.HTML,
@@ -878,7 +888,7 @@ def binance_ops_dialog() -> Dialog:
             Format(_("Формат: COIN NETWORK ADDRESS LABEL [TAG]")),
             TextInput(id="bo_al_in", type_factory=str, on_success=on_allowlist_add),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist)
             ),
             state=BinanceOpsSG.allowlist_input,
             parse_mode=ParseMode.HTML,
@@ -924,7 +934,7 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(
-                Format(_("Подтвердить вывод")),
+                Format(_("✅ Вывести")),
                 id="bo_w_ok",
                 on_click=on_withdraw_confirm,
                 when="can_edit",
@@ -945,7 +955,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             Button(
-                Format(_("Redeem все позиции")),
+                Format(_("🔁 Redeem все")),
                 id="bo_r_all",
                 on_click=on_redeem_all,
                 when="can_edit",
@@ -958,7 +968,7 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(
-                Format(_("Подтвердить redeem")),
+                Format(_("✅ Подтвердить")),
                 id="bo_r_ok",
                 on_click=on_redeem_confirm,
                 when="can_edit",
@@ -977,7 +987,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list)
             ),
             state=BinanceOpsSG.redeem_all_confirm,
             parse_mode=ParseMode.HTML,
@@ -1010,10 +1020,16 @@ def binance_ops_dialog() -> Dialog:
             Format("{text}"),
             Row(
                 Button(
-                    Format(_("→ USDT")), id="bo_c_usdt", on_click=on_convert_usdt, when="can_edit"
+                    Format(_("💱 → USDT")),
+                    id="bo_c_usdt",
+                    on_click=on_convert_usdt,
+                    when="can_edit",
                 ),
                 Button(
-                    Format(_("→ USDC")), id="bo_c_usdc", on_click=on_convert_usdc, when="can_edit"
+                    Format(_("💱 → USDC")),
+                    id="bo_c_usdc",
+                    on_click=on_convert_usdc,
+                    when="can_edit",
                 ),
             ),
             nav_menu_row(back),
@@ -1031,19 +1047,19 @@ def binance_ops_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(
-                Format(_("Статус операции")),
+                Format(_("ℹ️ Статус")),
                 id="bo_status",
                 on_click=on_status_refresh,
                 when="can_status",
             ),
             Button(
-                Format(_("Повторить вывод")),
+                Format(_("🔄 Повторить")),
                 id="bo_retry",
                 on_click=on_retry_withdraw,
                 when="can_retry",
             ),
             Button(
-                Format(_("Переподхватить вывод (re-claim)")),
+                Format(_("🔁 Re-claim вывода")),
                 id="bo_reclaim",
                 on_click=on_reclaim_withdraw,
                 when="can_reclaim",

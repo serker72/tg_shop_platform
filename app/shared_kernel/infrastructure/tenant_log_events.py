@@ -18,10 +18,12 @@ Queue :data:`TENANT_LOG_QUEUE` (durable, DLQ :data:`TENANT_LOG_DLQ_QUEUE`), rela
 * ``catalog``: ``catalog_change`` {action, entity_type, entity_id, entity_title, details,
   actor_display}; ``stock_upload`` {product_id, product_title, items_count, media_keys (<=10),
   actor_display}; ``stock_item_change`` {action, item_id, product_title, actor_display, details}
-* ``ops``: ``settings_change`` {changes, actor_display}; ``role_change`` {action, entity_type,
+* ``ops``: ``settings_change`` {changes, actor_display, shop_name?}; ``role_change``
+  {action, entity_type,
   entity_title, details, actor_display}; ``staff_change`` {action, staff_display, details,
   actor_display}; ``balance_adjustment`` {customer_id, customer_display, amount, currency,
-  reason, new_balance, reference}; ``mailing_started`` {mailing_id, title, audience_count?};
+  reason, new_balance, reference}; ``mailing_started`` {mailing_id, title, audience_count?,
+  media_ref?, media_type? (photo|video|animation|document - fix-wave III, task 4)};
   ``mailing_finished`` {mailing_id, title, sent, failed, blocked, status}
 
 Not yet implemented features (referrals, promos, reviews, support, withdrawals, giveaways) add

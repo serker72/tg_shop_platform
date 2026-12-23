@@ -27,18 +27,31 @@ class CatalogSG(StatesGroup):
     product_rename = State()
     product_description = State()
     product_prices = State()
+    #: Currency choice before the one-price input (fix-wave III, task 2).
+    product_price_currency = State()
     product_media = State()
     placements = State()
     placement_pick = State()
     placement_card = State()
+    #: Currency choice before the one override price (fix-wave III, task 2).
+    placement_price_currency = State()
     placement_prices = State()
     placement_description = State()
     placement_sort_order = State()
     placement_copy = State()
     placement_bulk = State()
+    #: Currency choice before the one-price bulk override input (fix-wave III, task 2).
+    placement_bulk_prices_currency = State()
     placement_bulk_prices = State()
     bulk = State()
+    #: Currency choice before the one-price bulk input (fix-wave III, task 2).
+    bulk_prices_currency = State()
     bulk_prices = State()
+    # task 3: the windows of the soft-deleted records (restore, no permanent deletion)
+    sections_deleted = State()
+    categories_deleted = State()
+    subcategories_deleted = State()
+    products_deleted = State()
 
 
 class ItemsSG(StatesGroup):
