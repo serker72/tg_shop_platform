@@ -160,7 +160,7 @@
 | Проверка | Результат |
 |---|---|
 | unit-тесты | 4190 passed |
-| integration-тесты | 988 passed; новые тесты каталога (soft-delete/restore) добавлены, прогон — при следующей приёмке |
+| integration-тесты | 994 passed, 0 failed (прогон на bugfix/milestone-3, включены новые тесты мягкого удаления/восстановления каталога) |
 | `format-check`, `lint`, `i18n-check` | без замечаний |
 
 Документация обновлена: [docs/ops/master-bot-catalog.md](../ops/master-bot-catalog.md),
