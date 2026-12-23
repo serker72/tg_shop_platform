@@ -1059,8 +1059,7 @@ class CatalogService:
                     ProductItem.status == "AVAILABLE",
                 )
             )
-            if count:
-                raise DomainError("Product has items on sale", code="product_in_use")
+            items_on_sale = int(count or 0)
             count = await self.session.scalar(
                 select(func.count())
                 .select_from(ProductPlacement)
@@ -1069,8 +1068,14 @@ class CatalogService:
                     ProductPlacement.is_deleted.is_(False),
                 )
             )
-            if count:
-                raise DomainError("Product has placements", code="product_in_use")
+            placements = int(count or 0)
+            # Both counters are collected BEFORE the decision: the alert names each blocker.
+            if items_on_sale or placements:
+                raise DomainError(
+                    "Product has items on sale or placements",
+                    code="product_in_use",
+                    details={"items_on_sale": items_on_sale, "placements": placements},
+                )
             await self.products.soft_delete(product)
             await self._audit(
                 actor, tenant_id, "product_change", "product", product.id, {"deleted": True}

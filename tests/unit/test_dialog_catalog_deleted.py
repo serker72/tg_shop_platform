@@ -294,7 +294,7 @@ _BLOCKED_DELETE = (
         ("Позиции", ".*Товар.*"),
         "product",
         "product_in_use",
-        "У позиции есть товары в продаже или размещения",
+        "Невозможно удалить позицию:",
     ),
 )
 
@@ -352,8 +352,16 @@ def test_in_use_error_texts_follow_the_spec() -> None:
     assert error_text("category_in_use") == (
         "В категории есть подкатегории или размещения — сначала перенесите или удалите их."
     )
-    assert error_text("product_in_use") == (
-        "У позиции есть товары в продаже или размещения — сначала удалите их."
+    # The service formats the alert from the counters of ``DomainError.details``.
+    assert error_text("product_in_use", items_on_sale=2, placements=0) == (
+        "Невозможно удалить позицию: • товаров в продаже: 2 Сначала снимите товары."
+    )
+    assert error_text("product_in_use", items_on_sale=0, placements=3) == (
+        "Невозможно удалить позицию: • активных размещений: 3 Сначала удалите размещения."
+    )
+    assert error_text("product_in_use", items_on_sale=1, placements=2) == (
+        "Невозможно удалить позицию: • товаров в продаже: 1 • активных размещений: 2 "
+        "Сначала снимите товары и удалите размещения."
     )
 
 
@@ -382,3 +390,38 @@ async def test_deleted_window_keeps_the_denied_text() -> None:
     await _open_deleted_sections(env, tenant)
     assert "Нет доступа" in env.text()
     assert [label for row in env.button_rows() for label in row if "Старый" in label] == []
+
+
+# --- product_in_use: the FULL path keeps the counter lines -----------------------------------
+
+
+async def test_product_in_use_alert_keeps_counter_lines_through_mutate() -> None:
+    """``on_product_delete`` -> ``mutate`` -> alert: the counters of ``DomainError.details``
+    must reach the text (regression: ``mutate`` used to call ``error_text(code)`` without
+    them, so the «• …» lines were lost)."""
+    tenant = _tenant("Shop", "shop-1")
+    fake = DeletedCatalog(tenant.id)
+    bot = PopupRecorderBot()
+    product = _product(tenant.id, "Товар 1")
+    fake.products[product.id] = product
+    fake.env = env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake, bot=bot)
+    await _open_catalog(env, tenant)
+    await env.press("Позиции")
+    await env.press(".*Товар 1.*", regex=True)
+
+    async def refused(actor: int, tenant_id: UUID, product_id: UUID) -> None:
+        raise DomainError(
+            "In use",
+            code="product_in_use",
+            details={"items_on_sale": 1, "placements": 2},
+        )
+
+    fake.delete_product = refused  # type: ignore[method-assign]
+    await env.press("🗑 Удалить")
+    text, alert = bot.popups[-1]
+    assert alert is True
+    assert text == (
+        "Невозможно удалить позицию: • товаров в продаже: 1 • активных размещений: 2 "
+        "Сначала снимите товары и удалите размещения."
+    )
+    assert product.is_deleted is False

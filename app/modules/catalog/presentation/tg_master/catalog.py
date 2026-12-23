@@ -11,6 +11,7 @@ in the shop default language; writes go to that key only (service).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
 from decimal import Decimal
 from functools import partial
@@ -114,7 +115,26 @@ async def _service(manager: DialogManager) -> CatalogService:
     return await resolve(manager, CatalogService)
 
 
-def _error_messages() -> dict[str, str]:
+def _product_in_use_text(*, items_on_sale: int = 0, placements: int = 0, **_extra: object) -> str:
+    """Alert of a refused deletion: the title, a «; »-separated counter per blocker, then
+    what to do first. ONE plain line on purpose: a callback popup is single-line
+    (:func:`alert_text`, the BF2 convention), the same text is the notice of the window."""
+    lines = [_("Невозможно удалить позицию:")]
+    if items_on_sale:
+        lines.append(_("• товаров в продаже: {n}").format(n=items_on_sale))
+    if placements:
+        lines.append(_("• активных размещений: {n}").format(n=placements))
+    if items_on_sale and placements:
+        hint = _("снимите товары и удалите размещения")
+    elif items_on_sale:
+        hint = _("снимите товары")
+    else:
+        hint = _("удалите размещения")
+    lines.append(_("Сначала {action}.").format(action=hint))
+    return " ".join(lines)
+
+
+def _error_messages() -> dict[str, str | Callable[..., str]]:
     return {
         "tenant_not_found": _("Магазин не найден."),
         "tenant_inactive": _("Магазин доступен только для просмотра."),
@@ -129,7 +149,7 @@ def _error_messages() -> dict[str, str]:
         "category_in_use": _(
             "В категории есть подкатегории или размещения — сначала перенесите или удалите их."
         ),
-        "product_in_use": _("У позиции есть товары в продаже или размещения — сначала удалите их."),
+        "product_in_use": _product_in_use_text,
         "placement_exists": _("Позиция уже размещена в этой подкатегории."),
         "nothing_selected": _("Ничего не выбрано."),
         "nothing_to_change": _("Нечего менять: не указана ни одна цена."),

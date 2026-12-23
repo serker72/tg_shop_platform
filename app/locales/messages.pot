@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 17:41+0300\n"
+"POT-Creation-Date: 2026-12-23 18:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1156,6 +1156,9 @@ msgstr ""
 msgid "Неверный формат токена."
 msgstr ""
 
+msgid "Невозможно удалить позицию:"
+msgstr ""
+
 msgid "Недостаточно прав для этого действия."
 msgstr ""
 
@@ -2156,6 +2159,10 @@ msgstr ""
 msgid "Смена назначения занятого прокси запрещена."
 msgstr ""
 
+#, python-brace-format
+msgid "Сначала {action}."
+msgstr ""
+
 msgid "Сначала выберите раздел."
 msgstr ""
 
@@ -2370,9 +2377,6 @@ msgstr ""
 msgid ""
 "Три потока событий магазина доставляются сервис-ботом логов в ваши чаты. "
 "Нажмите на поток, чтобы настроить канал."
-msgstr ""
-
-msgid "У позиции есть товары в продаже или размещения — сначала удалите их."
 msgstr ""
 
 msgid "Уведомления"
@@ -2846,6 +2850,12 @@ msgstr ""
 msgid "смена slug"
 msgstr ""
 
+msgid "снимите товары"
+msgstr ""
+
+msgid "снимите товары и удалите размещения"
+msgstr ""
+
 msgid "снятие модератора"
 msgstr ""
 
@@ -2859,6 +2869,9 @@ msgid "удаление"
 msgstr ""
 
 msgid "удаление переопределения"
+msgstr ""
+
+msgid "удалите размещения"
 msgstr ""
 
 msgid "удалён"
@@ -2876,6 +2889,14 @@ msgstr ""
 
 #, python-brace-format
 msgid "• {field}: {value}"
+msgstr ""
+
+#, python-brace-format
+msgid "• активных размещений: {n}"
+msgstr ""
+
+#, python-brace-format
+msgid "• товаров в продаже: {n}"
 msgstr ""
 
 #, python-brace-format

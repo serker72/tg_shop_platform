@@ -22,6 +22,7 @@ import pytest
 
 from app.modules.catalog.service import CatalogService
 from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError
+from app.shared_kernel.presentation.tg_master.common import error_text
 from tests.unit.test_catalog_service import ACTOR, OTHER, TENANT, _entity, make_service
 
 pytestmark = pytest.mark.req("R-III.1")
@@ -222,3 +223,30 @@ def test_catalog_service_exposes_delete_and_restore_api() -> None:
         assert callable(getattr(CatalogService, f"list_deleted_{repo}"))
         assert callable(getattr(CatalogService, f"restore_{entity}"))
         assert callable(getattr(CatalogService, f"restore_many_{repo}"))
+
+
+# --- product_in_use: the alert names its blockers ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("items_on_sale", "placements", "hint"),
+    [
+        (2, 0, "товаров в продаже: 2"),
+        (0, 3, "активных размещений: 3"),
+        (1, 2, "товаров в продаже: 1"),
+    ],
+)
+async def test_product_in_use_carries_both_counters(
+    items_on_sale: int, placements: int, hint: str
+) -> None:
+    """Both counters are collected before the refusal: the alert names each blocker."""
+    service = make_service()
+    product = _live("Запись")
+    cast(Any, service.products).get_by_id.return_value = product
+    cast(Any, service.session).scalar.side_effect = [items_on_sale, placements]
+    with pytest.raises(DomainError) as caught:
+        await service.delete_product(ACTOR, TENANT, product.id)
+    assert caught.value.code == "product_in_use"
+    assert caught.value.details == {"items_on_sale": items_on_sale, "placements": placements}
+    cast(Any, service.products).soft_delete.assert_not_awaited()
+    assert hint in error_text("product_in_use", **caught.value.details)
