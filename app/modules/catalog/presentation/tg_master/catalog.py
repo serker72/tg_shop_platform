@@ -26,7 +26,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ContentType, Message
 from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -82,7 +82,7 @@ _DASH_CLEAR_MODES: Final[frozenset[str]] = frozenset({"edit", "bulk"})
 #: Refusal of clearing the price of the shop currency (dialog pre-check and service guard).
 BASE_PRICE_CLEAR_REFUSED: Final = _(
     "Нельзя очистить цену в основной валюте магазина ({currency}). "
-    "Сначала смените валюту магазина или выключите товар."
+    "Сначала смените валюту магазина или выключите позицию."
 )
 #: Input hint of the edit / bulk price windows.
 _DASH_HINT: Final = _("«-» — очистить цену в не основной валюте магазина; «0» не принимается.")
@@ -112,11 +112,11 @@ def _error_messages() -> dict[str, str]:
         "section_not_found": _("Раздел не найден."),
         "category_not_found": _("Категория не найдена."),
         "subcategory_not_found": _("Подкатегория не найдена."),
-        "product_not_found": _("Товар не найден."),
+        "product_not_found": _("Позиция не найдена."),
         "placement_not_found": _("Размещение не найдено."),
         "section_not_empty": _("В разделе есть категории — сначала перенесите или удалите их."),
         "subcategory_in_use": _("Подкатегория используется размещениями."),
-        "placement_exists": _("Товар уже размещён в этой подкатегории."),
+        "placement_exists": _("Позиция уже размещена в этой подкатегории."),
         "nothing_selected": _("Ничего не выбрано."),
         "nothing_to_change": _("Нечего менять: не указана ни одна цена."),
         "invalid_name": _("Название должно содержать от 1 до 128 символов."),
@@ -130,12 +130,12 @@ def _error_messages() -> dict[str, str]:
         "catalog_save_failed": _("Не удалось сохранить, повторите попытку."),
         "tenant_mismatch": _("Нет доступа."),
         "entity_not_found": _("Элемент не найден."),
-        "media_required": _("Единица должна содержать медиа (фото или видео)."),
+        "media_required": _("Товар должен содержать медиа (фото или видео)."),
         "invalid_media": _("Неподдерживаемый тип медиа."),
-        "item_sold": _("Проданная единица неизменяема."),
-        "item_not_found": _("Единица не найдена."),
+        "item_sold": _("Проданный товар неизменяем."),
+        "item_not_found": _("Товар не найден."),
         "media_too_large": _("Файл слишком большой (до 10 МБ)."),
-        "item_not_available": _("Архивировать можно только доступную единицу."),
+        "item_not_available": _("Архивировать можно только доступный товар."),
     }
 
 
@@ -153,25 +153,25 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "can_edit": False,
         "can_bulk": False,
         "can_copy": False,
-        "btn_rename": _("Переименовать"),
-        "btn_categories": _("Категории раздела"),
-        "btn_move": _("Перенести в раздел"),
-        "btn_links": _("Подкатегории (M2M)"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_categories": _("🏷 Категории"),
+        "btn_move": _("➡️ В раздел"),
+        "btn_links": _("🔗 Подкатегории"),
         "btn_add": _("➕ Добавить"),
-        "btn_prices": _("Цены"),
-        "btn_description": _("Описание"),
-        "btn_sort_order": _("Порядок: {order}").format(order="—"),
-        "btn_copy": _("Копировать в подкатегории"),
-        "btn_toggle": _("Активность: вкл/выкл"),
-        "btn_unlimited": _("♾ Бесконечный: вкл/выкл"),
-        "btn_media": _("Медиа карточки"),
-        "btn_placements": _("Размещения"),
+        "btn_prices": _("💰 Цены"),
+        "btn_description": _("📝 Описание"),
+        "btn_sort_order": _("↕️ Порядок: {order}").format(order="—"),
+        "btn_copy": _("📋 Копировать"),
+        "btn_toggle": _("🔘 Активность"),
+        "btn_unlimited": _("♾ Бесконечный"),
+        "btn_media": _("🖼 Медиа"),
+        "btn_placements": _("📦 Размещения"),
         "btn_bulk": _("Массовое редактирование"),
         "btn_copy_apply": _("📋 Копировать"),
         "btn_bulk_activate": _("Активировать выбранные"),
         "btn_bulk_deactivate": _("Деактивировать выбранные"),
-        "btn_items": _("Единицы"),
-        "btn_pending": _("Очередь одобрения"),
+        "btn_items": _("📦 Товары"),
+        "btn_pending": _("⏳ Очередь одобрения"),
         **nav_texts(),
         **extra,
     }
@@ -281,11 +281,11 @@ async def main_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return {
         "text": compose_heading(manager, _("Каталог магазина")),
         "can_sections": True,
-        "btn_sections": _("Разделы"),
-        "btn_categories": _("Категории"),
-        "btn_subcategories": _("Подкатегории"),
-        "btn_products": _("Товары"),
-        "btn_pending": _("Очередь одобрения"),
+        "btn_sections": _("🗂 Разделы"),
+        "btn_categories": _("🏷 Категории"),
+        "btn_subcategories": _("📁 Подкатегории"),
+        "btn_products": _("📦 Позиции"),
+        "btn_pending": _("⏳ Очередь одобрения"),
         **nav_texts(),
     }
 
@@ -366,8 +366,8 @@ async def section_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         "text": compose_heading(
             manager, _("Раздел: {name}").format(name=get_localized(section.name_i18n, lang, lang))
         ),
-        "btn_rename": _("Переименовать"),
-        "btn_categories": _("Категории раздела"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_categories": _("🏷 Категории"),
         "can_edit": True,
         **nav_texts(),
     }
@@ -547,9 +547,9 @@ async def category_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
     name = get_localized(category.name_i18n, lang, lang)
     return {
         "text": compose_heading(manager, _("Категория: {name}").format(name=name)),
-        "btn_rename": _("Переименовать"),
-        "btn_move": _("Перенести в раздел"),
-        "btn_links": _("Подкатегории (M2M)"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_move": _("➡️ В раздел"),
+        "btn_links": _("🔗 Подкатегории"),
         "can_edit": True,
         **nav_texts(),
     }
@@ -764,7 +764,7 @@ async def subcategory_card_getter(dialog_manager: DialogManager, **kwargs: Any) 
     name = get_localized(subcategory.name_i18n, lang, lang)
     return {
         "text": compose_heading(manager, _("Подкатегория: {name}").format(name=name)),
-        "btn_rename": _("Переименовать"),
+        "btn_rename": _("✏️ Имя"),
         "can_edit": True,
         **nav_texts(),
     }
@@ -800,7 +800,7 @@ async def products_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
     return {
         "text": compose_heading(
-            manager, _("Товары"), *extra, *(() if rows else (_("Товаров пока нет."),))
+            manager, _("Позиции"), *extra, *(() if rows else (_("Позиций пока нет."),))
         ),
         "items": [
             (
@@ -824,7 +824,7 @@ async def on_product_item(
         service = await _service(manager)
         product = await service.get_product(actor_id(manager), _tenant(manager), _item_uuid(item))
     except DomainError:
-        await notice_and_alert(manager, _("Товар не найден."))
+        await notice_and_alert(manager, _("Позиция не найдена."))
         return
     manager.dialog_data["product_id"] = product.id.hex
     await manager.switch_to(CatalogSG.product_card)
@@ -832,7 +832,7 @@ async def on_product_item(
 
 async def product_name_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     return {
-        "text": escape(compose(dialog_manager, _("Введите название товара"))),
+        "text": escape(compose(dialog_manager, _("Введите название позиции"))),
         **nav_texts(),
         **nav_wizard_texts(),
     }
@@ -909,13 +909,13 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
     return {
         "text": compose_plain(manager, *lines),
         "can_edit": True,
-        "btn_rename": _("Переименовать"),
-        "btn_description": _("Описание"),
-        "btn_prices": _("Цены"),
-        "btn_media": _("Медиа карточки"),
-        "btn_unlimited": _("♾ Бесконечный: вкл/выкл"),
-        "btn_placements": _("Размещения"),
-        "btn_items": _("Единицы"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_description": _("📝 Описание"),
+        "btn_prices": _("💰 Цены"),
+        "btn_media": _("🖼 Медиа"),
+        "btn_unlimited": _("♾ Бесконечный"),
+        "btn_placements": _("📦 Размещения"),
+        "btn_items": _("📦 Товары"),
         **nav_texts(),
     }
 
@@ -1044,7 +1044,7 @@ async def _drop_late_media(message: Message, widget: Any, manager: DialogManager
 
 async def product_media_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     return {
-        "text": escape(compose(dialog_manager, _("Отправьте фото карточки товара"))),
+        "text": escape(compose(dialog_manager, _("Отправьте фото карточки позиции"))),
         **nav_texts(),
     }
 
@@ -1116,7 +1116,7 @@ async def bulk_price_currency_getter(
     lines = [
         _("Цены (override) выбранных размещений. Выберите валюту:")
         if placement_mode
-        else _("Цены выбранных товаров. Выберите валюту:"),
+        else _("Цены выбранных позиций. Выберите валюту:"),
         _("Выбрано: {count}").format(count=len(selected)),
     ]
     return {
@@ -1139,7 +1139,7 @@ async def price_currency_getter(dialog_manager: DialogManager, **kwargs: Any) ->
         return _denied(manager, can_edit=False, **{f"btn_{c.lower()}": c for c in PRICE_CODES})
     for code in PRICE_CODES:
         values[code] = _fmt_price(getattr(product, f"price_{code.lower()}"))
-    lines = [_("Цены товара. Выберите валюту, чтобы изменить цену:")]
+    lines = [_("Цены позиции. Выберите валюту, чтобы изменить цену:")]
     lines += [f"{code}: {values[code]}" for code in PRICE_CODES]
     return {
         "text": escape(compose(manager, *lines)),
@@ -1187,7 +1187,7 @@ async def single_price_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
             return _denied(manager)
         manager.dialog_data["price_currency"] = currency
     if mode == "bulk":
-        prompt = _("Введите одну цену для выбранных товаров в валюте {currency}:")
+        prompt = _("Введите одну цену для выбранных позиций в валюте {currency}:")
     elif mode == "bulk_placement":
         prompt = _(
             "Введите одну цену (override) для выбранных размещений в валюте {currency}; "
@@ -1199,9 +1199,9 @@ async def single_price_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         )
     else:
         prompt = (
-            _("Введите цену товара в валюте магазина ({currency}):")
+            _("Введите цену позиции в валюте магазина ({currency}):")
             if mode == "create"
-            else _("Введите цену товара в валюте {currency}:")
+            else _("Введите цену позиции в валюте {currency}:")
         )
     # Edit / bulk (fix-wave III review): «-» clears the price of a non-base currency.
     hint = _DASH_HINT if mode in _DASH_CLEAR_MODES else ""
@@ -1498,7 +1498,10 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         items.append((p.id.hex, f"{_mark(p.is_active)}{'✏️' if override else ''} {name}"))
     return {
         "text": compose_heading(
-            manager, _("Размещения товара"), *extra, *(() if rows else (_("Размещений пока нет."),))
+            manager,
+            _("Размещения позиции"),
+            *extra,
+            *((_("Размещений пока нет."),) if not rows else ()),
         ),
         "items": items,
         "can_add": True,
@@ -1589,11 +1592,11 @@ async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) ->
             *lines,
         ),
         "can_edit": True,
-        "btn_prices": _("Цены (override)"),
-        "btn_description": _("Описание (override)"),
-        "btn_sort_order": _("Порядок: {order}").format(order=placement.sort_order),
-        "btn_copy": _("Копировать в подкатегории"),
-        "btn_toggle": _("Активность: вкл/выкл"),
+        "btn_prices": _("💰 Цены"),
+        "btn_description": _("📝 Описание"),
+        "btn_sort_order": _("↕️ Порядок: {order}").format(order=placement.sort_order),
+        "btn_copy": _("📋 Копировать"),
+        "btn_toggle": _("🔘 Активность"),
         **nav_texts(),
     }
 
@@ -1663,7 +1666,7 @@ async def placement_description_getter(
         "text": escape(
             compose(
                 dialog_manager,
-                _("Введите описание размещения («-» или пусто — сброс к описанию товара)."),
+                _("Введите описание размещения («-» или пусто — сброс к описанию позиции)."),
             )
         ),
         **nav_texts(),
@@ -1773,7 +1776,7 @@ async def on_copy_apply(callback: CallbackQuery, button: Button, manager: Dialog
         if result.skipped:
             lines.append(_("Пропущено (уже размещено): {skipped}").format(skipped=result.skipped))
     else:
-        lines = [_("Ничего не скопировано: выбранные подкатегории уже содержат товар.")]
+        lines = [_("Ничего не скопировано: выбранные подкатегории уже содержат позицию.")]
     await notice_and_alert(manager, "\n".join(lines))
     await manager.switch_to(CatalogSG.placements)
 
@@ -1796,7 +1799,7 @@ async def bulk_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return {
         "text": compose_heading(
             manager,
-            _("Массовое редактирование: отметьте товары"),
+            _("Массовое редактирование: отметьте позиции"),
             *extra,
             _("Выбрано: {count}").format(count=len(selected)),
         ),
@@ -1932,7 +1935,7 @@ def catalog_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Row(
                 SwitchTo(
                     Format("{btn_sections}"),
                     id="cat_sections",
@@ -1951,6 +1954,8 @@ def catalog_dialog() -> Dialog:
                     state=CatalogSG.subcategories,
                     when="can_sections",
                 ),
+            ),
+            Row(
                 SwitchTo(
                     Format("{btn_products}"),
                     id="cat_products",
@@ -1998,7 +2003,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Row(
                 Button(
                     Format("{btn_rename}"),
                     id="sec_rename",
@@ -2052,7 +2057,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Group(
                 Button(
                     Format("{btn_rename}"),
                     id="cat_rename",
@@ -2077,6 +2082,7 @@ def catalog_dialog() -> Dialog:
                     on_click=on_category_delete,
                     when="can_edit",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(CatalogSG.categories, "cat_card_back")),
             state=CatalogSG.category_card,
@@ -2135,7 +2141,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Row(
                 Button(
                     Format("{btn_rename}"),
                     id="sub_rename",
@@ -2205,7 +2211,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Group(
                 SwitchTo(
                     Format("{btn_rename}"),
                     id="pc_rename",
@@ -2254,6 +2260,7 @@ def catalog_dialog() -> Dialog:
                     on_click=on_product_delete,
                     when="can_edit",
                 ),
+                width=2,
             ),
             MessageInput(
                 _drop_late_media,
@@ -2343,7 +2350,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Group(
                 Button(
                     Format("{btn_prices}"),
                     id="plc_prices",
@@ -2380,6 +2387,7 @@ def catalog_dialog() -> Dialog:
                     on_click=on_placement_delete,
                     when="can_edit",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(CatalogSG.placements, "plc_back")),
             state=CatalogSG.placement_card,

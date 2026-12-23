@@ -64,6 +64,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -820,8 +821,9 @@ def staff_dialog() -> Dialog:
         ),
         Window(
             text,
-            Button(Format("{btn_yes}"), id="u_yes", on_click=on_confirm),
-            nav_menu_row(_back(StaffSG.card, "u_no")),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="u_yes", on_click=on_confirm), StaffSG.card, "u_no"
+            ),
             state=StaffSG.confirm,
             getter=confirm_getter,
         ),

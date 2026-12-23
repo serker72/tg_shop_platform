@@ -61,6 +61,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     short,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -767,8 +768,11 @@ def overrides_dialog() -> Dialog:
         ),
         Window(
             text,
-            Button(Format("{btn_yes}"), id="ov_yes", on_click=on_delete, when="ok"),
-            nav_menu_row(_back(OverridesSG.item, "ov_del_back")),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="ov_yes", on_click=on_delete, when="ok"),
+                OverridesSG.item,
+                "ov_del_back",
+            ),
             state=OverridesSG.delete,
             getter=step_getter,
         ),

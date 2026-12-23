@@ -153,7 +153,7 @@ def test_positive_availability_card_still_offers_buy() -> None:
 
 
 def test_empty_branch_text_says_empty() -> None:
-    assert _list_text("Товары", EMPTY_PAGE) == "Товары\nПусто."
+    assert _list_text("Позиции", EMPTY_PAGE) == "Позиции\nПусто."
 
 
 def test_empty_branch_markup_has_only_back() -> None:
@@ -172,7 +172,7 @@ async def test_empty_products_screen_renders_back_to_sections(
     edits = [
         c.args[0] for c in bot.await_args_list if c.args and isinstance(c.args[0], EditMessageText)
     ]
-    assert edits and edits[-1].text == "Товары\nПусто."
+    assert edits and edits[-1].text == "Позиции\nПусто."
     assert _markup_texts(edits[-1].reply_markup) == ["Назад"]  # no redis -> the legacy fallback
     assert (
         cast(Any, edits[-1].reply_markup).inline_keyboard[0][0].callback_data

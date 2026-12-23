@@ -75,8 +75,8 @@ async def test_staff_timezone_onboarding_skip_keeps_null_and_reoffers_choice(
     assert "Настройте часовой пояс" in env.text()
     assert "Часовой пояс: Asia/Tokyo" in env.text()
     await env.press("Пропустить")
-    assert "Мой часовой пояс" in env.buttons()
-    await env.press("Мой часовой пояс")
+    assert "Часовой пояс" in env.buttons()
+    await env.press("Часовой пояс")
     assert "Часовой пояс: Asia/Tokyo" in env.text()
 
     await env.start()
@@ -98,7 +98,7 @@ async def test_staff_timezone_can_search_and_save_own_zone_without_users_view() 
 
     await env.start()
     assert "Сотрудники" not in env.buttons()
-    await env.press("Мой часовой пояс")
+    await env.press("Часовой пояс")
     await env.send("berlin")
     assert "Europe/Berlin" in env.buttons()
     stale = env._data("u_tz_result:Europe/Berlin")
@@ -113,7 +113,7 @@ async def test_staff_timezone_can_search_and_save_own_zone_without_users_view() 
     assert env.user_service.calls == [("set_timezone", ACTOR, "America/New_York")]
     assert other.timezone == "Europe/Berlin"
     await env.start()
-    await env.press("Мой часовой пояс")
+    await env.press("Часовой пояс")
     assert "Часовой пояс: America/New_York" in env.text()
 
 
@@ -145,7 +145,7 @@ async def test_staff_timezone_presets_single_page_has_no_pager() -> None:
     env = Env(VIEWER, users=[staff])
 
     await env.start()
-    await env.press("Мой часовой пояс")
+    await env.press("Часовой пояс")
     buttons = env.buttons()
     assert "Europe/Berlin" in buttons
     assert not {"1", "›", "1/1"} & set(buttons)
@@ -275,7 +275,7 @@ async def test_tenant_timezone_preset_uses_manage_scope_and_persists_iana() -> N
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     await env.press(".*Europe/Berlin.*", regex=True)
     assert shop.timezone == "Europe/Berlin"
@@ -290,7 +290,7 @@ async def test_tenant_timezone_rejects_previous_page_and_localizes_invalid_timez
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     await env.press("Поиск")
     await env.send("europe")
@@ -328,7 +328,7 @@ async def test_tenant_timezone_callback_rechecks_scope_and_manage_permission(rev
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     assert any("Europe/Berlin" in button for button in env.buttons())
 
@@ -621,17 +621,17 @@ async def test_rename_and_settings_flag_language_chats() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
-    await env.press("Переименовать")
+    await env.press("Имя")
     await env.send("Shop B")
     assert ("update", ACTOR, shop.id, "Shop B") in env.tenants.calls
     assert "Магазин: Shop B" in env.text()
-    await env.press("Настройки магазина")
+    await env.press("Настройки")
     await env.press(".*Магазин открыт", regex=True)
     assert ("update_settings", ACTOR, shop.id, {"is_store_open": True}) in env.tenants.calls
-    await env.press("Язык по умолчанию: глобальный")
+    await env.press("Язык")
     assert "✅ Глобальный по умолчанию" in env.buttons()  # current language marked
     await env.press(".*English \\(en\\)", regex=True)
-    await env.press("Язык по умолчанию: en")
+    await env.press("Язык")
     await env.press(".*Глобальный по умолчанию", regex=True)
     assert env.settings[shop.id].default_language_code is None
     await env.press("Чат поддержки: —")
@@ -654,20 +654,20 @@ async def test_settings_currency_selection() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop C (shop-c)")
-    await env.press("Настройки магазина")
-    assert "Валюта: RUB" in env.buttons()
-    await env.press("Валюта: RUB")
+    await env.press("Настройки")
+    assert "Валюта: RUB" in env.text()
+    await env.press("Валюта")
     assert "Выберите валюту магазина" in env.text()
     assert "✅ RUB" in env.buttons() and "▫️ USD" in env.buttons()
     await env.press("▫️ USD")
     assert ("update_settings", ACTOR, shop.id, {"currency": "USD"}) in env.tenants.calls
     assert "Настройки магазина" in env.text()  # back to settings
-    assert "Валюта: USD" in env.buttons()
+    assert "Валюта: USD" in env.text()
     call = ("update_settings", ACTOR, shop.id, {"currency": "USD"})
     # the same value: the service reports a no-op, the user is back in settings
     env.tenants._noop = True
     try:
-        await env.press("Валюта: USD")
+        await env.press("Валюта")
         await env.press("✅ USD")
     finally:
         env.tenants._noop = False
@@ -693,8 +693,8 @@ async def test_settings_currency_popups() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop P (shop-p)")
-    await env.press("Настройки магазина")
-    await env.press("Валюта: RUB")
+    await env.press("Настройки")
+    await env.press("Валюта")
     await env.forge("t_cur_sel", "RUB", "GBP")  # a forged item: no service call
     assert toast_bot.popups == [("Некорректная валюта.", True)]
     env.tenants.errors["update_settings"] = ValidationError("locked", code="currency_locked")
@@ -704,10 +704,10 @@ async def test_settings_currency_popups() -> None:
     env.tenants.errors.pop("update_settings")
     await env.press("▫️ USD")
     assert toast_bot.popups[-1] == ("Готово.", False)
-    assert "Валюта: USD" in env.buttons()
+    assert "Валюта: USD" in env.text()
     env.tenants._noop = True
     try:
-        await env.press("Валюта: USD")
+        await env.press("Валюта")
         await env.press("✅ USD")
     finally:
         env.tenants._noop = False
@@ -722,8 +722,8 @@ async def test_settings_currency_locked_keeps_selection_window() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop L (shop-l)")
-    await env.press("Настройки магазина")
-    await env.press("Валюта: RUB")
+    await env.press("Настройки")
+    await env.press("Валюта")
     env.tenants.errors["update_settings"] = ValidationError("locked", code="currency_locked")
     await env.press("▫️ EUR")
     assert "Валюту нельзя изменить: у магазина уже есть платежи, заказы или операции баланса." in (
@@ -1085,7 +1085,7 @@ async def test_deactivate_confirmation_offers_no_and_returns_to_the_card() -> No
     await env.press("Shop A (shop-a)")
     await env.press("Деактивировать")
     assert "Деактивировать магазин?" in env.text()
-    assert "Нет" in env.buttons() and "Назад" not in env.buttons()
+    assert "❌ Нет" in env.buttons() and "⬅️ Назад" not in env.buttons()
     await env.press("Нет")
     assert "Деактивировать" in env.buttons() and "Деактивировать магазин?" not in env.text()
     assert not [call for call in env.tenants.calls if call[0] == "deactivate"]

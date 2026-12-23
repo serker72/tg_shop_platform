@@ -19,7 +19,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -70,7 +70,7 @@ from app.shared_kernel.presentation.tg_master.tenant_card import (
     set_tenant_card_context,
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
-    confirm_nav_row,
+    confirm_row,
     list_handler,
     nav_menu_row,
     nav_wizard_texts,
@@ -208,8 +208,8 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "is_active": False,
         "is_inactive": False,
         "is_deleted": False,
-        "btn_rename": _("Переименовать"),
-        "btn_settings": _("Настройки магазина"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_settings": _("⚙️ Настройки"),
         "btn_log_channels": _("📋 Лог-каналы"),
         "btn_timezone": _("Часовой пояс"),
     }
@@ -292,6 +292,9 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     lines = [
         _("Настройки магазина"),
         _("Модерация: {state}").format(state=_("включена") if shop_on else _("выключена")),
+        _("Язык по умолчанию: {language}").format(language=language or _("глобальный")),
+        _("Валюта: {currency}").format(currency=currency),
+        _("Часовой пояс: {timezone}").format(timezone=getattr(found[0], "timezone", "UTC")),
     ]
     if global_on:
         lines.append(_("Модерация принудительно включена глобально"))
@@ -301,16 +304,14 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "text": compose(dialog_manager, *lines),
         "flags": flags,
         "chats": chats,
-        "btn_language": f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}",
-        "btn_currency": f"{_setting_label(_CURRENCY_FIELD)}: {currency}",
-        "btn_timezone": (
-            _("Часовой пояс: {timezone}").format(timezone=getattr(found[0], "timezone", "UTC"))
-            if manage
-            else ""
-        ),
+        "btn_language": _("🌐 Язык"),
+        "btn_currency": _("💱 Валюта"),
+        "btn_timezone": _("🕐 Часовой пояс") if manage else "",
         "can_timezone": manage,
         "can_shop_moderation": manage,
-        "btn_shop_moderation": (_("Выключить модерацию") if shop_on else _("Включить модерацию")),
+        "btn_shop_moderation": (
+            _("⚙️ Выключить модерацию") if shop_on else _("⚙️ Включить модерацию")
+        ),
         **nav_texts(),
     }
 
@@ -806,11 +807,14 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 *card_action_buttons(ids=_CARD_MAIN).buttons,
                 SwitchTo(
                     Format("{btn_rename}"), id="t_rename", state=TenantsSG.rename, when="is_live"
                 ),
+                width=2,
+            ),
+            Group(
                 SwitchTo(
                     Format("{btn_settings}"),
                     id="t_settings",
@@ -818,6 +822,10 @@ def tenants_dialog() -> Dialog:
                     when="is_live",
                 ),
                 *card_action_buttons(ids=_CARD_LOWER).buttons,
+                width=2,
+            ),
+            # When-conditional actions: a remaining row of one button is acceptable here.
+            Group(
                 Button(
                     Format("{btn_deactivate}"), id="deactivate", on_click=on_ask, when="is_active"
                 ),
@@ -831,6 +839,7 @@ def tenants_dialog() -> Dialog:
                 Button(
                     Format("{btn_restore}"), id="t_restore", on_click=on_restore, when="is_deleted"
                 ),
+                width=2,
             ),
             nav_menu_row(_back(TenantsSG.list, "t_card_back")),
             state=TenantsSG.card,
@@ -880,6 +889,8 @@ def tenants_dialog() -> Dialog:
             text,
             Column(
                 _select("t_flag", "flags", on_flag),
+            ),
+            Group(
                 Button(
                     Format("{btn_shop_moderation}"),
                     id="t_shop_moderation",
@@ -891,6 +902,9 @@ def tenants_dialog() -> Dialog:
                 _timezone_nav(
                     "{btn_timezone}", "t_timezone", TenantsSG.timezone_presets, when="can_timezone"
                 ),
+                width=2,
+            ),
+            Column(
                 _select("t_chat", "chats", on_chat_field),
             ),
             nav_menu_row(_back(TenantsSG.card, "t_settings_back")),
@@ -955,8 +969,9 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
-            Button(Format("{btn_yes}"), id="t_yes", on_click=on_confirm),
-            confirm_nav_row(TenantsSG.card, "t_no"),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="t_yes", on_click=on_confirm), TenantsSG.card, "t_no"
+            ),
             state=TenantsSG.confirm,
             getter=confirm_getter,
             parse_mode=ParseMode.HTML,

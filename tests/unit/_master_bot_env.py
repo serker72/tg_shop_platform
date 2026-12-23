@@ -298,6 +298,33 @@ class FakeContainer:
         return self.deps[kind]
 
 
+#: Leading emoji/sign anchor of a button label («🏠 В меню» -> «В меню»).
+_BUTTON_EMOJI_PREFIX = re.compile(r"^[^\w\s]+\s*")
+#: Optional emoji anchor in front of a button label (for the text fallback of ``press``).
+_BUTTON_EMOJI_OPTIONAL = r"(?:[^\w\s]+\s*)?"
+
+
+def strip_button_emoji(text: str) -> str:
+    """Drop the leading emoji/sign anchor of a button label; plain text is returned as is."""
+    return _BUTTON_EMOJI_PREFIX.sub("", text, count=1)
+
+
+class _ButtonLabels(list):  # type: ignore[type-arg]
+    """Flat button texts of the last message (real labels, with emoji).
+
+    ``label in buttons`` matches a label exactly OR via :func:`strip_button_emoji` (legacy
+    tests written before the emoji anchors keep working); iteration, indexing and slicing
+    stay plain list operations with the real texts.
+    """
+
+    def __contains__(self, item: object) -> bool:
+        if super().__contains__(item):
+            return True
+        return isinstance(item, str) and any(
+            isinstance(label, str) and strip_button_emoji(label) == item for label in self
+        )
+
+
 class Forged:
     """Locator returning a button with arbitrary ``callback_data``."""
 
@@ -544,9 +571,39 @@ class Env:
         assert self.messages.last_parse_mode == ParseMode.HTML
         assert self.text().split("\n", 1)[0] == expected
 
-    def buttons(self) -> list[str]:
+    def button_rows(self) -> list[list[str]]:
+        """Button texts of the last message per row, as rendered (with emoji)."""
         markup = self.messages.last_message().reply_markup
-        return [b.text for row in markup.inline_keyboard for b in row] if markup else []
+        return [[b.text for b in row] for row in markup.inline_keyboard] if markup else []
+
+    def buttons(self) -> list[str]:
+        rows = self.button_rows()
+        return _ButtonLabels(label for row in rows for label in row)
+
+    def press_pattern(self, text: str, *, regex: bool = False) -> str:
+        """Locator pattern of ``press``: an exact label, else the label with an optional
+        leading emoji anchor (only when no button carries the exact text)."""
+        if regex or any(label == text for row in self.button_rows() for label in row):
+            return text if regex else re.escape(text)
+        return _BUTTON_EMOJI_OPTIONAL + re.escape(text)
+
+    def data_by_label(self, label: str) -> str:
+        """``callback_data`` of the button with the exact label, else of the button whose
+        label equals ``label`` without its emoji anchor."""
+        markup = self.messages.last_message().reply_markup
+        assert markup is not None
+        rows = markup.inline_keyboard
+        for strict in (True, False):
+            for row in rows:
+                for button in row:
+                    if not button.callback_data:
+                        continue
+                    matched = (
+                        button.text == label if strict else strip_button_emoji(button.text) == label
+                    )
+                    if matched:
+                        return button.callback_data
+        raise AssertionError(f"no button labelled {label!r}")
 
     def _data(self, needle: str) -> str:
         markup = self.messages.last_message().reply_markup
@@ -562,8 +619,8 @@ class Env:
 
     async def press(self, text: str, *, regex: bool = False) -> None:
         last = self.messages.last_message()
+        pattern = text if regex else self.press_pattern(text)  # before reset_history
         self.messages.reset_history()  # type: ignore[no-untyped-call]
-        pattern = text if regex else re.escape(text)
         await self.client.click(last, InlineButtonTextLocator(pattern))
 
     async def forge(self, needle: str, replace: str, by: str) -> None:

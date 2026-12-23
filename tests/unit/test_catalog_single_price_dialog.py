@@ -28,7 +28,7 @@ from tests.unit.test_dialog_catalog import FakeCatalog, _open_catalog, _product,
 pytestmark = pytest.mark.req("R-III.1")
 
 CURRENCIES = ("RUB", "USD", "EUR")
-_ROW = {"Назад", "В список", "В меню"}
+_ROW = {"⬅️ Назад", "📋 В список", "🏠 В меню"}
 
 
 class SinglePriceCatalog(FakeCatalog):
@@ -97,7 +97,7 @@ def _priced(tenant_id: UUID, currency: str, price: str | None) -> SimpleNamespac
 
 async def _to_create_prices(env: Env, tenant: SimpleNamespace) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("➕ Добавить")
     await env.send("Новый товар")
 
@@ -112,14 +112,14 @@ async def test_create_product_asks_and_saves_one_price_in_shop_currency(currency
     env = _env(fake, tenant)
     await _to_create_prices(env, tenant)
     text = env.text()
-    assert "Введите название товара" not in text  # advanced to the price step
+    assert "Введите название позиции" not in text  # advanced to the price step
     assert currency in text  # the prompt names the shop currency code
     assert "три цены" not in text
     other_codes = {"RUB", "USD", "EUR"} - {currency}
     assert not other_codes & set(re.findall(r"\b(?:RUB|USD|EUR)\b", text))
     assert _ROW <= set(env.buttons())
     await env.press("Назад")  # the step-wise «Назад» semantics are kept
-    assert "Введите название товара" in env.text()
+    assert "Введите название позиции" in env.text()
     await env.send("Новый товар")  # forward again: the price step is asked anew
     assert currency in env.text()
 
@@ -130,7 +130,7 @@ async def test_create_product_asks_and_saves_one_price_in_shop_currency(currency
     assert Decimal(str(call[f"price_{currency.lower()}"])) == Decimal("150.50")
     others = {c for c in CURRENCIES if c != currency}
     assert all(call.get(f"price_{c.lower()}") is None for c in others)
-    assert "Товар: Новый товар" in env.text()  # on the created product card
+    assert "Позиция: Новый товар" in env.text()  # on the created product card
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)
@@ -146,7 +146,7 @@ async def test_create_product_refuses_non_positive_or_non_numeric_price(
     await env.send(bad)
     # a notice is shown and the price window is kept, nothing is created
     assert env.text() != before or env.bot.popups
-    assert currency in env.text() and "Введите название товара" not in env.text()
+    assert currency in env.text() and "Введите название позиции" not in env.text()
     assert fake.create_calls == []
     await env.send("7")
     assert len(fake.create_calls) == 1
@@ -158,9 +158,9 @@ async def test_create_product_refuses_non_positive_or_non_numeric_price(
 
 async def _open_product_card(env: Env, tenant: SimpleNamespace) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
-    assert "Товар: Товар" in env.text()
+    assert "Позиция: Товар" in env.text()
 
 
 async def test_product_prices_opens_currency_choice_with_current_values() -> None:
@@ -177,7 +177,7 @@ async def test_product_prices_opens_currency_choice_with_current_values() -> Non
     assert "10" in text  # the current RUB price
     assert text.count("—") == 2  # USD and EUR are not priced yet
     assert "три цены" not in text
-    assert {"Назад", "В меню"} <= set(buttons)
+    assert {"⬅️ Назад", "🏠 В меню"} <= set(buttons)
 
 
 async def test_product_prices_saves_only_the_chosen_currency() -> None:
@@ -207,8 +207,8 @@ async def test_product_prices_saves_only_the_chosen_currency() -> None:
     assert product.price_eur is None
     # after an edit the admin is back in the price list of the product, not on the card
     text = env.text()
-    assert "Товар: Товар" in text
-    assert "Цены товара. Выберите валюту" in text
+    assert "Позиция: Товар" in text
+    assert "Цены позиции. Выберите валюту" in text
     assert "USD: 2" in text
     assert "None" not in text
     assert "Размещения" not in env.buttons()
@@ -223,7 +223,7 @@ async def test_product_prices_reentry_reflects_changed_value_and_currency() -> N
     assert env.text().count("—") == 3  # nothing priced yet
     await env.press(".*EUR.*", regex=True)
     await env.send("3")
-    assert "Цены товара. Выберите валюту" in env.text()  # back in the price list
+    assert "Цены позиции. Выберите валюту" in env.text()  # back in the price list
     fake.currency = "EUR"  # the shop currency was switched meanwhile
     env.settings[tenant.id].currency = "EUR"
     await env.press("Назад")  # price list -> product card
@@ -247,7 +247,7 @@ async def test_product_prices_reentry_reflects_changed_value_and_currency() -> N
 
 _CLEAR_REFUSAL = (
     "Нельзя очистить цену в основной валюте магазина ({currency}). "
-    "Сначала смените валюту магазина или выключите товар."
+    "Сначала смените валюту магазина или выключите позицию."
 )
 
 
@@ -286,8 +286,8 @@ async def test_product_prices_dash_clears_only_non_base_currency(currency: str) 
     assert getattr(product, f"price_{currency.lower()}") == Decimal("10")  # base untouched
     # after clearing the admin is back in the price list with the cleared value shown
     text = env.text()
-    assert "Товар: Товар" in text
-    assert "Цены товара. Выберите валюту" in text
+    assert "Позиция: Товар" in text
+    assert "Цены позиции. Выберите валюту" in text
     assert f"{other}: —" in text
     assert "Размещения" not in env.buttons()
 

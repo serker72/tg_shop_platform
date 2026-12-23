@@ -68,7 +68,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     bot_of,
-    confirm_nav_row,
+    confirm_row,
     nav_menu_row,
     nav_texts_getter,
     register_reset_cleanup,
@@ -733,7 +733,12 @@ async def mailings_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict
         if m.session_id == session_id
     ]
     items = [
-        (m.id.hex, f"{m.status} · {m.frequency_minutes}±{m.interval_minutes} мин") for m in rows
+        (
+            m.id.hex,
+            f"{m.status} · "
+            + _("Частота: {f}±{i} мин").format(f=m.frequency_minutes, i=m.interval_minutes),
+        )
+        for m in rows
     ]
     return {
         "text": compose(dialog_manager, _("Рассылки сессии:")),
@@ -1154,7 +1159,7 @@ async def on_preview_now(callback: CallbackQuery, widget: Any, manager: DialogMa
 
 
 def _back(state: Any, id: str) -> SwitchTo:
-    return SwitchTo(Format(_("Назад")), id=id, state=state)
+    return SwitchTo(Format(_("⬅️ Назад")), id=id, state=state)
 
 
 def userbot_dialog() -> Dialog:
@@ -1168,7 +1173,7 @@ def userbot_dialog() -> Dialog:
                 items="items",
                 on_click=on_tenant,
             ),
-            Cancel(Format(_("Назад"))),
+            Cancel(Format(_("⬅️ Назад"))),
             state=UserbotSG.tenants,
             getter=tenants_getter,
         ),
@@ -1320,7 +1325,9 @@ def userbot_dialog() -> Dialog:
         Window(
             Format(_("Chat ID групп через запятую (аккаунт должен быть добавлен в группы):")),
             TextInput(id="ub_chats_in", type_factory=str, on_success=on_chats),
-            nav_menu_row(Button(Format(_("Назад")), id="ub_chats_back", on_click=on_create_cancel)),
+            nav_menu_row(
+                Button(Format(_("⬅️ Назад")), id="ub_chats_back", on_click=on_create_cancel)
+            ),
             state=UserbotSG.create_chats,
         ),
         Window(
@@ -1353,7 +1360,7 @@ def userbot_dialog() -> Dialog:
                     on_click=on_preview_now,
                     when="can_now",
                 ),
-                Button(Format(_("В список")), id="ub_prev_done", on_click=on_preview_done),
+                Button(Format(_("📋 В список")), id="ub_prev_done", on_click=on_preview_done),
             ),
             nav_menu_row(),
             state=UserbotSG.preview,
@@ -1361,18 +1368,20 @@ def userbot_dialog() -> Dialog:
         ),
         Window(
             Format(_("Отозвать сессию? Доставка прекратится, прокси уйдёт в карантин.")),
-            Row(
-                Button(Format(_("Да")), id="ub_revoke_yes", on_click=on_revoke),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="ub_revoke_yes", on_click=on_revoke),
+                UserbotSG.session_card,
+                "ub_revoke_no",
             ),
-            confirm_nav_row(UserbotSG.session_card, "ub_revoke_no"),
             state=UserbotSG.confirm_delete_session,
         ),
         Window(
             Format(_("Удалить рассылку?")),
-            Row(
-                Button(Format(_("Да")), id="ub_del_yes", on_click=on_delete_mailing),
+            confirm_row(
+                Button(Format("{btn_yes}"), id="ub_del_yes", on_click=on_delete_mailing),
+                UserbotSG.mailing_card,
+                "ub_del_no",
             ),
-            confirm_nav_row(UserbotSG.mailing_card, "ub_del_no"),
             state=UserbotSG.confirm_delete_mailing,
         ),
         getter=nav_texts_getter,

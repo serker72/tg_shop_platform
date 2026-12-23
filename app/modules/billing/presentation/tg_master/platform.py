@@ -172,7 +172,7 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
         nav_menu_row(
-            SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu)
+            SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=BinancePlatformSG.menu)
         ),
         state=state,
         parse_mode=ParseMode.HTML,
@@ -219,7 +219,7 @@ def binance_platform_dialog() -> Dialog:
                     when="can_edit",
                 ),
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=BinancePlatformSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

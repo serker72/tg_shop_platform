@@ -3,7 +3,7 @@
 A. The product card of the Master Bot shows the stock line of a finite product as
    «В наличии: X / Y» (X = AVAILABLE units, Y = all not deleted units) and «В наличии: ∞»
    for an unlimited one.
-B. The «Единицы товара» list marks a unit by its status: ✅ AVAILABLE, 💸 SOLD, 🗄 ARCHIVED,
+B. The «Товары позиции» list marks a unit by its status: ✅ AVAILABLE, 💸 SOLD, 🗄 ARCHIVED,
    ▫️ any other inactive status; ✅ never marks an unavailable unit.
 C. A finite product without units shows «В наличии: 0 / 0».
 """
@@ -73,9 +73,9 @@ async def _open_card(env: Env, product: SimpleNamespace) -> None:
     await env.press(".*Магазины.*", regex=True)
     await env.press(".*Shop.*", regex=True)
     await env.press(".*Каталог.*", regex=True)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
-    assert "Товар:" in env.text()
+    assert "Позиция:" in env.text()
 
 
 def _stock_value(text: str) -> str:
@@ -131,7 +131,7 @@ async def test_card_stock_unlimited_product(with_units: bool) -> None:
     assert _stock_value(env.text()) == "∞"
 
 
-# --- B. the «Единицы товара» list ------------------------------------------------------
+# --- B. the «Товары позиции» list ------------------------------------------------------
 
 LIST_STATUSES = ["AVAILABLE", "SOLD", "ARCHIVED", "HIDDEN"]
 
@@ -147,15 +147,15 @@ def _unit_labels(env: Env) -> dict[str, list[str]]:
 
 
 async def _open_units_list() -> Env:
-    """The «Единицы товара» list of a product with one unit per ``LIST_STATUSES`` status."""
+    """The «Товары позиции» list of a product with one unit per ``LIST_STATUSES`` status."""
     tenant = _tenant("Shop", "shop-1")
     product = _product(tenant.id, "Товар")
     env, product = _env(
         product=product, units=_units(tenant.id, product.id, statuses=LIST_STATUSES)
     )
     await _open_card(env, product)
-    await env.press("Единицы")
-    assert "Единицы товара" in env.text()
+    await env.press("Товары")
+    assert "Товары позиции" in env.text()
     return env
 
 

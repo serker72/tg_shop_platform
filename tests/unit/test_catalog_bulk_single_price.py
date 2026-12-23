@@ -52,7 +52,7 @@ from tests.unit.test_dialog_catalog import _open_catalog, _placement, _row, _sna
 
 pytestmark = pytest.mark.req("R-III.1")
 
-_NAV = {"Назад", "В меню"}
+_NAV = {"⬅️ Назад", "🏠 В меню"}
 _OTHERS: dict[str, dict[str, Decimal]] = {
     "RUB": {"price_rub": Decimal("10"), "price_usd": Decimal("2"), "price_eur": Decimal("3")},
     "USD": {"price_rub": Decimal("1"), "price_usd": Decimal("20"), "price_eur": Decimal("3")},
@@ -105,7 +105,7 @@ def _env(tenant: SimpleNamespace, fake: BulkPriceCatalog) -> Env:
 
 async def _to_bulk(env: Env, tenant: SimpleNamespace, fake: BulkPriceCatalog) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press("Массовое редактирование")
     for product in fake.products.values():
         await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
@@ -207,7 +207,7 @@ async def test_bulk_prices_windows_carry_shop_heading() -> None:
 
 _CLEAR_REFUSAL = (
     "Нельзя очистить цену в основной валюте магазина ({currency}). "
-    "Сначала смените валюту магазина или выключите товар."
+    "Сначала смените валюту магазина или выключите позицию."
 )
 
 
@@ -325,7 +325,7 @@ def _add_overridden(
 
 async def _to_placement_bulk(env: Env, tenant: SimpleNamespace, fake: BulkPlacementCatalog) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*ассово.*", regex=True)

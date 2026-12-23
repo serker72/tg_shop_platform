@@ -25,23 +25,3 @@ class Texts:
     @staticmethod
     def section_soon() -> str:
         return _("Раздел в разработке")
-
-    @staticmethod
-    def btn_shops() -> str:
-        return _("Магазины")
-
-    @staticmethod
-    def btn_staff() -> str:
-        return _("Сотрудники")
-
-    @staticmethod
-    def btn_roles() -> str:
-        return _("Роли")
-
-    @staticmethod
-    def btn_settings() -> str:
-        return _("Настройки")
-
-    @staticmethod
-    def btn_logs() -> str:
-        return _("Логи")

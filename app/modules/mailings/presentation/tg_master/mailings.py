@@ -63,6 +63,7 @@ from app.shared_kernel.presentation.tg_master.common import (
 )
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     bot_of,
+    confirm_row,
     nav_menu_row,
     nav_wizard_texts,
     register_reset_cleanup,
@@ -1036,8 +1037,8 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     return {
         **nav_wizard_texts(),
         "add": _("➕ Новая рассылка"),
-        "back": _("Назад"),
-        "back_root": _("Назад"),
+        "back": _("⬅️ Назад"),
+        "back_root": _("⬅️ Назад"),
         "media_prompt": _("Отправьте фото/видео/GIF/файл или нажмите «Без медиа»."),
         "skip_media": _("Без медиа"),
         "keep_media": _("Оставить текущее медиа"),
@@ -1048,8 +1049,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "edit": _("✏️ Редактировать"),
         "retry": _("🔄 Повторить предпросмотр"),
         "delete": _("🗑 Удалить"),
-        "yes": _("Да, удалить"),
-        "no": _("Нет"),
+        "yes": _("✅ Да, удалить"),
         "delete_prompt": _("Удалить рассылку?"),
     }
 
@@ -1080,13 +1080,17 @@ def mailings_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Button(Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"),
-            Button(Format("{edit}"), id="ml_edit", on_click=edit_saved, when="can_edit"),
-            Button(
-                Format("{delete}"),
-                id="ml_delete",
-                on_click=delete_mailing_request,
-                when="can_delete",
+            Row(
+                Button(
+                    Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"
+                ),
+                Button(Format("{edit}"), id="ml_edit", on_click=edit_saved, when="can_edit"),
+                Button(
+                    Format("{delete}"),
+                    id="ml_delete",
+                    on_click=delete_mailing_request,
+                    when="can_delete",
+                ),
             ),
             nav_menu_row(SwitchTo(back, id="back", state=MailingsSG.list)),
             state=MailingsSG.report,
@@ -1191,8 +1195,11 @@ def mailings_dialog() -> Dialog:
         ),
         Window(
             Format("{notice}{delete_prompt}"),
-            Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
-            nav_menu_row(SwitchTo(Format("{no}"), id="ml_del_no", state=MailingsSG.report)),
+            confirm_row(
+                Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
+                MailingsSG.report,
+                "ml_del_no",
+            ),
             state=MailingsSG.confirm_delete,
             getter=prompt_getter,
         ),

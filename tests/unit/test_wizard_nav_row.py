@@ -46,8 +46,8 @@ from tests.unit.test_dialogs_rbac import ROLES_ADMIN, STAFF, _global_override, _
 
 pytestmark = pytest.mark.req("R-II.4")
 
-_NAV_ROW = ["Назад", "В список", "В меню"]
-_FIRST_STEP_ROW = ["Назад", "В меню"]
+_NAV_ROW = ["⬅️ Назад", "📋 В список", "🏠 В меню"]
+_FIRST_STEP_ROW = ["⬅️ Назад", "🏠 В меню"]
 
 
 def _contexts(env: Env) -> list[dict[str, Any]]:
@@ -95,9 +95,9 @@ async def test_wizard_nav_overrides_module_back_is_list_and_cleans_draft() -> No
     env = Env(SUPER, users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    assert "В список" not in env.buttons()
+    assert "📋 В список" not in env.buttons()
     assert env.buttons()[-2:] == _FIRST_STEP_ROW
-    await env.press("Товары")  # permission step: DRAFT holds the module
+    await env.press("Позиции")  # permission step: DRAFT holds the module
     assert "draft" in _dd(env, "OverridesSG")
     await env.press("Назад")  # stepwise: permission -> module
     await env.press("Назад")  # first step: module -> list + cleanup
@@ -112,8 +112,8 @@ async def test_wizard_nav_overrides_scoped_list_from_scope_cleans_draft() -> Non
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope step shown for the scoped slug
     assert env.buttons()[-3:] == _NAV_ROW
@@ -152,7 +152,7 @@ async def test_wizard_nav_mailings_list_from_media_drops_media_and_markers(
     bot = _MediaBot()
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
     monkeypatch.setattr(ui, "_download_media", AsyncMock(return_value=("photo", "a.jpg", b"img")))
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     await _send_photo(env, 901)
@@ -180,7 +180,7 @@ async def test_wizard_nav_mailings_list_from_preview_keeps_saved_draft(
     bot.send_photo.return_value = SimpleNamespace(message_id=9300)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
     monkeypatch.setattr(ui, "_download_media", AsyncMock(return_value=("photo", "a.jpg", b"img")))
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     await _send_photo(env, 901)
@@ -216,13 +216,13 @@ async def test_wizard_nav_mailings_menu_from_preview_cleans_and_resets() -> None
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9001)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9001)
     assert not ui._PREVIEW_IDS.get(ACTOR)
     assert "Магазины" in env.buttons()  # MainMenu (scoped snapshot: own shops only)
-    assert "Мой часовой пояс" in env.buttons()
+    assert "Часовой пояс" in env.buttons()
     assert not any(
         "draft_text" in c["dialog_data"] or "edit_mailing" in c["dialog_data"]
         for c in _contexts(env)
@@ -239,7 +239,7 @@ async def test_wizard_nav_mailings_start_deletes_preview_idempotent() -> None:
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9001)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.send("/start")
     bot.delete_message.assert_awaited_with(ACTOR, 9001)
@@ -257,7 +257,7 @@ async def test_wizard_nav_mailings_edit_row_and_stepwise_back() -> None:
     draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
     service = _mail_service(tenant.id, mailings=[draft], buttons=[_button()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await env.press("📝 12.12 00:00 · 0/0")
     await env.press("✏️ Редактировать")
     assert "Текущий текст:" in env.text()
@@ -286,7 +286,7 @@ async def test_wizard_nav_buttons_edit_row_back_cancel_and_list_cleanup() -> Non
     tenant = _tenant("Shop", "shop")
     service = _mail_service(tenant.id)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
-    await _open_shop(env, "🔘 Кнопки рассылок")
+    await _open_shop(env, "🔘 Кнопки")
     await env.press("➕ Добавить кнопку")
     await env.send("Магазин")
     await env.press("Ссылка")
@@ -349,7 +349,7 @@ async def test_wizard_nav_tenants_first_step_back_and_list_cleanup() -> None:
     await env.press("Создать магазин")
     await env.send("Shop One")
     assert "new_name" in _dd(env, "TenantsSG")
-    assert "В список" in env.buttons()  # slug step
+    assert "📋 В список" in env.buttons()  # slug step
     await env.press("В список")
     assert "Создать магазин" in env.buttons()
     data = _dd(env, "TenantsSG")
@@ -405,7 +405,7 @@ async def test_wizard_nav_proxies_list_cleans_label_and_capacity() -> None:
     await env.press("➕ Добавить прокси")
     assert env.buttons() == _FIRST_STEP_ROW  # label step
     await env.send("Черновик")
-    assert "В список" in env.buttons()  # capacity step
+    assert "📋 В список" in env.buttons()  # capacity step
     assert "label" in _dd(env, "ProxiesSG")
     await env.send("5")
     assert "Отправьте URL прокси" in env.text()
@@ -435,7 +435,7 @@ async def test_wizard_nav_mailings_cleanup_error_keeps_id_and_navigates() -> Non
         DeleteMessage(chat_id=ACTOR, message_id=9001), "retry later"
     )
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     assert ui._PREVIEW_IDS.get(ACTOR) == [9001]
     await env.press("В список")  # cleanup delete fails -> swallowed, navigation continues
@@ -454,7 +454,7 @@ async def test_wizard_nav_mailings_start_deletes_multiple_previews() -> None:
     service = _mail_service(tenant.id, buttons=[_button()], bots=[_bot_row()])
     bot = AsyncMock()
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     ui._track_preview(ACTOR, 9001)
     ui._track_preview(ACTOR, 9002)
     await env.send("/start")

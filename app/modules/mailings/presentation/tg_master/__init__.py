@@ -29,7 +29,7 @@ async def _open_mailing_buttons(manager: DialogManager, tenant_id: UUID) -> None
 register_tenant_card_action(
     TenantCardAction(
         id="t_mailings",
-        label=lambda: _("📨 Рассылки"),
+        label=lambda: _("📢 Рассылки"),
         order=30,
         permission=MAILINGS_MANAGE,
         open=_open_mailings,
@@ -39,7 +39,7 @@ register_tenant_card_action(
 register_tenant_card_action(
     TenantCardAction(
         id="t_mailing_buttons",
-        label=lambda: _("🔘 Кнопки рассылок"),
+        label=lambda: _("🔘 Кнопки"),
         order=35,
         permission=MAILINGS_MANAGE,
         open=_open_mailing_buttons,

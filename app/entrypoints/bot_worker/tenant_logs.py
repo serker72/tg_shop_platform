@@ -481,8 +481,8 @@ def _catalog_entities(gettext: Callable[[str], str]) -> dict[str, str]:
         "section": gettext("Раздел"),
         "category": gettext("Категория"),
         "subcategory": gettext("Подкатегория"),
-        "product": gettext("Товар"),
-        "product_placement": gettext("Размещение товара"),
+        "product": gettext("Позиция"),
+        "product_placement": gettext("Размещение позиции"),
     }
 
 
@@ -541,7 +541,7 @@ def render_event(
                     payload.get("customer_display") or payload.get("customer_id"), gettext
                 )
             ),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title") or payload.get("product_id"), gettext)
             ),
             gettext("🔢 Количество: {quantity}").format(
@@ -691,10 +691,12 @@ def render_event(
         media_keys = payload.get("media_keys") or []
         lines += [
             gettext("📥 Загрузка стока"),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title"), gettext)
             ),
-            gettext("🔢 Единиц: {count}").format(count=_value(payload.get("items_count"), gettext)),
+            gettext("🔢 Товаров: {count}").format(
+                count=_value(payload.get("items_count"), gettext)
+            ),
             gettext("📎 Медиа: {count}").format(
                 count=len(media_keys) if isinstance(media_keys, list) else 0
             ),
@@ -702,12 +704,12 @@ def render_event(
         lines += _actor_line(payload, gettext)
     elif event_type is TenantLogEventType.STOCK_ITEM_CHANGE:
         lines += [
-            gettext("🏷 Позиция стока: {action}").format(
+            gettext("🏷 Сток: {action}").format(
                 action=_action_label(
                     str(payload.get("action", "")), _stock_actions(gettext), gettext
                 )
             ),
-            gettext("📦 Товар: {product}").format(
+            gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title"), gettext)
             ),
         ]

@@ -1,7 +1,7 @@
 """Shared helpers of the catalog Master Bot dialogs (``catalog.py`` / ``items.py``).
 
 * :func:`shop_nav_getter` - the «Магазин: …» heading of every window of both dialogs
-  (fix-wave III, task 2) and the «Товар: …» context line of the windows of ONE product
+  (fix-wave III, task 2) and the «Позиция: …» context line of the windows of ONE product
   (fix-wave III review, stages B/C);
 * :func:`load_tenant_cached` - the read-access check of the current update: the answer of
   ``load_tenant`` is cached in ``middleware_data`` (one dict per update, key by tenant id),
@@ -102,7 +102,7 @@ def _start_data(manager: DialogManager) -> dict[str, Any]:
 
 
 async def _product_heading(manager: DialogManager, tenant_id: UUID) -> str:
-    """«Товар: …» of the current window (``""`` outside the product / placement / items
+    """«Позиция: …» of the current window (``""`` outside the product / placement / items
     windows; an unreadable product also gives ``""`` - the window getter reports access)."""
     state = manager.current_context().state
     if state not in PRODUCT_STATES and state not in PLACEMENT_STATES and state not in ITEM_STATES:
@@ -135,7 +135,7 @@ async def _product_heading(manager: DialogManager, tenant_id: UUID) -> str:
     except DomainError:
         return ""
     name = get_localized(product.name_i18n, lang, lang)
-    return f"<b>{escape(_('Товар: {name}').format(name=name))}</b>\n"
+    return f"<b>{escape(_('Позиция: {name}').format(name=name))}</b>\n"
 
 
 async def shop_nav_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, str]:

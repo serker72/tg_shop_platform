@@ -235,7 +235,11 @@ async def test_list_shows_three_streams_with_states_and_back_returns_to_card() -
     )
     await _open_list(env, shop)
     env.assert_html_heading("<b>Лог-каналы магазина «Shop A»</b>")
-    assert [b for b in env.buttons() if b not in ("Назад", "В меню")] == [CLIENTS, CATALOG, OPS]
+    assert [b for b in env.buttons() if b not in ("⬅️ Назад", "🏠 В меню")] == [
+        CLIENTS,
+        CATALOG,
+        OPS,
+    ]
     await env.press("Назад")
     assert env.text().startswith("<b>Магазин: Shop A</b>")
 
@@ -254,17 +258,17 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
         "Сообщения отправляет сервис-бот логов — он должен быть участником чата с правом "
         "отправки (для форума — управления темами)."
     )
-    assert expected_hint in env.text()
     assert "Состояние: ✅ включён" in env.text()
     assert "chat_id: -1001234567890" in env.text() and "Топик форума: #7" in env.text()
+    assert expected_hint in env.text()
     assert env.buttons() == [
         "Задать chat_id",
         "Задать топик",
         "Убрать топик",
         "Выключить",
         "Тестовая отправка",
-        "Назад",
-        "В меню",
+        "⬅️ Назад",
+        "🏠 В меню",
     ]
 
     # New chat id: the topic of the old chat is dropped (W4-B3), the stream stays on.
@@ -328,7 +332,7 @@ async def test_unconfigured_stream_chat_id_input_and_forged_toggle() -> None:
     await _open_list(env, shop)
     await env.press(OPS)
     assert "Состояние: ⚪ не настроен" in env.text() and "chat_id:" not in env.text()
-    assert env.buttons() == ["Задать chat_id", "Тестовая отправка", "Назад", "В меню"]
+    assert env.buttons() == ["Задать chat_id", "Тестовая отправка", "⬅️ Назад", "🏠 В меню"]
 
     await env.press("Тестовая отправка")
     assert "Сначала задайте chat_id." in env.text()
@@ -734,7 +738,7 @@ async def test_service_refusal_on_read_renders_the_refusal_window() -> None:
     fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
     await env.forge("lc_back", "lc_back", "lc_thread")
     assert env.text() == error_text("permission_denied")
-    assert env.buttons() == ["Назад", "В меню"]
+    assert env.buttons() == ["⬅️ Назад", "🏠 В меню"]
     await env.forge("lc_back", "lc_back", "lc_test")
     assert env.text() == error_text("permission_denied")
     assert "Сначала задайте chat_id" not in env.text()
@@ -772,11 +776,11 @@ async def test_forged_stream_id_and_lost_permission_are_refused() -> None:
     assert "Поток «Клиенты»" in env.text()
     env.snapshot = PermissionSnapshot(user_id=uuid4())  # every right revoked mid-dialog
     await env.press("Тестовая отправка")
-    assert env.text() == "Нет доступа." and env.buttons() == ["Назад", "В меню"]
+    assert env.text() == "Нет доступа." and env.buttons() == ["⬅️ Назад", "🏠 В меню"]
     await env.forge("lc_back", "lc_back", "lc_toggle")
     assert _touching(fake) == ["get_channel"]  # nothing new after the revocation
     await env.press("Назад")
-    assert env.text() == "Нет доступа." and env.buttons() == ["Назад", "В меню"]
+    assert env.text() == "Нет доступа." and env.buttons() == ["⬅️ Назад", "🏠 В меню"]
 
 
 async def test_stale_dialog_of_a_vanished_tenant_is_refused() -> None:
@@ -787,7 +791,7 @@ async def test_stale_dialog_of_a_vanished_tenant_is_refused() -> None:
     assert _touching(fake) == ["get_channel"]
     del env.store[shop.id]  # deleted / foreign id: ``load_tenant`` answers None
     await env.press("Тестовая отправка")
-    assert env.text() == "Магазин не найден." and env.buttons() == ["Назад", "В меню"]
+    assert env.text() == "Магазин не найден." and env.buttons() == ["⬅️ Назад", "🏠 В меню"]
     await env.forge("lc_back", "lc_back", "lc_toggle")
     assert _touching(fake) == ["get_channel"]  # no read / mutation of the stale shop
     await env.press("Назад")

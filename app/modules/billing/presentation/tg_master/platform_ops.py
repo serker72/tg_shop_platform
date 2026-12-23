@@ -809,7 +809,7 @@ async def result_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
 
 def binance_ops_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
-    back = SwitchTo(Format(_("Назад")), id="bo_back", state=BinanceOpsSG.menu)
+    back = SwitchTo(Format(_("⬅️ Назад")), id="bo_back", state=BinanceOpsSG.menu)
     return Dialog(
         Window(
             Format("{text}"),
@@ -833,7 +833,7 @@ def binance_ops_dialog() -> Dialog:
                     Format(_("Allowlist")), id="bo_a", state=BinanceOpsSG.allowlist, when="can_edit"
                 ),
             ),
-            nav_menu_row(Cancel(Format(_("Назад")))),
+            nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=BinanceOpsSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,
@@ -868,7 +868,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_al_card_back", state=BinanceOpsSG.allowlist)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_al_card_back", state=BinanceOpsSG.allowlist)
             ),
             state=BinanceOpsSG.allowlist_entry,
             parse_mode=ParseMode.HTML,
@@ -878,7 +878,7 @@ def binance_ops_dialog() -> Dialog:
             Format(_("Формат: COIN NETWORK ADDRESS LABEL [TAG]")),
             TextInput(id="bo_al_in", type_factory=str, on_success=on_allowlist_add),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_al_back", state=BinanceOpsSG.allowlist)
             ),
             state=BinanceOpsSG.allowlist_input,
             parse_mode=ParseMode.HTML,
@@ -977,7 +977,7 @@ def binance_ops_dialog() -> Dialog:
                 when="can_edit",
             ),
             nav_menu_row(
-                SwitchTo(Format(_("Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list)
+                SwitchTo(Format(_("⬅️ Назад")), id="bo_r_all_back", state=BinanceOpsSG.redeem_list)
             ),
             state=BinanceOpsSG.redeem_all_confirm,
             parse_mode=ParseMode.HTML,

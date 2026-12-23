@@ -25,6 +25,7 @@ from app.modules.iam.permissions import (
     ACCOUNTING_MANAGE,
     LOGS_VIEW,
     PRODUCTS_CREATE,
+    PRODUCTS_DELETE,
     PRODUCTS_EDIT,
     PRODUCTS_VIEW,
     ROLES_MANAGE,
@@ -33,7 +34,11 @@ from app.modules.iam.permissions import (
     USERS_VIEW,
 )
 from app.modules.iam.presentation.tg_master.effective import PAGE_LIMIT, paginate
-from app.modules.iam.presentation.tg_master.overrides import end_of_day, parse_reason
+from app.modules.iam.presentation.tg_master.overrides import (
+    _perm_name,
+    end_of_day,
+    parse_reason,
+)
 from app.modules.iam.presentation.tg_master.queries import OverrideRow
 from app.modules.iam.presentation.tg_master.roles import (
     MODULES,
@@ -88,11 +93,32 @@ def test_new_slugs_grouped_by_module() -> None:
     assert MODULES["stock"] == ("stock.view", "stock.manage", "stock.view_own")
     assert "referrals.manage" in MODULES["referrals"]
     assert module_titles()["stock"] == "Сток"
-    assert PERMISSION_NAMES["products.restock"] == "Загрузка / пополнение товара"
+    assert PERMISSION_NAMES["products.restock"] == "Загрузка / пополнение товаров"
     assert PERMISSION_NAMES["stock.view"] == "Просмотр стока"
     assert PERMISSION_NAMES["stock.manage"] == "Управление стоком / остатками"
     assert PERMISSION_NAMES["stock.view_own"] == "Просмотр только своего стока"
     assert PERMISSION_NAMES["referrals.manage"] == "Управление рефералами"
+
+
+def test_products_permission_names_follow_catalog_glossary() -> None:
+    """Terminology: a catalog card is «Позиция», a stock unit is «Товар».
+
+    The names are what ``roles.py`` / ``overrides.py`` / ``effective.py`` render through
+    ``PERMISSION_NAMES``; the other permission names are untouched.
+    """
+    assert PERMISSION_NAMES[PRODUCTS_VIEW] == "Просмотр позиций"
+    assert PERMISSION_NAMES[PRODUCTS_CREATE] == "Создание позиций"
+    assert PERMISSION_NAMES[PRODUCTS_EDIT] == "Редактирование позиций"
+    assert PERMISSION_NAMES[PRODUCTS_DELETE] == "Удаление позиций"
+    assert _perm_name(PRODUCTS_VIEW) == "Просмотр позиций"
+    assert _perm_name(PRODUCTS_CREATE) == "Создание позиций"
+    assert _perm_name(PRODUCTS_EDIT) == "Редактирование позиций"
+    assert _perm_name("products.delete") == "Удаление позиций"
+    assert _perm_name("products.restock") == "Загрузка / пополнение товаров"
+    assert _perm_name("products.restock") == PERMISSION_NAMES["products.restock"]
+    assert module_titles()["products"] == "Позиции"
+    assert module_titles()["stock"] == "Сток"
+    assert _perm_name("stock.view") == "Просмотр стока"  # unchanged by the glossary
 
 
 def test_role_slug_parser_matches_service() -> None:
@@ -212,8 +238,8 @@ async def test_multiselect_saves_exact_slugs() -> None:
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
     assert "отмечено 2 из 38" in env.text()
-    await env.press("✅ Просмотр товаров")  # uncheck
-    await env.press("▫️ Создание товаров")  # check
+    await env.press("✅ Просмотр позиций")  # uncheck
+    await env.press("▫️ Создание позиций")  # check
     await env.press(".*Роли 0/1", regex=True)  # switch module, selection is kept
     assert "Модуль: Роли" in env.text()
     await env.press("▫️ Управление ролями")
@@ -232,7 +258,7 @@ async def test_set_permissions_error_is_localized(code: str) -> None:
     env.roles.errors["set_permissions"] = DomainError("no", code=code)
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
-    await env.press("▫️ Создание товаров")
+    await env.press("▫️ Создание позиций")
     await env.press("Сохранить")
     assert error_text(code) in env.text()
     assert "Модуль:" in env.text()  # stays on the editor
@@ -250,7 +276,7 @@ async def test_system_role_is_read_only() -> None:
     assert not {"Деактивировать", "Активировать", "Удалить"} & set(buttons)
     await env.press("Права роли")
     assert "только просмотр" in env.text()
-    assert "Просмотр товаров" in env.text() and "Управление ролями" in env.text()
+    assert "Просмотр позиций" in env.text() and "Управление ролями" in env.text()
     assert "Сохранить" not in env.buttons()
     assert not any(b.startswith(("✅", "▫️")) for b in env.buttons())
 
@@ -438,12 +464,12 @@ async def test_override_create_back_walks_each_step_and_keeps_draft() -> None:
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     assert "Разрешить" in env.buttons()  # effect
     await env.press("Назад")
-    assert "Просмотр товаров" in env.buttons()  # permission
-    await env.press("Просмотр товаров")
+    assert "Просмотр позиций" in env.buttons()  # permission
+    await env.press("Просмотр позиций")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope
     await env.press("Назад")
@@ -509,8 +535,8 @@ async def test_override_create_repass_after_back_shows_scope_and_keeps_values() 
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     await env.press("Разрешить")
     await env.press("Shop A (shop-a)")
     today = datetime.now(UTC).date()
@@ -556,8 +582,8 @@ async def test_override_switch_global_to_scoped_permission_shows_scope() -> None
     assert "Разрешить" in env.buttons()  # effect, global slug
     await env.press("Назад")  # permission
     await env.press("Назад")  # module
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope must reappear for the scoped slug
     await env.press("Shop A (shop-a)")
@@ -579,15 +605,15 @@ async def test_override_switch_scoped_slug_same_module_reshows_scope() -> None:
     env = Env(SUPER, [shop_a, shop_b], users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     await env.press("Разрешить")
     await env.press("Shop A (shop-a)")
     assert "Бессрочно" in env.buttons()  # expires, tenant=shop_a in DRAFT
     await env.press("Назад")  # scope
     await env.press("Назад")  # effect
     await env.press("Назад")  # permission (same module, on_module not visited)
-    await env.press("Редактирование товаров")
+    await env.press("Редактирование позиций")
     await env.press("Разрешить")
     assert "Все магазины" in env.buttons()  # scope shown again, not skipped
     assert "Бессрочно" not in env.buttons()
@@ -611,8 +637,8 @@ async def test_tenant_override_in_scope_with_date_and_reason() -> None:
     env = Env(snapshot, [own, foreign], visible=[own], users=[_user(STAFF)])
     await _overrides(env)
     await env.press("Добавить персональное право")
-    await env.press("Товары")
-    await env.press("Просмотр товаров")
+    await env.press("Позиции")
+    await env.press("Просмотр позиций")
     await env.press("Запретить")
     assert "Все магазины" in env.buttons() and "Shop A (shop-a)" in env.buttons()
     assert "Shop B (shop-b)" not in env.buttons()
@@ -654,7 +680,7 @@ async def test_overrides_list_split_edit_and_delete() -> None:
     await _overrides(env)
     text = env.text()
     active, expired = text.index("Действующие:"), text.index("Истёкшие:")
-    assert active < text.index("Управление ролями") < expired < text.index("Просмотр товаров")
+    assert active < text.index("Управление ролями") < expired < text.index("Просмотр позиций")
     assert "@boss (777)" in text and "аудит" in text
     await env.press("Управление ролями · все магазины")
     await env.press("Изменить")
@@ -666,7 +692,7 @@ async def test_overrides_list_split_edit_and_delete() -> None:
     assert ("upsert_override", ACTOR, STAFF, ROLES_MANAGE, False, None, None, None) in (
         env.access.calls
     )
-    await env.press("⌛ Просмотр товаров · все магазины")
+    await env.press("⌛ Просмотр позиций · все магазины")
     await env.press("Удалить")
     await env.press("Да")
     assert ("remove_override", ACTOR, STAFF, PRODUCTS_VIEW, None) in env.access.calls
@@ -784,7 +810,7 @@ async def test_effective_shows_role_and_override_sources() -> None:
     await _effective(env)
     text = env.text()
     assert "Статус: активен" in text
-    assert "✅ Просмотр товаров — роль: Поддержка" in text
+    assert "✅ Просмотр позиций — роль: Поддержка" in text
     assert "⛔ Просмотр логов — персонально: запрещено" in text
     assert "до 2030-01-02 23:59 UTC" in text and "@boss (777)" in text and "аудит" in text
     assert text.index("Истёкшие") < text.index("⌛ Управление ролями")
@@ -818,7 +844,7 @@ async def test_effective_shop_in_scope_and_forged_foreign_shop() -> None:
     assert "Shop B" not in env.text()
     await env.press("Shop A (shop-a)")
     assert "Магазин: Shop A (shop-a)" in env.text()
-    assert "✅ Просмотр товаров — роль: Sup" in env.text()
+    assert "✅ Просмотр позиций — роль: Sup" in env.text()
     assert "нет доступа к магазину" not in env.text()
 
 
@@ -845,7 +871,7 @@ async def test_forged_effective_without_users_view_shows_nothing() -> None:
     env.permissions.calls.clear()
     await env.forge("ef_shops", "ef_shops", "ef_shops")
     assert env.permissions.calls == []
-    assert "Просмотр товаров" not in env.text()
+    assert "Просмотр позиций" not in env.text()
 
 
 @SCENARIO
@@ -905,7 +931,7 @@ async def test_save_keeps_inactive_and_unknown_permissions() -> None:
     await env.press("Права роли")
     assert "Не редактируются здесь" in env.text()
     assert "legacy.export" in env.text() and "Просмотр логов (logs.view)" in env.text()
-    await env.press("▫️ Создание товаров")
+    await env.press("▫️ Создание позиций")
     await env.press(r".*Логи \d/1", regex=True)
     assert not any(b.startswith(("✅", "▫️")) for b in env.buttons())  # logs.view is inactive
     await env.press("Сохранить")
@@ -926,10 +952,10 @@ async def test_permissions_ui_shows_stock_group_and_new_slugs() -> None:
     await _open_card(env, "Custom \\(custom\\)")
     await env.press("Права роли")
     buttons = env.buttons()
-    assert "» Товары 0/5" in buttons
+    assert "» Позиции 0/5" in buttons
     assert "Сток 0/3" in buttons
     assert "Рефералы 0/2" in buttons
-    assert "▫️ Загрузка / пополнение товара" in buttons  # products is the default module
+    assert "▫️ Загрузка / пополнение товаров" in buttons  # products is the default module
     await env.press(r".*Сток \d/3", regex=True)
     buttons = env.buttons()
     assert "▫️ Просмотр стока" in buttons
@@ -951,7 +977,7 @@ async def test_system_role_permissions_show_stock_group() -> None:
     text = env.text()
     assert "Сток:" in text
     assert "• Просмотр стока" in text and "• Управление стоком / остатками" in text
-    assert "• Загрузка / пополнение товара" in text
+    assert "• Загрузка / пополнение товаров" in text
     assert "• Управление рефералами" in text
 
 

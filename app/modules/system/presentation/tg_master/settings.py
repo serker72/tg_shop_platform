@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import MessageInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -46,7 +46,11 @@ from app.shared_kernel.presentation.tg_master.common import (
     register_stale_cache_texts,
     resolve,
 )
-from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
+from app.shared_kernel.presentation.tg_master.wizard_nav import (
+    confirm_row,
+    nav_menu_row,
+    nav_texts_getter,
+)
 
 __all__ = ["FIELDS", "SettingsSG", "parse_value", "settings_dialog"]
 
@@ -438,10 +442,11 @@ def settings_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Row(
+            confirm_row(
                 Button(Format("{btn_yes}"), id="yes", on_click=_on_confirm, when="allowed"),
+                SettingsSG.main,
+                "no",
             ),
-            nav_menu_row(SwitchTo(Format("{btn_no}"), id="no", state=SettingsSG.main)),
             state=SettingsSG.confirm,
             getter=confirm_getter,
         ),
@@ -455,15 +460,18 @@ def settings_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Row(
+            # «Нет» keeps its own handler (it drops the retention draft), hence ``no_widget``.
+            confirm_row(
                 Button(
                     Format("{btn_yes}"),
                     id="ret_yes",
                     on_click=_on_retention_confirm,
                     when="allowed",
                 ),
+                SettingsSG.main,
+                "ret_no",
+                no_widget=Button(Format("{btn_no}"), id="ret_no", on_click=_on_retention_cancel),
             ),
-            nav_menu_row(Button(Format("{btn_no}"), id="ret_no", on_click=_on_retention_cancel)),
             state=SettingsSG.retention_confirm,
             getter=retention_confirm_getter,
         ),

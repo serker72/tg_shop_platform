@@ -56,7 +56,7 @@ from tests.unit.test_tenant_log_wiring import FakeSession, Recorder
 pytestmark = pytest.mark.req("R-III.1")
 
 CURRENCIES = ("RUB", "USD", "EUR")
-_NAV = {"Назад", "В меню"}
+_NAV = {"⬅️ Назад", "🏠 В меню"}
 TENANT_LOG = UUID("11111111-1111-1111-1111-111111111111")
 
 
@@ -80,18 +80,18 @@ def _placement_env(*, overrides: dict[str, Any] | None = None) -> tuple[Env, Fak
 
 async def _open_placement_prices(env: Env, tenant: Any) -> None:
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*Романы.*", regex=True)
-    await env.press("Цены (override)")
+    await env.press("Цены")
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)
 async def test_placement_price_choice_then_one_price_saves_only_that_currency(
     currency: str,
 ) -> None:
-    """Full cycle: «Цены (override)» -> currency choice (3 buttons, the current overrides, the
+    """Full cycle: «Цены» -> currency choice (3 buttons, the current overrides, the
     shop heading) -> one price -> only the chosen override column is written -> the override
     price list."""
     env, fake, tenant, placement = _placement_env(overrides={"price_override_rub": Decimal("5")})
@@ -185,12 +185,12 @@ async def test_create_price_window_returns_to_price_step_when_currency_changed()
     await env.send("10")
     assert fake.create_calls == []
     assert "USD" in env.text() and "Введите цену" in env.text()
-    assert "Введите название товара" not in env.text()
+    assert "Введите название позиции" not in env.text()
     await env.send("12")
     assert len(fake.create_calls) == 1
     assert fake.create_calls[0]["price_usd"] == Decimal("12")
     assert fake.create_calls[0]["price_rub"] is None
-    assert "Товар: Новый товар" in env.text()
+    assert "Позиция: Новый товар" in env.text()
 
 
 async def test_single_price_getter_denies_without_read_access(
@@ -265,7 +265,7 @@ async def test_card_stock_own_units_line_is_marked() -> None:
     await env.press(".*Магазины.*", regex=True)
     await env.press(".*Shop.*", regex=True)
     await env.press(".*Каталог.*", regex=True)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     assert _stock_value(env.text()) == "3 / 3 (ваши)"
 

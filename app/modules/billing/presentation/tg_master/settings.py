@@ -272,7 +272,7 @@ def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
         Format("{text}"),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
-        nav_menu_row(SwitchTo(Format(_("Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
+        nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
         state=state,
         parse_mode=ParseMode.HTML,
         getter=input_getter,
@@ -295,7 +295,7 @@ def billing_dialog() -> Dialog:
                     for provider in _PROVIDERS
                 )
             ),
-            nav_menu_row(Button(Format(_("Назад")), id="b_prov_back", on_click=_back_to_tenant)),
+            nav_menu_row(Button(Format(_("⬅️ Назад")), id="b_prov_back", on_click=_back_to_tenant)),
             state=BillingSG.providers,
             parse_mode=ParseMode.HTML,
             getter=providers_getter,
@@ -327,7 +327,7 @@ def billing_dialog() -> Dialog:
                 Button(Format("{toggle}"), id="b_toggle", on_click=on_toggle, when="can_edit"),
             ),
             # F20 5b: «Назад» of the parameters -> the provider list, not the shop card.
-            nav_menu_row(SwitchTo(Format(_("Назад")), id="b_back", state=BillingSG.providers)),
+            nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id="b_back", state=BillingSG.providers)),
             state=BillingSG.menu,
             parse_mode=ParseMode.HTML,
             getter=menu_getter,

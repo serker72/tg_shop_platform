@@ -1,6 +1,6 @@
 """Product-items dialogs of the Master Bot (task-06, R-III.1).
 
-Opened from the catalog product card (``Единицы``) and the catalog main menu
+Opened from the catalog product card (``Товары``) and the catalog main menu
 (``Очередь одобрения``). Every getter/handler re-checks access on the server through
 ``load_tenant`` + :class:`CatalogItemsService`; ``when`` is cosmetics only. Item ids are
 short UUID hexes (callback_data <= 64 bytes). Media bytes are uploaded immediately on
@@ -232,7 +232,7 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
     return {
         "text": compose_heading(
-            manager, _("Единицы товара"), *extra, *(() if page.rows else (_("Единиц пока нет."),))
+            manager, _("Товары позиции"), *extra, *(() if page.rows else (_("Товаров пока нет."),))
         ),
         "items": [(i.id.hex, _label(i)) for i in page.rows],
         "can_add": True,
@@ -264,7 +264,7 @@ async def on_item_click(
 async def upload_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     return {
         "text": escape(
-            compose(dialog_manager, _("Отправьте фото или видео единицы (альбом — одной группой)"))
+            compose(dialog_manager, _("Отправьте фото или видео товара (альбом — одной группой)"))
         ),
         **nav_texts(),
         **nav_wizard_texts(),
@@ -864,7 +864,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         lines.append(_("Описание: {d}").format(d=short(item.description, 200)))
     may_edit = snapshot_of(manager).decide("stock.manage", tenant_id).allowed
     return {
-        "text": compose_heading(manager, _("Единица товара"), *lines),
+        "text": compose_heading(manager, _("Товар позиции"), *lines),
         "can_edit": item.status != "SOLD" and may_edit,
         "btn_approve": _("Одобрить"),
         "btn_reject": _("Отклонить"),

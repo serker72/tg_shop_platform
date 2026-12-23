@@ -25,6 +25,7 @@ from dishka.integrations.aiogram import CONTAINER_NAME
 
 from app.core.i18n import gettext as _
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.presentation.tg_master.wizard_nav import nav_wizard_texts
 
 __all__ = [
     "ALERT_LIMIT",
@@ -290,14 +291,14 @@ def compose_heading(manager: DialogManager, title: str, *lines: str) -> str:
 
 
 def nav_texts() -> dict[str, Any]:
+    # «Да»/«Нет» have a single source: :func:`nav_wizard_texts` of the wizard navigation.
     return {
-        "btn_back": _("Назад"),
-        "btn_yes": _("Да"),
-        "btn_no": _("Нет"),
-        "btn_activate": _("Активировать"),
-        "btn_deactivate": _("Деактивировать"),
-        "btn_delete": _("Удалить"),
-        "btn_restore": _("Восстановить"),
+        **{k: v for k, v in nav_wizard_texts().items() if k in {"btn_yes", "btn_no"}},
+        "btn_back": _("⬅️ Назад"),
+        "btn_activate": _("▶️ Активировать"),
+        "btn_deactivate": _("⏸ Деактивировать"),
+        "btn_delete": _("🗑 Удалить"),
+        "btn_restore": _("♻️ Восстановить"),
     }
 
 

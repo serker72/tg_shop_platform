@@ -89,12 +89,12 @@ async def escaped_env() -> Env:
     return env
 
 
-PRODUCT = ("Товары", ".*Том 1.*")
+PRODUCT = ("Позиции", ".*Том 1.*")
 PLACEMENTS = (*PRODUCT, "Размещения")
 PLACEMENT = (*PLACEMENTS, ".*Романы.*")
 BULK = "Массовое редактирование"
-ITEMS = (*PRODUCT, "Единицы")
-QUEUE = ("Очередь одобрения",)
+ITEMS = (*PRODUCT, "Товары")
+QUEUE = ("⏳ Очередь одобрения",)
 CATEGORY = ("Категории", ".*Проза.*")
 ADD = "➕ Добавить"
 ROUTES = {
@@ -103,36 +103,36 @@ ROUTES = {
     "section_form": ("Разделы", ADD),
     "section_card": ("Разделы", ".*Книги.*"),
     "categories": ("Категории",),
-    "category_form": (*CATEGORY, "Переименовать"),
+    "category_form": (*CATEGORY, "✏️ Имя"),
     "category_card": CATEGORY,
-    "category_move": (*CATEGORY, "Перенести в раздел"),
-    "category_links": (*CATEGORY, "Подкатегории (M2M)"),
+    "category_move": (*CATEGORY, "➡️ В раздел"),
+    "category_links": (*CATEGORY, "🔗 Подкатегории"),
     "subcategories": ("Подкатегории",),
     "subcategory_form": ("Подкатегории", ADD),
     "subcategory_card": ("Подкатегории", ".*Романы.*"),
-    "products": ("Товары",),
-    "product_name": ("Товары", ADD),
-    "product_create_prices": ("Товары", ADD, "Новый товар"),
+    "products": ("Позиции",),
+    "product_name": ("Позиции", ADD),
+    "product_create_prices": ("Позиции", ADD, "Новый товар"),
     "product_card": PRODUCT,
-    "product_rename": (*PRODUCT, "Переименовать"),
+    "product_rename": (*PRODUCT, "✏️ Имя"),
     "product_description": (*PRODUCT, "Описание"),
     "product_price_currency": (*PRODUCT, "Цены"),
     "product_prices": (*PRODUCT, "Цены", ".*RUB.*"),
-    "product_media": (*PRODUCT, "Медиа карточки"),
+    "product_media": (*PRODUCT, "🖼 Медиа"),
     "placements": PLACEMENTS,
     "placement_pick": (*PLACEMENTS, "➕ Разместить"),
     "placement_card": PLACEMENT,
-    "placement_price_currency": (*PLACEMENT, "Цены (override)"),
-    "placement_prices": (*PLACEMENT, "Цены (override)", ".*USD.*"),
-    "placement_description": (*PLACEMENT, "Описание (override)"),
+    "placement_price_currency": (*PLACEMENT, "Цены"),
+    "placement_prices": (*PLACEMENT, "Цены", ".*USD.*"),
+    "placement_description": (*PLACEMENT, "Описание"),
     "placement_sort_order": (*PLACEMENT, "Порядок: 0"),
-    "placement_copy": (*PLACEMENT, "Копировать в подкатегории"),
+    "placement_copy": (*PLACEMENT, "📋 Копировать"),
     "placement_bulk": (*PLACEMENTS, BULK),
     "placement_bulk_prices_currency": (*PLACEMENTS, BULK, ".*Романы.*", "Цены выбранных"),
     "placement_bulk_prices": (*PLACEMENTS, BULK, ".*Романы.*", "Цены выбранных", ".*USD.*"),
-    "bulk": ("Товары", BULK),
-    "bulk_prices_currency": ("Товары", BULK, ".*Том 1.*", "Цены выбранных"),
-    "bulk_prices": ("Товары", BULK, ".*Том 1.*", "Цены выбранных", ".*USD.*"),
+    "bulk": ("Позиции", BULK),
+    "bulk_prices_currency": ("Позиции", BULK, ".*Том 1.*", "Цены выбранных"),
+    "bulk_prices": ("Позиции", BULK, ".*Том 1.*", "Цены выбранных", ".*USD.*"),
     "list": ITEMS,
     "upload": (*ITEMS, "➕ Загрузить"),
     "pending": QUEUE,
@@ -154,7 +154,7 @@ async def test_catalog_shop_heading(catalog_env: Env, route: tuple[str, ...]) ->
 
 #: Windows of ONE product / placement: right after the shop heading goes the product
 #: context (the admin must see which product the prices / placements belong to).
-PRODUCT_HEADING = "<b>Товар: Том &lt;1&gt; &amp; Co</b>"
+PRODUCT_HEADING = "<b>Позиция: Том &lt;1&gt; &amp; Co</b>"
 PRODUCT_ROUTES = (
     "product_card",
     "product_rename",
@@ -210,4 +210,25 @@ async def test_product_windows_without_product_context_have_no_product_heading(
             await catalog_env.send(step)
         else:
             await catalog_env.press(step, regex=step.startswith(".*"))
-    assert "Товар:" not in catalog_env.text()
+    assert "Позиция:" not in catalog_env.text()
+
+
+# --- glossary: a catalog card is «Позиция», a stock unit is «Товар» ----------------------
+
+
+async def test_product_card_heading_says_position(escaped_env: Env) -> None:
+    """The product heading of a card window is ``Позиция: {name}`` (escaped)."""
+    await escaped_env.press("Позиции")
+    await escaped_env.press(_ESCAPED_PRODUCT, regex=True)
+    assert escaped_env.text().split("\n")[1] == "<b>Позиция: Том &lt;1&gt; &amp; Co</b>"
+
+
+async def test_product_card_items_button_says_goods_with_same_callback_id(
+    catalog_env: Env,
+) -> None:
+    """The unit-list button of the card is «Товары»; its callback id stays ``pc_items``."""
+    await catalog_env.press("Позиции")
+    await catalog_env.press(".*Том 1.*", regex=True)
+    assert "Товары" in catalog_env.buttons()
+    assert "Единицы" not in catalog_env.buttons()
+    assert "pc_items" in catalog_env._data("pc_items")

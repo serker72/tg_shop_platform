@@ -365,11 +365,11 @@ async def test_menu_button_from_mailings_list_resets_stack() -> None:
     tenant = _tenant("Shop", "shop")
     service = _mail_service(tenant.id, buttons=[_button()], bots=[_bot_row()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
-    await _open_shop(env, "📨 Рассылки")
-    assert "В меню" in env.buttons()
+    await _open_shop(env, "📢 Рассылки")
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     assert "Магазины" in env.buttons()
-    assert "Мой часовой пояс" in env.buttons()
+    assert "Часовой пояс" in env.buttons()
     assert all(not c["dialog_data"] for c in _contexts(env))
 
 
@@ -382,7 +382,7 @@ async def test_menu_button_from_mailings_preview_cleans_and_resets() -> None:
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9001)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9001)
@@ -405,7 +405,7 @@ async def test_menu_button_preview_already_deleted_is_idempotent() -> None:
         message="Bad Request: message to delete not found",
     )
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")  # must not raise
     assert "Магазины" in env.buttons()
@@ -427,7 +427,7 @@ async def test_menu_button_double_cleanup_window_then_open_main_menu() -> None:
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=9003)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service, bot=bot)
-    await _open_shop(env, "📨 Рассылки")
+    await _open_shop(env, "📢 Рассылки")
     await _reach_preview(env)
     await env.press("В меню")  # per-wizard cleanup AND run_reset_cleanups both fire
     assert bot.delete_message.await_count == 1  # second run sees an empty registry
@@ -437,7 +437,7 @@ async def test_menu_button_double_cleanup_window_then_open_main_menu() -> None:
 async def test_menu_button_absent_on_first_level_roots() -> None:
     env = Env(SUPER, users=[_user(ACTOR)])
     await env.start()
-    assert "В меню" not in env.buttons()  # MainMenu
+    assert "🏠 В меню" not in env.buttons()  # MainMenu
     for section in (
         "Магазины",
         "Персонал",
@@ -445,12 +445,12 @@ async def test_menu_button_absent_on_first_level_roots() -> None:
         "Настройки",
         "Логи",
         "Прокси",
-        "Внешние группы",
+        "Группы",
     ):
         if section not in env.buttons():
             continue
         await env.press(section)
-        assert "В меню" not in env.buttons(), section
+        assert "🏠 В меню" not in env.buttons(), section
         await env.press("Назад")
 
 
@@ -822,7 +822,7 @@ async def test_f20_payment_systems_button_opens_the_provider_choice() -> None:
     from app.shared_kernel.presentation.tg_master.tenant_card import tenant_card_action
 
     action = tenant_card_action("t_btcpay")  # the id stays as an alias (stable callback_data)
-    assert action is not None and action.label() == "💳 Платежные системы"
+    assert action is not None and action.label() == "💳 Оплата"
     manager = cast(Any, _Mgr())
     tenant_id = uuid4()
     await action.open(manager, tenant_id)

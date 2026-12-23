@@ -61,7 +61,7 @@ def _contexts(env: Env) -> list[dict[str, Any]]:
 
 async def _assert_reset(env: Env) -> None:
     assert "Магазины" in env.buttons()  # MainMenu
-    assert "Мой часовой пояс" in env.buttons()
+    assert "Часовой пояс" in env.buttons()
     assert all(not c["dialog_data"] for c in _contexts(env))
 
 
@@ -79,14 +79,14 @@ async def test_deep_catalog_placement_bulk_prices_resets() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*ассово.*", regex=True)  # placement_bulk
     await env.press(".*Source.*", regex=True)  # toggle a placement into the bulk set
     await env.press(".*ены.*", regex=True)  # placement_bulk_prices_currency
-    assert "В меню" in env.buttons()
-    assert "В список" not in env.buttons()  # currency step: only [Назад][В меню]
+    assert "🏠 В меню" in env.buttons()
+    assert "📋 В список" not in env.buttons()  # currency step: only [Назад][В меню]
     await env.press("В меню")
     await _assert_reset(env)
 
@@ -103,7 +103,7 @@ async def test_deep_catalog_placement_bulk_one_price_resets() -> None:
     fake.placements[placement.id] = placement
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
-    await env.press("Товары")
+    await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
     await env.press(".*ассово.*", regex=True)  # placement_bulk
@@ -111,8 +111,8 @@ async def test_deep_catalog_placement_bulk_one_price_resets() -> None:
     await env.press(".*ены.*", regex=True)  # placement_bulk_prices_currency
     await env.press("USD")  # placement_bulk_prices
     assert "USD" in env.text()
-    assert "В меню" in env.buttons()
-    assert "В список" not in env.buttons()  # price step: only [Назад][В меню]
+    assert "🏠 В меню" in env.buttons()
+    assert "📋 В список" not in env.buttons()  # price step: only [Назад][В меню]
     await env.press("В меню")
     await _assert_reset(env)
 
@@ -128,7 +128,7 @@ async def test_deep_logs_input_resets() -> None:
     await env.press("Фильтры")
     await env.press("Пользователи")
     await env.press("Telegram ID")  # LogsSG.input
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     await _assert_reset(env)
 
@@ -169,7 +169,7 @@ async def test_deep_adjustment_confirm_resets(monkeypatch: pytest.MonkeyPatch) -
     await env.send("10")
     await env.send("причина")
     await env.press("Пропустить")  # AdjustmentSG.confirm
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     await _assert_reset(env)
 
@@ -198,7 +198,7 @@ async def test_deep_binance_ops_withdraw_confirm_resets(monkeypatch: pytest.Monk
     await env.press(f"{coin} {COIN_NETWORKS[coin]}")  # full name, allowlist-filtered
     await env.press(".*addr1.*", regex=True)
     await env.send("1")  # BinanceOpsSG.withdraw_confirm
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     await _assert_reset(env)
 
@@ -268,7 +268,7 @@ def _fake_userbot(monkeypatch: pytest.MonkeyPatch, tenant: Any) -> tuple[Any, An
 
 async def _open_userbot_edit_schedule(env: Env) -> None:
     await env.start()
-    await env.press("Внешние группы")
+    await env.press("Группы")
     await env.press("Shop")
     await env.press(".*7999.*", regex=True)
     await env.press("Рассылки")
@@ -286,7 +286,7 @@ async def test_deep_userbot_edit_schedule_resets_and_cleans(
     await _open_userbot_edit_schedule(env)
     ub._PREVIEWS[ACTOR] = [9200]
     ub._DRAFT_MEDIA[ACTOR] = "userbot/ref"
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9200)  # cleanup_userbot_previews
     assert not ub._PREVIEWS.get(ACTOR)  # cleanup_userbot_previews popped the registry
@@ -360,7 +360,7 @@ async def test_items_menu_cleanup_previews_and_timers() -> None:
     await _open_items(env, tenant, product)
     items_ui._PREVIEWS[ACTOR] = [9100]
     items_ui._ALBUMS[(ACTOR, "g1")] = {"parts": [("f1", "photo")]}
-    assert "В меню" in env.buttons()
+    assert "🏠 В меню" in env.buttons()
     await env.press("В меню")
     bot.delete_message.assert_awaited_with(ACTOR, 9100)
     assert not items_ui._PREVIEWS.get(ACTOR)
