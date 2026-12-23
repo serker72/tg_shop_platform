@@ -93,7 +93,7 @@ async def test_config_and_busy_errors_have_own_text(code: str, needle: str) -> N
     env = Env(SETTINGS_ADMIN)
     env.system.errors["set_retention"] = DomainError("x", code=code)
     await _open(env)
-    await env.press("Хранение user_activity (мес.)")
+    await env.press("🗄 user_activity")
     await env.send("6")
     assert needle in env.text()
     assert "архивирование партиций" not in env.text()
@@ -114,7 +114,7 @@ async def test_stale_cache_warning_names_the_cache(
     env.system.cache_invalidated = False
     env.system.stale = tuple(stale)
     await _open(env)
-    await env.press("TTL кэша прав (сек.)")
+    await env.press("⏱ TTL кэша прав")
     await env.send("600")
     assert ("другие процессы увидят изменение с задержкой до 1 мин." in env.text()) is settings_text
     assert ("кэш прав обновится с задержкой" in env.text()) is permissions_text
@@ -124,7 +124,7 @@ async def test_stale_permission_cache_warning() -> None:
     env = Env(SETTINGS_ADMIN)
     env.system.cache_invalidated = False
     await _open(env)
-    await env.press("TTL кэша прав (сек.)")
+    await env.press("⏱ TTL кэша прав")
     await env.send("600")
     assert "кэш прав обновится с задержкой" in env.text()
 
@@ -161,25 +161,25 @@ async def test_forged_action_after_right_revoked_rejected() -> None:
 async def test_maintenance_requires_confirmation() -> None:
     env = Env(SUPER)
     await _open(env)
-    await env.press("Включить техработы")
+    await env.press("Техработы")
     assert "Включить режим технических работ?" in env.text()
     await env.press("Нет")
     assert env.system_settings.is_maintenance_mode is False
-    await env.press("Включить техработы")
+    await env.press("Техработы")
     await env.press("Да")
     assert ("set_maintenance", ACTOR, True) in env.system.calls
     assert "Готово." in env.text()
     assert "Технические работы: включены" in env.text()
-    assert "Выключить техработы" in env.buttons()
+    assert "🔧 Техработы" in env.buttons()
 
 
 @pytest.mark.parametrize(
     ("title", "attribute", "current", "low", "high"),
     [
-        ("TTL кэша прав (сек.)", "iam_cache_ttl_seconds", 600, 1, 2_592_000),
-        ("Хранение user_activity (мес.)", "user_activity_retention_months", 7, 1, 120),
-        ("Хранение audit_logs (мес.)", "audit_logs_retention_months", 36, 1, 120),
-        ("Хранение файловых логов (дн.)", "file_logs_retention_days", 40, 1, 3650),
+        ("⏱ TTL кэша прав", "iam_cache_ttl_seconds", 600, 1, 2_592_000),
+        ("🗄 user_activity", "user_activity_retention_months", 7, 1, 120),
+        ("🗄 audit_logs", "audit_logs_retention_months", 36, 1, 120),
+        ("📁 Файловые логи", "file_logs_retention_days", 40, 1, 3650),
     ],
 )
 async def test_edit_window_reads_current_value(
@@ -204,10 +204,10 @@ async def test_ttl_edit_window_uses_bold_title_and_exact_prompt() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
     env.system_settings.iam_cache_ttl_seconds = 86400
-    await env.press("TTL кэша прав (сек.)")
+    await env.press("⏱ TTL кэша прав")
 
     assert env.text().splitlines() == [
-        "<b>TTL кэша прав (сек.)</b>",
+        "<b>⏱ TTL кэша прав (сек.)</b>",
         "Текущее значение: 86400",
         "Введите новое значение — целое число от 1 до 2592000.",
     ]
@@ -227,7 +227,7 @@ async def test_edit_window_does_not_read_without_permission() -> None:
 async def test_invalid_input_keeps_value() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("Хранение audit_logs (мес.)")
+    await env.press("🗄 audit_logs")
     await env.send("121")
     assert "от 1 до 120" in env.text()
     await env.send("abc")
@@ -235,16 +235,16 @@ async def test_invalid_input_keeps_value() -> None:
     assert not any(call[0] == "set_retention" for call in env.system.calls)
     await env.send("36")
     assert ("set_retention", ACTOR, 36) in env.system.calls  # only the edited column
-    assert "Хранение audit_logs (мес.): 36" in env.text()
+    assert "🗄 audit_logs (мес.): 36" in env.text()
 
 
 async def test_ttl_and_file_logs_input() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("TTL кэша прав (сек.)")
+    await env.press("⏱ TTL кэша прав")
     await env.send("600")
     assert ("set_iam_cache_ttl", ACTOR, 600) in env.system.calls
-    await env.press("Хранение файловых логов (дн.)")
+    await env.press("📁 Файловые логи")
     await env.send("3651")
     assert not any(c[0] == "set_file_logs_retention_days" for c in env.system.calls)
     await env.send("30")
@@ -258,14 +258,14 @@ def _retention_calls(env: Env) -> list[tuple[Any, ...]]:
 async def test_retention_decrease_requires_confirmation() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("Хранение audit_logs (мес.)")
+    await env.press("🗄 audit_logs")
     await env.send("12")
     assert "audit_logs старше 12 мес. будут отсоединены и архивированы" in env.text()
     assert _retention_calls(env) == []
     await env.press("Да")
     assert ("set_retention", ACTOR, 12) in env.system.calls
-    assert "Хранение audit_logs (мес.): 12" in env.text()
-    await env.press("Хранение user_activity (мес.)")
+    assert "🗄 audit_logs (мес.): 12" in env.text()
+    await env.press("🗄 user_activity")
     await env.send("2")
     assert "user_activity старше 2 мес. будут удалены безвозвратно" in env.text()
     await env.press("Да")
@@ -275,7 +275,7 @@ async def test_retention_decrease_requires_confirmation() -> None:
 async def test_retention_decrease_cancelled() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("Хранение user_activity (мес.)")
+    await env.press("🗄 user_activity")
     await env.send("1")
     assert "будут удалены безвозвратно" in env.text()
     await env.press("Нет")
@@ -287,11 +287,11 @@ async def test_retention_decrease_cancelled() -> None:
 async def test_retention_increase_or_equal_without_confirmation() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("Хранение user_activity (мес.)")
+    await env.press("🗄 user_activity")
     await env.send("3")  # equal
     assert "безвозвратно" not in env.text()
     assert ("set_retention", ACTOR, 3) in env.system.calls
-    await env.press("Хранение audit_logs (мес.)")
+    await env.press("🗄 audit_logs")
     await env.send("36")  # increase
     assert "архивированы" not in env.text()
     assert ("set_retention", ACTOR, 36) in env.system.calls
@@ -331,7 +331,7 @@ async def test_forged_retention_yes_does_not_call_service(pending: Any) -> None:
 async def test_retention_yes_rechecks_permission() -> None:
     env = Env(SETTINGS_ADMIN)
     await _open(env)
-    await env.press("Хранение user_activity (мес.)")
+    await env.press("🗄 user_activity")
     await env.send("1")
     env.snapshot = VIEWER
     await env.forge("ret_yes", "ret_yes", "ret_yes")
@@ -342,7 +342,7 @@ async def test_guard_error_shows_message() -> None:
     env = Env(SETTINGS_ADMIN)
     env.system.errors["set_retention"] = DomainError("guard", code=RETENTION_GUARD)
     await _open(env)
-    await env.press("Хранение user_activity (мес.)")
+    await env.press("🗄 user_activity")
     await env.send("6")
     assert "pg_partman" in env.text()
     assert env.system_settings.user_activity_retention_months == 3

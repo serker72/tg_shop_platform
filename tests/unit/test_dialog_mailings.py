@@ -234,21 +234,21 @@ async def test_buttons_link_validation_stub_and_delete() -> None:
     assert "Кнопки рассылок" in env.text()
     await env.press("➕ Добавить кнопку")
     await env.send("Магазин")
-    await env.press("Ссылка")
+    await env.press("🔗 Ссылка")
     await env.send("ftp://bad")
     assert "Нужна ссылка" in env.text()
     await env.send("https://shop.example")
     assert "Кнопка создана." in env.text()
-    assert any("Магазин · Ссылка" in b for b in env.buttons())
+    assert any("Магазин · 🔗 Ссылка" in b for b in env.buttons())
     # Stub type: created with the "available later" mark.
     await env.press("➕ Добавить кнопку")
     await env.send("Каталог")
     await env.press("Категория")
     assert "Отправьте ID цели:" in env.text()
     await env.send("42")
-    assert any("Каталог · Категория" in b for b in env.buttons())
+    assert any("Каталог · 🏷 Категория" in b for b in env.buttons())
     # Card -> delete with confirmation.
-    await env.press("Каталог · Категория")
+    await env.press("Каталог · 🏷 Категория")
     assert "Кнопка рассылки" in env.text()
     assert "Цель: 42" in env.text()
     await env.press("🗑 Удалить")
@@ -386,7 +386,7 @@ async def test_exit_preview_restores_media_and_edit_marker() -> None:
     assert "Предпросмотр отправлен выше" in env.text()
     await env.press("Назад")  # ml_exit: restore the draft, not drop it
     assert "Выберите бота-отправителя:" in env.text()
-    assert "Оставить текущего" in env.buttons()  # edit marker restored
+    assert "Оставить бота" in env.buttons()  # edit marker restored
     storage.get.assert_awaited_with("mailings/t/m/a.jpg")
     await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
@@ -427,7 +427,7 @@ async def test_exit_preview_storage_error_stays_in_preview() -> None:
     await env.press("Назад")
     assert "Хранилище недоступно" in env.text()
     assert "Выберите бота-отправителя:" not in env.text()  # stayed in preview
-    assert "🔄 Повторить предпросмотр" in env.buttons()
+    assert "🔄 Ещё раз" in env.buttons()
     service.update_draft.assert_not_awaited()
 
 
@@ -443,7 +443,7 @@ async def test_button_create_back_walks_steps() -> None:
     await env.press("Назад")
     assert "Отправьте название кнопки:" in env.text()
     await env.send("Магазин")
-    await env.press("Ссылка")
+    await env.press("🔗 Ссылка")
     assert "Отправьте ссылку" in env.text()
     await env.press("Назад")
     assert "Выберите тип кнопки:" in env.text()
@@ -555,7 +555,7 @@ async def test_preview_failure_offers_retry_not_dead_end() -> None:
     assert entry["error_type"] == "TelegramAPIError"
     assert "telegram down" in entry["detail"]
     assert all("exc_info" not in e and "exception" not in e for e in logs)
-    assert "🔄 Повторить предпросмотр" in env.buttons()
+    assert "🔄 Ещё раз" in env.buttons()
     assert "🚀 Запустить" not in env.buttons()
     # Round 3 item 9: editing a DRAFT stays available even after a failed preview.
     assert "✏️ Редактировать" in env.buttons()
@@ -563,7 +563,7 @@ async def test_preview_failure_offers_retry_not_dead_end() -> None:
     # Recover and retry -> preview succeeds, launch available.
     bot.send_message.side_effect = None
     bot.send_message.return_value = SimpleNamespace(message_id=9010)
-    await env.press("🔄 Повторить предпросмотр")
+    await env.press("🔄 Ещё раз")
     assert "🚀 Запустить" in env.buttons()
     assert "Предпросмотр отправлен выше" in env.text()
 
@@ -600,7 +600,7 @@ async def test_preview_storage_error_offers_retry(monkeypatch: pytest.MonkeyPatc
         for e in logs
     )
     assert "Хранилище недоступно" in env.text()
-    assert "🔄 Повторить предпросмотр" in env.buttons()
+    assert "🔄 Ещё раз" in env.buttons()
     assert "🚀 Запустить" not in env.buttons()
     assert "✏️ Редактировать" in env.buttons()
 
@@ -728,16 +728,16 @@ async def test_button_edit_flow_reuses_create_windows() -> None:
     await _open(env, "🔘 Кнопки")
     await env.press("➕ Добавить кнопку")
     await env.send("Магазин")
-    await env.press("Ссылка")
+    await env.press("🔗 Ссылка")
     await env.send("https://shop.example")
-    await env.press("Магазин · Ссылка")
+    await env.press("Магазин · 🔗 Ссылка")
     assert "Название: Магазин" in env.text()
     await env.press("✏️ Редактировать")
     assert "Текущее название: Магазин" in env.text()
-    assert "Оставить текущее" in env.buttons()
+    assert "Оставить" in env.buttons()
     await env.send("Новый магазин")
-    assert "Текущий тип: Ссылка" in env.text()
-    await env.press("Ссылка")
+    assert "Текущий тип: 🔗 Ссылка" in env.text()
+    await env.press("🔗 Ссылка")
     assert "Текущая цель: https://shop.example" in env.text()
     await env.send("ftp://bad")
     assert "Нужна ссылка" in env.text()
@@ -750,7 +750,7 @@ async def test_button_edit_flow_reuses_create_windows() -> None:
     assert service.update_button.await_count == 2
     service.create_button.assert_awaited_once()
     await env.press("Назад")
-    assert any("Новый магазин · Ссылка" in b for b in env.buttons())
+    assert any("Новый магазин · 🔗 Ссылка" in b for b in env.buttons())
 
 
 async def test_button_card_escapes_html_and_foreign_id_rejected() -> None:
@@ -762,7 +762,7 @@ async def test_button_card_escapes_html_and_foreign_id_rejected() -> None:
     # Forged row callback with a foreign button id: server re-check denies it.
     await env.forge(button.id.hex, button.id.hex, uuid4().hex)
     assert "Кнопка рассылки" not in env.text()
-    await env.press("<b>& · Ссылка")
+    await env.press("<b>& · 🔗 Ссылка")
     assert "Название: &lt;b&gt;&amp;" in env.text()
     assert "a=1&amp;b=2" in env.text()
     assert env.messages.last_parse_mode == ParseMode.HTML
@@ -862,14 +862,14 @@ async def test_edit_marker_reset_by_enter_create() -> None:
     service = _service(tenant.id, buttons=[_button()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
     await env.press("Назад")
     assert "Кнопка рассылки" in env.text()  # round 4: back from edit lands on the card
     await env.press("Назад")
     await env.press("➕ Добавить кнопку")
     await env.send("Другая")
-    await env.press("Ссылка")
+    await env.press("🔗 Ссылка")
     await env.send("https://other.example")
     assert "Кнопка создана." in env.text()
     service.update_button.assert_not_awaited()
@@ -883,7 +883,7 @@ async def test_button_edit_empty_input_keeps_current_values() -> None:
     service = _service(tenant.id, buttons=[stub])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Каталог · Категория")
+    await env.press("Каталог · 🏷 Категория")
     await env.press("✏️ Редактировать")
     await env.send("   ")  # empty label -> keeps «Каталог»
     await env.press("Категория")
@@ -900,14 +900,14 @@ async def test_button_edit_skip_all_steps_keeps_values() -> None:
     service = _service(tenant.id, buttons=[button])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
     assert "Текущее название: Shop" in env.text()
-    await env.press("Оставить текущее")  # label
-    assert "Текущий тип: Ссылка" in env.text()
-    await env.press("Оставить текущее")  # type
+    await env.press("Оставить")  # label
+    assert "Текущий тип: 🔗 Ссылка" in env.text()
+    await env.press("Оставить")  # type
     assert "Текущая цель: https://shop.example" in env.text()
-    await env.press("Оставить текущее")  # target -> save
+    await env.press("Оставить")  # target -> save
     assert "Кнопка обновлена." in env.text()
     assert "Кнопка рассылки" in env.text()  # saved -> card
     service.update_button.assert_awaited_once()
@@ -925,10 +925,10 @@ async def test_button_edit_change_only_url() -> None:
     service = _service(tenant.id, buttons=[button])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
-    await env.press("Оставить текущее")  # label
-    await env.press("Оставить текущее")  # type
+    await env.press("Оставить")  # label
+    await env.press("Оставить")  # type
     await env.send("https://new.example")
     assert "Кнопка обновлена." in env.text()
     assert button.label == "Shop"
@@ -941,7 +941,7 @@ async def test_button_edit_back_from_every_step_returns_card() -> None:
     service = _service(tenant.id, buttons=[_button()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
     await env.press("Назад")  # label step
     assert "Кнопка рассылки" in env.text()
@@ -951,8 +951,8 @@ async def test_button_edit_back_from_every_step_returns_card() -> None:
     assert "Кнопка рассылки" in env.text()
     assert "Название: Shop" in env.text()  # the cancelled edit changed nothing
     await env.press("✏️ Редактировать")
-    await env.press("Оставить текущее")
-    await env.press("Оставить текущее")
+    await env.press("Оставить")
+    await env.press("Оставить")
     await env.press("Назад")  # target step
     assert "Кнопка рассылки" in env.text()
     service.update_button.assert_not_awaited()
@@ -1037,8 +1037,8 @@ async def test_report_draft_edit_seeds_draft_and_keeps_media() -> None:
     storage.get.assert_awaited_once_with(draft.media_ref)
     assert "Текущий текст:" in env.text()  # round 5: edit shows the current text
     await env.send("Новый текст")
-    assert "Оставить текущее медиа" in env.buttons()
-    await env.press("Оставить текущее медиа")
+    assert "Оставить медиа" in env.buttons()
+    await env.press("Оставить медиа")
     assert "✅ Shop · link" in env.buttons()  # кнопки засижены из snapshot
     await env.press("Далее")
     await env.press("✅ Sender @sender_bot")
@@ -1074,7 +1074,7 @@ async def test_keep_media_hidden_without_media() -> None:
     await env.press("➕ Новая рассылка")
     await env.send("Привет")
     assert "Без медиа" in env.buttons()
-    assert "Оставить текущее медиа" not in env.buttons()
+    assert "Оставить медиа" not in env.buttons()
 
 
 async def test_report_edit_storage_failure_stays_in_report() -> None:
@@ -1116,7 +1116,7 @@ async def test_report_edit_draft_without_media_skips_storage() -> None:
     await env.press("✏️ Редактировать")
     storage.get.assert_not_awaited()
     await env.send("Новый текст")
-    assert "Оставить текущее медиа" not in env.buttons()
+    assert "Оставить медиа" not in env.buttons()
 
 
 async def test_preview_edit_seeds_media_from_storage() -> None:
@@ -1148,8 +1148,8 @@ async def test_preview_edit_seeds_media_from_storage() -> None:
     await env.press("✏️ Редактировать")
     storage.get.assert_awaited_with("mailings/t/m/a.jpg")
     await env.send("Новый текст")
-    assert "Оставить текущее медиа" in env.buttons()
-    await env.press("Оставить текущее медиа")
+    assert "Оставить медиа" in env.buttons()
+    await env.press("Оставить медиа")
     await env.press("Далее")
     await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
@@ -1167,10 +1167,10 @@ async def test_stale_keep_target_callback_after_back_is_inert() -> None:
     service = _service(tenant.id, buttons=[_button()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
-    await env.press("Оставить текущее")  # label
-    await env.press("Оставить текущее")  # type
+    await env.press("Оставить")  # label
+    await env.press("Оставить")  # type
     data = env._data("mb_keep_target")
     await env.press("Назад")  # cancel -> card, the edit marker is cleared
     await env.client.click(env.messages.last_message(), Forged(data))
@@ -1185,10 +1185,10 @@ async def test_double_click_keep_target_updates_once() -> None:
     service = _service(tenant.id, buttons=[_button()])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "🔘 Кнопки")
-    await env.press("Shop · Ссылка")
+    await env.press("Shop · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
-    await env.press("Оставить текущее")
-    await env.press("Оставить текущее")
+    await env.press("Оставить")
+    await env.press("Оставить")
     data = env._data("mb_keep_target")
     await env.client.click(env.messages.last_message(), Forged(data))
     assert "Кнопка обновлена." in env.text()
@@ -1231,9 +1231,9 @@ async def test_edit_text_step_prefill_skip_and_combined_save() -> None:
     await env.press("✏️ Редактировать")
     assert "Текущий текст:" in env.text()
     assert "Старый текст" in env.text()
-    assert "Оставить текущее" in env.buttons()
-    await env.press("Оставить текущее")  # text skip
-    await env.press("Оставить текущее медиа")
+    assert "Оставить" in env.buttons()
+    await env.press("Оставить")  # text skip
+    await env.press("Оставить медиа")
     await env.press("Далее")
     await env.press("✅ Sender @sender_bot")
     service.update_draft.assert_awaited_once()
@@ -1280,7 +1280,7 @@ async def test_create_text_step_has_no_prefill_or_skip() -> None:
     await env.press("➕ Новая рассылка")
     assert "Отправьте текст рассылки:" in env.text()
     assert "Текущий текст" not in env.text()
-    assert "Оставить текущее" not in env.buttons()
+    assert "Оставить" not in env.buttons()
     await env.send("Привет")
     assert "Без медиа" in env.buttons()
 
@@ -1402,7 +1402,7 @@ async def test_edit_back_clears_marker_and_reentry_reseeds() -> None:
     await env.press("✏️ Редактировать")
     assert "Текущий текст:" in env.text()  # re-entry seeds the prefill again
     assert "Старый текст" in env.text()
-    assert "Оставить текущее" in env.buttons()
+    assert "Оставить" in env.buttons()
 
 
 async def test_bot_step_marks_current_and_keep_saves() -> None:
@@ -1425,12 +1425,12 @@ async def test_bot_step_marks_current_and_keep_saves() -> None:
     await _open(env, "📢 Рассылки")
     await env.press("📝 12.12 00:00 · 0/0")
     await env.press("✏️ Редактировать")
-    await env.press("Оставить текущее")  # text skip
+    await env.press("Оставить")  # text skip
     await env.press("Без медиа")
     await env.press("Далее")
     assert "✅ Sender @sender_bot" in env.buttons()
-    assert "Оставить текущего" in env.buttons()
-    await env.press("Оставить текущего")
+    assert "Оставить бота" in env.buttons()
+    await env.press("Оставить бота")
     service.update_draft.assert_awaited_once()
     assert service.update_draft.await_args is not None
     assert service.update_draft.await_args.kwargs["bot_id"] == sender.id
@@ -1456,7 +1456,7 @@ async def test_create_bot_step_has_no_mark_or_keep() -> None:
     await env.press("Далее")
     assert "Sender @sender_bot" in env.buttons()
     assert not any("✅" in b for b in env.buttons())
-    assert "Оставить текущего" not in env.buttons()
+    assert "Оставить бота" not in env.buttons()
 
 
 # --- round 6: media step hygiene ---------------------------------------------------------

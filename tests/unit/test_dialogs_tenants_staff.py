@@ -255,7 +255,7 @@ async def test_timezone_getters_expose_localized_navigation_fields(
     )
     presets = await tenants_presentation.timezone_presets_getter(manager)
     results = await tenants_presentation.timezone_results_getter(manager)
-    assert presets["btn_search"] == "Поиск"
+    assert presets["btn_search"] == "🔍 Поиск"  # stage B (buttons-emoji)
     assert "btn_next" in results
     assert [label for _, label in results["zones"]] == [
         "Europe/Berlin (UTC+02:00)",
@@ -376,7 +376,7 @@ async def test_create_tenant_calls_service_and_shows_card() -> None:
     await env.start()
     await env.press("Магазины")
     assert "Нет доступных магазинов" in env.text()
-    await env.press("Создать магазин")
+    await env.press("Магазин")
     await env.send("   ")
     assert "от 1 до 128 символов" in env.text()
     await env.send("Shop One")
@@ -394,7 +394,7 @@ async def test_create_tenant_slug_back_returns_name_step() -> None:
     env = Env(SUPER)
     await env.start()
     await env.press("Магазины")
-    await env.press("Создать магазин")
+    await env.press("Магазин")
     await env.send("Shop One")
     await env.press("Назад")
     await env.send("   ")  # name validation fires: we are on the name step
@@ -411,7 +411,7 @@ async def test_service_error_is_localized() -> None:
     env.tenants.errors["create"] = DomainError("taken", code="tenant_slug_taken")
     await env.start()
     await env.press("Магазины")
-    await env.press("Создать магазин")
+    await env.press("Магазин")
     await env.send("Shop")
     await env.send("shop")
     assert error_text("tenant_slug_taken") in env.text()
@@ -580,7 +580,7 @@ async def test_tenant_autostart_notice(restore: bool, enabled: int) -> None:
     await env.start()
     await env.press("Магазины")
     if restore:
-        await env.press("Удалённые магазины")
+        await env.press("Удалённые")
     await env.press(r"Shop \(shop\).*", regex=True)
     await env.press("Восстановить" if restore else "Активировать")
     assert env.tenants.calls[-1] == (operation, ACTOR, shop.id)
@@ -599,7 +599,7 @@ async def test_stale_restore_of_inactive_tenant_does_not_advertise_autostart() -
     env = Env(SUPER, [shop], bot_control_service=bots)
     await env.start()
     await env.press("Магазины")
-    await env.press("Удалённые магазины")
+    await env.press("Удалённые")
     await env.press("Shop (shop)")
 
     # Between rendering and the click, another admin restores and deactivates the shop.
@@ -747,7 +747,7 @@ async def test_restore_from_deleted() -> None:
     env = Env(SUPER, [gone], bot_control_service=bots)
     await env.start()
     await env.press("Магазины")
-    await env.press("Удалённые магазины")
+    await env.press("Удалённые")
     await env.press("Shop D (shop-d)")
     await env.press("Восстановить")
     assert ("restore", ACTOR, gone.id) in env.tenants.calls
@@ -765,7 +765,7 @@ async def test_tenant_list_is_scoped_by_service() -> None:
     assert ("list_tenants", ACTOR) in env.tenants.calls
     buttons = env.buttons()
     assert "Shop 0 (shop-0)" in buttons and "Shop 11 (shop-11)" not in buttons  # page of 10
-    assert "Создать магазин" not in buttons  # no tenants.manage
+    assert "Магазин" not in buttons  # no tenants.manage
 
 
 @R4
@@ -792,7 +792,7 @@ async def test_add_staff_by_telegram_id() -> None:
     env = Env(SUPER)
     await env.start()
     await env.press("Сотрудники")
-    await env.press("Добавить сотрудника")
+    await env.press("Сотрудник")
     await env.send("abc")
     await env.send("99999999999999999999")  # bigint overflow
     assert env.user_service.calls == []
@@ -808,7 +808,7 @@ async def test_add_deleted_staff_opens_card_with_restore() -> None:
     await env.start()
     await env.press("Сотрудники")
     assert "— (888) 🗑" in env.buttons()
-    await env.press("Добавить сотрудника")
+    await env.press("Сотрудник")
     await env.send("888")
     assert error_text("user_deleted") in env.text()
     assert "Восстановить" in env.buttons()
@@ -825,7 +825,7 @@ async def test_own_profile_has_no_status_buttons() -> None:
     await env.press("Сотрудники")
     await env.press(f"— ({ACTOR})")
     buttons = env.buttons()
-    for hidden in ("Деактивировать", "Удалить", "Магазины сотрудника"):
+    for hidden in ("Деактивировать", "Удалить", "Магазины"):
         assert hidden not in buttons
 
 
@@ -837,7 +837,7 @@ async def test_assign_and_unassign_moderator() -> None:
     await env.start()
     await env.press("Сотрудники")
     await env.press("— (321)")
-    await env.press("Магазины сотрудника")
+    await env.press("Магазины")
     env.access.handlers["assign_moderator"] = lambda *a: env.moderated.update({staff.id: [shop]})
     await env.press("▫️ Shop A (shop-a)")
     assert ("assign_moderator", ACTOR, 321, shop.id) in env.access.calls
@@ -983,7 +983,7 @@ async def test_forged_staff_shops_without_moderators_manage_are_rejected() -> No
     await env.start()
     await env.press("Сотрудники")
     await env.press("— (321)")
-    assert "Магазины сотрудника" not in env.buttons()
+    assert "Магазины" not in env.buttons()
     await env.forge("u_card_back", "u_card_back", "u_tenants")
     assert "Нет доступа" in env.text() and "Shop A" not in str(env.buttons())
     await env.forge("u_t_back", "u_t_back", f"u_t_sel:{shop.id}")
@@ -998,10 +998,10 @@ async def test_staff_reader_sees_cards_without_manage_buttons() -> None:
     await env.start()
     assert "Сотрудники" in env.buttons() and "Логи" not in env.buttons()
     await env.press("Сотрудники")
-    assert "Добавить сотрудника" not in env.buttons()
+    assert "Сотрудник" not in env.buttons()
     await env.press("— (321)")
     assert "(321)" in env.text()
-    assert not ({"Деактивировать", "Удалить", "Магазины сотрудника"} & set(env.buttons()))
+    assert not ({"Деактивировать", "Удалить", "Магазины"} & set(env.buttons()))
 
 
 @R4
@@ -1035,7 +1035,7 @@ async def test_settings_manage_alone_does_not_manage_tenants() -> None:
     env = Env(snapshot, [own, gone], visible=[own])
     await env.start()
     await env.press("Магазины")
-    assert "Создать магазин" not in env.buttons()
+    assert "Магазин" not in env.buttons()
     await env.forge("t_sel", f"t_sel:{own.id}", "t_deleted")
     assert "Gone" not in env.text()
     assert "deleted_tenants" not in env.queries.calls
@@ -1054,7 +1054,7 @@ async def test_staff_shops_button_hidden_for_global_access(kind: str) -> None:
     await env.start()
     await env.press("Сотрудники")
     await env.press("— (321)")
-    assert ("Магазины сотрудника" in env.buttons()) is (kind == "moderator")
+    assert ("Магазины" in env.buttons()) is (kind == "moderator")
 
 
 @R4
@@ -1067,7 +1067,7 @@ async def test_forged_staff_shops_of_global_access_user_show_nothing() -> None:
     await env.start()
     await env.press("Сотрудники")
     await env.press("— (321)")
-    assert "Магазины сотрудника" not in env.buttons()
+    assert "Магазины" not in env.buttons()
     await env.forge("deactivate", "deactivate", "u_tenants")
     assert "доступом ко всем магазинам" in env.text()
     assert "Shop A" not in env.text()

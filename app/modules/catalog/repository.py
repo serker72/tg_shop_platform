@@ -61,8 +61,14 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
         limit: int | None = None,
         offset: int = 0,
         include_deleted: bool = False,
+        only_deleted: bool = False,
     ) -> ScopedPage[T]:
-        """Page of the caller's tenant rows; foreign rows never enter the window."""
+        """Page of the caller's tenant rows; foreign rows never enter the window.
+
+        ``only_deleted=True`` - the tombstones only (the «Удалённые» windows, task 3).
+        """
+        if only_deleted:
+            return await self.list_deleted(scope, limit=limit, offset=offset)
         page = await self.list(
             include_deleted=include_deleted,
             limit=limit,
@@ -72,6 +78,32 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
             tenant_column="tenant_id",
         )
         return cast(ScopedPage[T], page)
+
+    async def list_deleted(
+        self,
+        scope: TenantScope,
+        *conditions: Any,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> ScopedPage[T]:
+        """Tombstones of the tenant (``is_deleted IS true``) - the filter is in SQL, BEFORE the
+        page window, so ``truncated`` is honest (``list_filtered`` pattern)."""
+        cap = min(limit or MAX_SCOPED_LIMIT, MAX_SCOPED_LIMIT)
+        stmt = (
+            select(self._model)
+            .where(
+                cast(Any, self._model).tenant_id == scope.tenant_id,
+                self._model.is_deleted.is_(True),
+                *conditions,
+            )
+            .order_by(self._model.created_at, self._model.id)
+            .limit(cap + 1)
+            .offset(offset)
+        )
+        rows = list((await self._session.scalars(stmt)).all())
+        for row in rows[:cap]:
+            scope.ensure_owns(cast(uuid.UUID, _TENANT_OF(row)))
+        return ScopedPage(rows=rows[:cap], truncated=len(rows) > cap, limit=cap)
 
     async def list_filtered(
         self, scope: TenantScope, *conditions: Any, limit: int = MAX_SCOPED_LIMIT

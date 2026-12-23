@@ -364,7 +364,7 @@ async def test_deny_after_delete_hides_buttons() -> None:
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
     del items.units[unit.id]  # entity removed while the card is open
-    await env.press("📌 Закрепить: вкл/выкл")
+    await env.press("📌 Закрепить")
     assert "Нет доступа." in env.text()
     assert not any("Одобрить" in label for label in env.buttons())
 
@@ -444,7 +444,7 @@ async def test_fixed_toggle_success_flow() -> None:
     env = _env(tenant, catalog, items)
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
-    await env.press("📌 Закрепить: вкл/выкл")
+    await env.press("📌 Закрепить")
     assert unit.is_fixed is True
 
 

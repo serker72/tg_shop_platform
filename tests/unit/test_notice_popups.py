@@ -24,7 +24,7 @@ async def test_forged_card_button_of_a_deleted_shop_alerts() -> None:
     a modal alert."""
     shop = _tenant("Shop A", "shop-a", deleted=True)
     env, bot, _control = await _open_card(shop)
-    await env.press("Удалённые магазины")
+    await env.press("Удалённые")
     await env.press(f"{shop.name} ({shop.slug})")
     assert "Восстановить" in env.buttons() and "Лог-каналы" not in env.buttons()
     await env.forge("t_restore", "t_restore", "t_log_channels")

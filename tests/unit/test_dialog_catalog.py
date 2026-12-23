@@ -304,9 +304,9 @@ async def test_bulk_activate_flow() -> None:
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
     await env.press("Позиции")
-    await env.press("Массовое редактирование")
+    await env.press("Массово")
     await env.press(".*Товар.*", regex=True)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert fake.bulk_calls == [([product.id], True)]
     assert "Готово" in env.text()
 
@@ -360,9 +360,9 @@ async def test_forged_bulk_item_rejected() -> None:
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
     await env.press("Позиции")
-    await env.press("Массовое редактирование")
+    await env.press("Массово")
     await env.forge("bulk_item", product.id.hex, uuid4().hex)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert "не найден" in env.text()
     assert fake.bulk_calls == []
 
@@ -446,9 +446,9 @@ async def test_placement_bulk_activate_flow() -> None:
     await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     await env.press("Размещения")
-    await env.press("Массовое редактирование")
+    await env.press("Массово")
     await env.press(".*Sub.*", regex=True)
-    await env.press("Активировать выбранные")
+    await env.press("Активировать")
     assert fake.bulk_placement_calls == [([placement.id], True)]
 
 

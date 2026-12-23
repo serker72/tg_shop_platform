@@ -226,10 +226,10 @@ async def _guard(event: CallbackQuery | Message, manager: DialogManager) -> bool
 
 def _labels() -> dict[str, Any]:
     return {
-        "btn_create": _("Создать роль"),
-        "btn_perms": _("Права роли"),
-        "btn_rename": _("Переименовать"),
-        "btn_save": _("Сохранить"),
+        "btn_create": _("➕ Роль"),
+        "btn_perms": _("🔑 Права роли"),
+        "btn_rename": _("✏️ Имя"),
+        "btn_save": _("💾 Сохранить"),
         **nav_texts(),
     }
 
@@ -636,7 +636,7 @@ def roles_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 Button(
                     Format("{btn_perms}"),
                     id="r_perms_open",
@@ -659,6 +659,7 @@ def roles_dialog() -> Dialog:
                     when="can_activate",
                 ),
                 Button(Format("{btn_delete}"), id="delete", on_click=on_ask, when="can_delete"),
+                width=2,
             ),
             nav_menu_row(_back(RolesSG.list, "r_card_back")),
             state=RolesSG.card,

@@ -1,6 +1,7 @@
 """Шапка выбранного магазина во всех окнах CatalogSG и ItemsSG."""
 
 from types import SimpleNamespace
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -32,6 +33,14 @@ class HeadingCatalog(FakeCatalog):
         self.placements[escaped_placement.id] = escaped_placement
         placement = _placement(tenant_id, self.product.id, next(iter(self.subcategories)))
         self.placements[placement.id] = placement
+
+    # task 3: the «Удалённые» windows read the tombstones (none in this scene)
+    async def list_deleted_sections(self, actor: int, tenant_id: UUID) -> Any:
+        return SimpleNamespace(rows=[], truncated=False)
+
+    list_deleted_categories = list_deleted_sections
+    list_deleted_subcategories = list_deleted_sections
+    list_deleted_products = list_deleted_sections
 
     async def list_categories(
         self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None
@@ -92,7 +101,7 @@ async def escaped_env() -> Env:
 PRODUCT = ("Позиции", ".*Том 1.*")
 PLACEMENTS = (*PRODUCT, "Размещения")
 PLACEMENT = (*PLACEMENTS, ".*Романы.*")
-BULK = "Массовое редактирование"
+BULK = "Массово"
 ITEMS = (*PRODUCT, "Товары")
 QUEUE = ("⏳ Очередь одобрения",)
 CATEGORY = ("Категории", ".*Проза.*")
@@ -130,6 +139,11 @@ ROUTES = {
     "placement_bulk": (*PLACEMENTS, BULK),
     "placement_bulk_prices_currency": (*PLACEMENTS, BULK, ".*Романы.*", "Цены выбранных"),
     "placement_bulk_prices": (*PLACEMENTS, BULK, ".*Романы.*", "Цены выбранных", ".*USD.*"),
+    # task 3: the windows of the soft-deleted records (the shop heading stays)
+    "sections_deleted": ("Разделы", "🗑 Удалённые"),
+    "categories_deleted": ("Категории", "🗑 Удалённые"),
+    "subcategories_deleted": ("Подкатегории", "🗑 Удалённые"),
+    "products_deleted": ("Позиции", "🗑 Удалённые"),
     "bulk": ("Позиции", BULK),
     "bulk_prices_currency": ("Позиции", BULK, ".*Том 1.*", "Цены выбранных"),
     "bulk_prices": ("Позиции", BULK, ".*Том 1.*", "Цены выбранных", ".*USD.*"),

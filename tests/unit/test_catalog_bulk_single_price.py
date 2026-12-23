@@ -106,7 +106,7 @@ def _env(tenant: SimpleNamespace, fake: BulkPriceCatalog) -> Env:
 async def _to_bulk(env: Env, tenant: SimpleNamespace, fake: BulkPriceCatalog) -> None:
     await _open_catalog(env, tenant)
     await env.press("Позиции")
-    await env.press("Массовое редактирование")
+    await env.press("Массово")
     for product in fake.products.values():
         await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
     assert f"Выбрано: {len(fake.products)}" in env.text()
@@ -166,7 +166,7 @@ async def test_bulk_prices_choice_then_one_price_saves_only_that_currency(
     assert first.price_rub == (Decimal("33") if currency == "RUB" else Decimal("10"))
     assert second.price_usd == (Decimal("33") if currency == "USD" else Decimal("2"))
     assert first.price_eur == (Decimal("33") if currency == "EUR" else None)
-    assert "Массовое редактирование" in env.text()  # back on the bulk window
+    assert "Массово" in env.text()  # back on the bulk window
 
 
 async def test_bulk_prices_back_returns_to_currency_choice() -> None:
@@ -182,7 +182,7 @@ async def test_bulk_prices_back_returns_to_currency_choice() -> None:
     for code in CURRENCIES:
         assert env.buttons().count(code) == 1
     await env.press("Назад")  # currency choice -> bulk window
-    assert "Массовое редактирование" in env.text()
+    assert "Массово" in env.text()
     assert fake.bulk_price_calls == []
 
 
@@ -237,7 +237,7 @@ async def test_bulk_prices_dash_clears_only_non_base_currency(currency: str) -> 
     for product, base in ((first, "10"), (second, "20")):
         assert getattr(product, f"price_{other.lower()}") is None  # cleared
         assert getattr(product, f"price_{currency.lower()}") == Decimal(base)  # base untouched
-    assert "Массовое редактирование" in env.text()
+    assert "Массово" in env.text()
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)
@@ -391,7 +391,7 @@ async def test_bulk_placement_prices_choice_then_one_price_saves_only_that_curre
     assert first.price_override_rub == (Decimal("33") if currency == "RUB" else Decimal("5"))
     assert second.price_override_usd == (Decimal("33") if currency == "USD" else Decimal("2"))
     assert second.price_override_eur == (Decimal("33") if currency == "EUR" else None)
-    assert "Массовое редактирование" in env.text()  # back on the placement bulk window
+    assert "Массово" in env.text()  # back on the placement bulk window
 
 
 @pytest.mark.parametrize("currency", CURRENCIES)
@@ -414,7 +414,7 @@ async def test_bulk_placement_prices_dash_resets_only_that_currency(currency: st
         assert getattr(placement, f"price_override_{other.lower()}") == Decimal(
             {"RUB": "5", "USD": "6", "EUR": "7"}[other]
         )
-    assert "Массовое редактирование" in env.text()
+    assert "Массово" in env.text()
 
 
 async def test_bulk_placement_prices_back_returns_to_currency_choice() -> None:
@@ -430,7 +430,7 @@ async def test_bulk_placement_prices_back_returns_to_currency_choice() -> None:
     for code in CURRENCIES:
         assert env.buttons().count(code) == 1
     await env.press("Назад")  # currency choice -> placement bulk window
-    assert "Массовое редактирование" in env.text()
+    assert "Массово" in env.text()
     assert fake.bulk_placement_price_calls == []
 
 

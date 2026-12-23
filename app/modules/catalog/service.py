@@ -31,6 +31,7 @@ from app.modules.catalog.models import (
     Category,
     CategorySubcategory,
     Product,
+    ProductItem,
     ProductPlacement,
     Section,
     Subcategory,
@@ -471,6 +472,11 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.sections.list_for_tenant(self._scope(tenant_id))
 
+    async def list_deleted_sections(self, actor: int, tenant_id: UUID) -> ScopedPage[Section]:
+        """Tombstones of the shop (``is_deleted``): the «Удалённые» window of the catalog."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.sections.list_for_tenant(self._scope(tenant_id), only_deleted=True)
+
     async def get_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> Section:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self._entity(self.sections, tenant_id, section_id, "section_not_found")
@@ -517,15 +523,16 @@ class CatalogService:
 
     async def delete_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> None:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
-        section = await self._entity(self.sections, tenant_id, section_id, "section_not_found")
-        count = await self.session.scalar(
-            select(func.count())
-            .select_from(Category)
-            .where(Category.section_id == section_id, Category.is_deleted.is_(False))
-        )
-        if count:
-            raise DomainError("Section has categories", code="section_not_empty")
+        section = await self._entity(self.sections, tenant_id, section_id, "section_not_empty")
         async with self._transaction():
+            # The link check runs INSIDE the transaction (no TOCTOU between check and delete).
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(Category)
+                .where(Category.section_id == section_id, Category.is_deleted.is_(False))
+            )
+            if count:
+                raise DomainError("Section has categories", code="section_not_empty")
             await self.sections.soft_delete(section)
             await self._audit(
                 actor, tenant_id, "product_change", "section", section.id, {"deleted": True}
@@ -540,6 +547,17 @@ class CatalogService:
         if section_id is not None:
             return await self.categories.list_for_section(self._scope(tenant_id), section_id)
         return await self.categories.list_for_tenant(self._scope(tenant_id))
+
+    async def list_deleted_categories(
+        self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None
+    ) -> ScopedPage[Category]:
+        """Tombstones of the shop, or of ONE section when the list was opened from it."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        if section_id is not None:
+            return await self.categories.list_deleted(
+                self._scope(tenant_id), Category.section_id == section_id
+            )
+        return await self.categories.list_for_tenant(self._scope(tenant_id), only_deleted=True)
 
     async def get_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> Category:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
@@ -619,15 +637,35 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
         category = await self._entity(self.categories, tenant_id, category_id, "category_not_found")
         async with self._transaction():
-            # Pure M2M links carry no history: remove them physically (RolePermission pattern).
-            for subcategory_id in await self.links.subcategory_ids(
-                category_id, scope=self._scope(tenant_id)
-            ):
-                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            # The link checks run INSIDE the transaction (no TOCTOU between check and delete).
+            await self._require_category_free(category_id)
+            # Soft delete keeps the M2M links: they come back with the restored category.
             await self.categories.soft_delete(category)
             await self._audit(
                 actor, tenant_id, "product_change", "category", category.id, {"deleted": True}
             )
+
+    async def _require_category_free(self, category_id: UUID) -> None:
+        """Active subcategories (M2M) or active placements in them refuse the deletion."""
+        linked = select(CategorySubcategory.subcategory_id).where(
+            CategorySubcategory.category_id == category_id
+        )
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(Subcategory)
+            .where(Subcategory.id.in_(linked), Subcategory.is_deleted.is_(False))
+        )
+        if count:
+            raise DomainError("Category has subcategories", code="category_in_use")
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(ProductPlacement)
+            .where(
+                ProductPlacement.subcategory_id.in_(linked), ProductPlacement.is_deleted.is_(False)
+            )
+        )
+        if count:
+            raise DomainError("Category has placements", code="category_in_use")
 
     async def category_subcategory_ids(
         self, actor: int, tenant_id: UUID, category_id: UUID
@@ -667,6 +705,12 @@ class CatalogService:
     async def list_subcategories(self, actor: int, tenant_id: UUID) -> ScopedPage[Subcategory]:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.subcategories.list_for_tenant(self._scope(tenant_id))
+
+    async def list_deleted_subcategories(
+        self, actor: int, tenant_id: UUID
+    ) -> ScopedPage[Subcategory]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.subcategories.list_for_tenant(self._scope(tenant_id), only_deleted=True)
 
     async def get_subcategory(
         self, actor: int, tenant_id: UUID, subcategory_id: UUID
@@ -723,23 +767,19 @@ class CatalogService:
         subcategory = await self._entity(
             self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
         )
-        count = await self.session.scalar(
-            select(func.count())
-            .select_from(ProductPlacement)
-            .where(
-                ProductPlacement.subcategory_id == subcategory_id,
-                ProductPlacement.is_deleted.is_(False),
-            )
-        )
-        if count:
-            raise DomainError("Subcategory has placements", code="subcategory_in_use")
         async with self._transaction():
-            # Pure M2M links carry no history: remove them physically (RolePermission
-            # pattern), mirroring delete_category - no dead links to a tombstone.
-            for category_id in await self.links.category_ids(
-                subcategory_id, scope=self._scope(tenant_id)
-            ):
-                await self.links.unlink(category_id, subcategory_id, scope=self._scope(tenant_id))
+            # The link check runs INSIDE the transaction (no TOCTOU between check and delete).
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductPlacement)
+                .where(
+                    ProductPlacement.subcategory_id == subcategory_id,
+                    ProductPlacement.is_deleted.is_(False),
+                )
+            )
+            if count:
+                raise DomainError("Subcategory has placements", code="subcategory_in_use")
+            # Soft delete keeps the M2M links (task 3): no physical unlink of a tombstone.
             await self.subcategories.soft_delete(subcategory)
             await self._audit(
                 actor, tenant_id, "product_change", "subcategory", subcategory.id, {"deleted": True}
@@ -750,6 +790,10 @@ class CatalogService:
     async def list_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.products.list_for_tenant(self._scope(tenant_id))
+
+    async def list_deleted_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        return await self.products.list_for_tenant(self._scope(tenant_id), only_deleted=True)
 
     async def get_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> Product:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
@@ -1004,10 +1048,171 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
         product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
         async with self._transaction():
+            # Inside the transaction (no TOCTOU). Only items ON SALE block the deletion:
+            # SOLD / ARCHIVED units are history and leave with the product.
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductItem)
+                .where(
+                    ProductItem.product_id == product_id,
+                    ProductItem.is_deleted.is_(False),
+                    ProductItem.status == "AVAILABLE",
+                )
+            )
+            if count:
+                raise DomainError("Product has items on sale", code="product_in_use")
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(ProductPlacement)
+                .where(
+                    ProductPlacement.product_id == product_id,
+                    ProductPlacement.is_deleted.is_(False),
+                )
+            )
+            if count:
+                raise DomainError("Product has placements", code="product_in_use")
             await self.products.soft_delete(product)
             await self._audit(
                 actor, tenant_id, "product_change", "product", product.id, {"deleted": True}
             )
+
+    # --- restore (task 3) -------------------------------------------------------------------
+
+    async def _restore_entity(
+        self,
+        repo: BaseRepository[Any],
+        tenant_id: UUID,
+        entity_id: UUID,
+        *,
+        entity: str,
+        code: str,
+        actor: int,
+    ) -> bool:
+        """``is_deleted=false`` only (``is_active`` is untouched); ``False`` = skipped."""
+        async with self._transaction():
+            return await self._restore_in_transaction(
+                repo, tenant_id, entity_id, entity=entity, code=code, actor=actor
+            )
+
+    async def _restore_in_transaction(
+        self,
+        repo: BaseRepository[Any],
+        tenant_id: UUID,
+        entity_id: UUID,
+        *,
+        entity: str,
+        code: str,
+        actor: int,
+    ) -> bool:
+        """One restore inside the caller's transaction; ``False`` = a live entity is skipped."""
+        row = await repo.get_by_id(entity_id, include_deleted=True)
+        if row is None or getattr(row, "tenant_id", None) != tenant_id:
+            raise EntityNotFoundError(f"{entity} not found", code=code)
+        if not getattr(row, "is_deleted", False):
+            return False  # a live entity is not restored (quietly)
+        await repo.restore(row)
+        await self._audit(
+            actor,
+            tenant_id,
+            "product_change",
+            entity,
+            row.id,
+            {"restored": True},
+            log_action="product_change",
+        )
+        return True
+
+    async def _restore_many(
+        self,
+        repo: BaseRepository[Any],
+        actor: int,
+        tenant_id: UUID,
+        ids: Sequence[UUID],
+        *,
+        entity: str,
+    ) -> dict[str, list[UUID]]:
+        """One permission check and ONE transaction for the whole batch; ``ok`` / ``skipped``
+        by id (a live or unknown/foreign id is skipped, the batch is not interrupted)."""
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        code = f"{entity}_not_found"
+        ok: list[UUID] = []
+        skipped: list[UUID] = []
+        async with self._transaction():
+            for entity_id in ids:
+                try:
+                    restored = await self._restore_in_transaction(
+                        repo, tenant_id, entity_id, entity=entity, code=code, actor=actor
+                    )
+                except EntityNotFoundError:
+                    restored = False  # unknown / foreign id: skipped, the batch continues
+                (ok if restored else skipped).append(entity_id)
+        return {"ok": ok, "skipped": skipped}
+
+    async def restore_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.sections,
+            tenant_id,
+            section_id,
+            entity="section",
+            code="section_not_found",
+            actor=actor,
+        )
+
+    async def restore_category(self, actor: int, tenant_id: UUID, category_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.categories,
+            tenant_id,
+            category_id,
+            entity="category",
+            code="category_not_found",
+            actor=actor,
+        )
+
+    async def restore_subcategory(self, actor: int, tenant_id: UUID, subcategory_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.subcategories,
+            tenant_id,
+            subcategory_id,
+            entity="subcategory",
+            code="subcategory_not_found",
+            actor=actor,
+        )
+
+    async def restore_product(self, actor: int, tenant_id: UUID, product_id: UUID) -> None:
+        await self._require(actor, tenant_id, PRODUCTS_DELETE, write=True)
+        self._noop = not await self._restore_entity(
+            self.products,
+            tenant_id,
+            product_id,
+            entity="product",
+            code="product_not_found",
+            actor=actor,
+        )
+
+    async def restore_many_sections(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.sections, actor, tenant_id, ids, entity="section")
+
+    async def restore_many_categories(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.categories, actor, tenant_id, ids, entity="category")
+
+    async def restore_many_subcategories(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(
+            self.subcategories, actor, tenant_id, ids, entity="subcategory"
+        )
+
+    async def restore_many_products(
+        self, actor: int, tenant_id: UUID, ids: Sequence[UUID]
+    ) -> dict[str, list[UUID]]:
+        return await self._restore_many(self.products, actor, tenant_id, ids, entity="product")
 
     # --- placements -----------------------------------------------------------------------
 

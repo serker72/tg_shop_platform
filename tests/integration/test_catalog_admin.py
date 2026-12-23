@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.catalog.models import Product, ProductPlacement
+from app.modules.catalog.models import CategorySubcategory, Product, ProductPlacement
 from app.modules.catalog.repository import ProductPlacementRepository
 from app.modules.catalog.service import (
     INVALID_SORT_ORDER,
@@ -362,7 +362,8 @@ async def test_partial_clear_and_description_key_preserved(session: AsyncSession
     assert placement.description_override_i18n == {"en": "Old"}
 
 
-async def test_delete_subcategory_cleans_m2m_links(session: AsyncSession) -> None:
+async def test_delete_subcategory_keeps_m2m_links(session: AsyncSession) -> None:
+    """Task 3: soft delete keeps the CategorySubcategory links; they return with the restore."""
     service, _ = make_service(session)
     tenant_id = await make_tenant(session)
     section = await service.create_section(ACTOR, tenant_id, name="Sec")
@@ -370,7 +371,78 @@ async def test_delete_subcategory_cleans_m2m_links(session: AsyncSession) -> Non
     subcategory = await service.create_subcategory(ACTOR, tenant_id, name="Sub")
     await service.toggle_category_link(ACTOR, tenant_id, category.id, subcategory.id, linked=True)
     await service.delete_subcategory(ACTOR, tenant_id, subcategory.id)
-    assert list(await service.category_subcategory_ids(ACTOR, tenant_id, category.id)) == []
+    # the physical link row survives the soft delete of the subcategory
+    linked = await session.scalar(
+        select(func.count())
+        .select_from(CategorySubcategory)
+        .where(
+            CategorySubcategory.category_id == category.id,
+            CategorySubcategory.subcategory_id == subcategory.id,
+        )
+    )
+    assert linked == 1
+    await service.restore_subcategory(ACTOR, tenant_id, subcategory.id)
+    assert list(await service.category_subcategory_ids(ACTOR, tenant_id, category.id)) == [
+        subcategory.id
+    ]
+
+
+async def test_delete_category_blocked_by_active_links(session: AsyncSession) -> None:
+    """Task 3: an active linked subcategory OR an active placement in a linked subcategory
+    refuses the deletion (``category_in_use``); without them the category is soft deleted."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    section = await service.create_section(ACTOR, tenant_id, name="Sec")
+    category = await service.create_category(ACTOR, tenant_id, section_id=section.id, name="Cat")
+    product_id, subcategory_id, placement_id = await _product_with_placement(service, tenant_id)
+    await service.toggle_category_link(ACTOR, tenant_id, category.id, subcategory_id, linked=True)
+    # an active placement in a linked subcategory
+    with pytest.raises(DomainError) as caught:
+        await service.delete_category(ACTOR, tenant_id, category.id)
+    assert caught.value.code == "category_in_use"
+    category_row = await service.categories.get_by_id(category.id)
+    assert category_row is not None and category_row.is_deleted is False
+    await service.delete_placement(ACTOR, tenant_id, placement_id)
+    # the subcategory itself is still an active link
+    with pytest.raises(DomainError) as caught:
+        await service.delete_category(ACTOR, tenant_id, category.id)
+    assert caught.value.code == "category_in_use"
+    await service.toggle_category_link(ACTOR, tenant_id, category.id, subcategory_id, linked=False)
+    await service.delete_category(ACTOR, tenant_id, category.id)
+    assert (await service.list_categories(ACTOR, tenant_id)).rows == []
+    # the deleted category keeps its own section link and comes back with the restore
+    await service.restore_category(ACTOR, tenant_id, category.id)
+    assert [row.id for row in (await service.list_categories(ACTOR, tenant_id)).rows] == [
+        category.id
+    ]
+
+
+async def test_delete_product_blocked_by_active_placement(session: AsyncSession) -> None:
+    """Task 3: an active placement refuses ``delete_product`` (``product_in_use``); the
+    product is deleted once the placement is gone."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    product_id, _, placement_id = await _product_with_placement(service, tenant_id)
+    with pytest.raises(DomainError) as caught:
+        await service.delete_product(ACTOR, tenant_id, product_id)
+    assert caught.value.code == "product_in_use"
+    assert (await service.get_product(ACTOR, tenant_id, product_id)).is_deleted is False
+    await service.delete_placement(ACTOR, tenant_id, placement_id)
+    await service.delete_product(ACTOR, tenant_id, product_id)
+    assert (await service.list_products(ACTOR, tenant_id)).rows == []
+
+
+async def test_delete_subcategory_blocked_by_active_placement(session: AsyncSession) -> None:
+    """Task 3: an active placement refuses ``delete_subcategory`` (``subcategory_in_use``)."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    _, subcategory_id, placement_id = await _product_with_placement(service, tenant_id)
+    with pytest.raises(DomainError) as caught:
+        await service.delete_subcategory(ACTOR, tenant_id, subcategory_id)
+    assert caught.value.code == "subcategory_in_use"
+    await service.delete_placement(ACTOR, tenant_id, placement_id)
+    await service.delete_subcategory(ACTOR, tenant_id, subcategory_id)
+    assert (await service.list_subcategories(ACTOR, tenant_id)).rows == []
 
 
 async def test_bulk_placement_prices_and_restore_reset(session: AsyncSession) -> None:
@@ -503,3 +575,66 @@ async def test_update_placement_sort_order_is_saved_and_audited(session: AsyncSe
     assert await service.copy_placement(ACTOR, tenant_id, placement.id, [other.id, other.id]) == (
         PlacementCopyResult(copied=0, skipped=1)
     )
+
+
+# --- task 3 fix-wave: soft delete / restore edge cases (not run by `make test-unit-dev`) -------
+
+
+async def test_delete_product_blocked_only_by_items_on_sale(session: AsyncSession) -> None:
+    """An AVAILABLE unit blocks ``delete_product`` (``product_in_use``); a SOLD unit is history
+    and does not block it."""
+    from sqlalchemy import update
+
+    from app.modules.catalog.models import ProductItem
+    from app.modules.catalog.service_items import CatalogItemsService
+
+    service, _ = make_service(session)
+    items = CatalogItemsService(
+        session, permissions=RecordingPermissions(), audit=SqlAuditLogger(), storage=AsyncMock()
+    )
+    tenant_id = await make_tenant(session)
+    product = await service.create_product(ACTOR, tenant_id, name="P", price_rub=Decimal("10"))
+    item = await items.upload_item(ACTOR, tenant_id, product.id, files=[(b"x", "photo")])
+    with pytest.raises(DomainError) as caught:
+        await service.delete_product(ACTOR, tenant_id, product.id)
+    assert caught.value.code == "product_in_use"
+    await session.execute(
+        update(ProductItem).where(ProductItem.id == item.id).values(status="SOLD")
+    )
+    await session.commit()
+    await service.delete_product(ACTOR, tenant_id, product.id)
+    assert (await service.get_product(ACTOR, tenant_id, product.id)).is_deleted is True
+
+
+async def test_list_deleted_ignores_live_rows_beyond_the_cap(session: AsyncSession) -> None:
+    """``list_deleted_*`` filters tombstones in SQL: 100+ live rows do not push the single
+    tombstone out of the window and do not lie about ``truncated``."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    victim = await service.create_section(ACTOR, tenant_id, name="Victim")
+    for index in range(101):
+        await service.create_section(ACTOR, tenant_id, name=f"Live {index}")
+    await service.delete_section(ACTOR, tenant_id, victim.id)
+    page = await service.list_deleted_sections(ACTOR, tenant_id)
+    assert [row.id for row in page.rows] == [victim.id]
+    assert page.truncated is False
+
+
+async def test_restore_category_under_deleted_section_is_allowed(session: AsyncSession) -> None:
+    """A category is restored while its section is still deleted (decision: no skip); after the
+    section is restored the category is back in the section list."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    section = await service.create_section(ACTOR, tenant_id, name="Sec")
+    category = await service.create_category(ACTOR, tenant_id, section_id=section.id, name="Cat")
+    await service.delete_category(ACTOR, tenant_id, category.id)
+    await service.delete_section(ACTOR, tenant_id, section.id)
+    await service.restore_category(ACTOR, tenant_id, category.id)
+    restored = await service.categories.get_by_id(category.id, include_deleted=True)
+    assert restored is not None
+    assert restored.is_deleted is False and restored.is_active is False
+    await service.restore_section(ACTOR, tenant_id, section.id)
+    assert [
+        row.id
+        for row in (await service.list_categories(ACTOR, tenant_id, section_id=section.id)).rows
+    ] == [category.id]

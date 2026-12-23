@@ -119,8 +119,8 @@ def _setting_label(key: str) -> str:
         "is_notifications_enabled": _("Уведомления"),
         "default_language_code": _("Язык по умолчанию"),
         "currency": _("Валюта"),
-        "support_chat_id": _("Чат поддержки"),
-        "news_chat_id": _("Чат новостей"),
+        "support_chat_id": _("💬 Чат поддержки"),
+        "news_chat_id": _("📢 Чат новостей"),
     }
     return labels.get(key, key)
 
@@ -182,8 +182,8 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "text": compose_heading(dialog_manager, title),
         "tenants": items,
         "can_manage": _can_manage(dialog_manager),
-        "btn_create": _("Создать магазин"),
-        "btn_deleted": _("Удалённые магазины"),
+        "btn_create": _("➕ Магазин"),
+        "btn_deleted": _("🗑 Удалённые"),
         **nav_texts(),
     }
 
@@ -617,7 +617,7 @@ async def timezone_presets_getter(dialog_manager: DialogManager, **kwargs: Any) 
     return {
         "text": compose(dialog_manager, _("Выберите часовой пояс")),
         "zones": [(z, f"{'✅' if z == current else '▫️'} {z}") for z in TIMEZONE_PRESETS],
-        "btn_search": _("Поиск"),
+        "btn_search": _("🔍 Поиск"),
         **nav_texts(),
     }
 
@@ -680,7 +680,7 @@ async def timezone_results_getter(dialog_manager: DialogManager, **kwargs: Any) 
     data.pop("timezone_shown", None)
     data.pop("timezone_has_next", None)
     if await _timezone_tenant(dialog_manager) is None or "timezone_query" not in data:
-        return _not_found(dialog_manager, zones=[], has_next=False, btn_next=_("Далее"))
+        return _not_found(dialog_manager, zones=[], has_next=False, btn_next=_("➡️ Далее"))
     query = data["timezone_query"]
     rows, has_next = timezone_page(query, data.get("timezone_page", 0))
     data["timezone_shown"] = [zone for zone, _ in rows]
@@ -689,7 +689,7 @@ async def timezone_results_getter(dialog_manager: DialogManager, **kwargs: Any) 
         "text": compose(dialog_manager, _("Результаты поиска: {query}").format(query=query)),
         "zones": [(z, f"{z} ({_format_utc_offset(offset)})") for z, offset in rows],
         "has_next": has_next,
-        "btn_next": _("Далее"),
+        "btn_next": _("➡️ Далее"),
         **nav_texts(),
     }
 

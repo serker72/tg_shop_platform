@@ -26,7 +26,15 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ContentType, Message
 from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Row, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import (
+    Button,
+    Cancel,
+    Group,
+    Multiselect,
+    Row,
+    Select,
+    SwitchTo,
+)
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -44,12 +52,14 @@ from app.modules.catalog.service import (
     parse_price,
 )
 from app.modules.catalog.service_items import CatalogItemsService
-from app.modules.iam.presentation.tg_master.common import parse_uuid
+from app.modules.iam.permissions import PRODUCTS_DELETE
+from app.modules.iam.presentation.tg_master.common import parse_uuid, snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
+    answer_alert,
     compose,
     compose_heading,
     error_text,
@@ -116,6 +126,10 @@ def _error_messages() -> dict[str, str]:
         "placement_not_found": _("Размещение не найдено."),
         "section_not_empty": _("В разделе есть категории — сначала перенесите или удалите их."),
         "subcategory_in_use": _("Подкатегория используется размещениями."),
+        "category_in_use": _(
+            "В категории есть подкатегории или размещения — сначала перенесите или удалите их."
+        ),
+        "product_in_use": _("У позиции есть товары в продаже или размещения — сначала удалите их."),
         "placement_exists": _("Позиция уже размещена в этой подкатегории."),
         "nothing_selected": _("Ничего не выбрано."),
         "nothing_to_change": _("Нечего менять: не указана ни одна цена."),
@@ -165,11 +179,11 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "btn_toggle": _("🔘 Активность"),
         "btn_unlimited": _("♾ Бесконечный"),
         "btn_media": _("🖼 Медиа"),
-        "btn_placements": _("📦 Размещения"),
-        "btn_bulk": _("Массовое редактирование"),
+        "btn_placements": _("📍 Размещения"),
+        "btn_bulk": _("✏️ Массово"),
         "btn_copy_apply": _("📋 Копировать"),
-        "btn_bulk_activate": _("Активировать выбранные"),
-        "btn_bulk_deactivate": _("Деактивировать выбранные"),
+        "btn_bulk_activate": _("▶️ Активировать"),
+        "btn_bulk_deactivate": _("⏸ Деактивировать"),
         "btn_items": _("📦 Товары"),
         "btn_pending": _("⏳ Очередь одобрения"),
         **nav_texts(),
@@ -334,6 +348,8 @@ async def sections_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "items": [(s.id.hex, short(get_localized(s.name_i18n, lang, lang))) for s in rows],
         "can_add": True,
         "btn_add": _("➕ Добавить"),
+        "can_edit": True,
+        "btn_deleted": _("🗑 Удалённые"),
         **nav_texts(),
     }
 
@@ -463,6 +479,8 @@ async def categories_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         "items": [(c.id.hex, short(get_localized(c.name_i18n, lang, lang))) for c in rows],
         "can_add": section_id is not None,
         "btn_add": _("➕ Добавить"),
+        "can_edit": True,
+        "btn_deleted": _("🗑 Удалённые"),
         **nav_texts(),
     }
 
@@ -680,6 +698,8 @@ async def subcategories_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
         "items": [(sc.id.hex, short(get_localized(sc.name_i18n, lang, lang))) for sc in rows],
         "can_add": True,
         "btn_add": _("➕ Добавить"),
+        "can_edit": True,
+        "btn_deleted": _("🗑 Удалённые"),
         **nav_texts(),
     }
 
@@ -812,7 +832,9 @@ async def products_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         ],
         "can_add": True,
         "btn_add": _("➕ Добавить"),
-        "btn_bulk": _("Массовое редактирование"),
+        "can_edit": True,
+        "btn_deleted": _("🗑 Удалённые"),
+        "btn_bulk": _("✏️ Массово"),
         **nav_texts(),
     }
 
@@ -914,7 +936,7 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         "btn_prices": _("💰 Цены"),
         "btn_media": _("🖼 Медиа"),
         "btn_unlimited": _("♾ Бесконечный"),
-        "btn_placements": _("📦 Размещения"),
+        "btn_placements": _("📍 Размещения"),
         "btn_items": _("📦 Товары"),
         **nav_texts(),
     }
@@ -1506,7 +1528,7 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
         "items": items,
         "can_add": True,
         "btn_add": _("➕ Разместить"),
-        "btn_bulk": _("Массовое редактирование"),
+        "btn_bulk": _("✏️ Массово"),
         **nav_texts(),
     }
 
@@ -1811,9 +1833,9 @@ async def bulk_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
             for p in rows
         ],
         "can_bulk": True,
-        "btn_bulk_activate": _("Активировать выбранные"),
-        "btn_bulk_deactivate": _("Деактивировать выбранные"),
-        "btn_prices": _("Цены выбранных"),
+        "btn_bulk_activate": _("▶️ Активировать"),
+        "btn_bulk_deactivate": _("⏸ Деактивировать"),
+        "btn_prices": _("💰 Цены выбранных"),
         **nav_texts(),
     }
 
@@ -1889,9 +1911,9 @@ async def placement_bulk_getter(dialog_manager: DialogManager, **kwargs: Any) ->
             for p in page.rows
         ],
         "can_bulk": True,
-        "btn_bulk_activate": _("Активировать выбранные"),
-        "btn_bulk_deactivate": _("Деактивировать выбранные"),
-        "btn_prices": _("Цены выбранных"),
+        "btn_bulk_activate": _("▶️ Активировать"),
+        "btn_bulk_deactivate": _("⏸ Деактивировать"),
+        "btn_prices": _("💰 Цены выбранных"),
         **nav_texts(),
     }
 
@@ -1926,6 +1948,205 @@ def _placement_bulk_active(flag: bool) -> Any:
             manager.dialog_data["placement_bulk_ids"] = []
 
     return handler
+
+
+# --- soft delete / restore (task 3) --------------------------------------------------------
+
+#: Popup of a restore: ``is_active`` is left untouched by the service.
+RESTORED_TEXT = _(
+    "Восстановлено: {n}. Активность не изменялась — при необходимости включите записи вручную."
+)
+#: entity -> (list method of the service, restore-many method, list state to go back to).
+_DELETED: Final[dict[str, tuple[str, str, Any]]] = {
+    "sections": ("list_deleted_sections", "restore_many_sections", CatalogSG.sections),
+    "categories": ("list_deleted_categories", "restore_many_categories", CatalogSG.categories),
+    "subcategories": (
+        "list_deleted_subcategories",
+        "restore_many_subcategories",
+        CatalogSG.subcategories,
+    ),
+    "products": ("list_deleted_products", "restore_many_products", CatalogSG.products),
+}
+_DELETED_WIDGET_SUFFIX = "_del_sel"
+
+
+def _deleted_widget_id(entity: str) -> str:
+    """Per-entity id of the multiselect: the checked set is never inherited by another window."""
+    return f"{entity}{_DELETED_WIDGET_SUFFIX}"
+
+
+#: Entity -> dialog_data key of the parent the list was opened from (optional filter).
+_DELETED_PARENT: Final[dict[str, str]] = {"categories": "section_id"}
+
+
+def _deleted_window(manager: DialogManager) -> Any:
+    """The window of the current state (its ``del_sel`` multiselect is the one to act on)."""
+    state = manager.current_context().state
+    # aiogram-dialog runtime API: ``DialogManager`` of the protocol has no ``dialog`` yet.
+    dialog = cast(Any, manager).dialog()
+    return next(window for window in dialog.windows.values() if window.state == state)
+
+
+def _deleted_selector(manager: DialogManager) -> Any | None:
+    """The ``Multiselect`` of the current «Удалённые» window (id ``<entity>_del_sel``)."""
+    window = _deleted_window(manager)
+    stack = [getattr(window, "keyboard", None)]
+    while stack:
+        widget = stack.pop()
+        if str(getattr(widget, "widget_id", "")).endswith(_DELETED_WIDGET_SUFFIX):
+            return widget
+        stack.extend(getattr(widget, "buttons", ()) or getattr(widget, "children", ()) or ())
+    return None
+
+
+async def _noop_toggle(*_args: Any) -> None:
+    """``on_state_changed`` is mandatory for ``Multiselect``; the checked set is kept in it."""
+
+
+def on_open_deleted(state: Any) -> Any:
+    """«🗑 Удалённые»: the selection of the window is reset on every entry."""
+
+    async def handler(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+        await manager.switch_to(state)
+        selector = _deleted_selector(manager)
+        if selector is not None:
+            await selector.reset_checked(callback, manager)
+
+    return handler
+
+
+def on_reset_selected(state: Any) -> Any:
+    """«🧹 Сбросить выбор»: uncheck everything and render the window anew."""
+
+    async def handler(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+        selector = _deleted_selector(manager)
+        if selector is not None:
+            await selector.reset_checked(callback, manager)
+        await manager.switch_to(state)
+
+    return handler
+
+
+def on_restore_selected(entity: str) -> Any:
+    """«♻️ Восстановить отмеченные»: server-side ids, one permission check for the batch."""
+
+    async def handler(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+        selector = _deleted_selector(manager)
+        checked = list(selector.get_checked(manager)) if selector is not None else []
+        if not checked:
+            await answer_alert(manager, _("Ничего не выбрано."), alert=True)
+            return
+        tenant_id = _tenant(manager)
+        # ``when`` is cosmetic: the restore right is re-checked on the server.
+        if not snapshot_of(manager).decide(PRODUCTS_DELETE, tenant_id).allowed:
+            await answer_alert(manager, error_text("permission_denied"), alert=True)
+            return
+        list_method, restore_method, _back_state = _DELETED[entity]
+        outcome = await mutate(
+            manager,
+            CatalogService,
+            lambda s: getattr(s, restore_method)(
+                actor_id(manager), tenant_id, [UUID(hex=value) for value in checked]
+            ),
+            popup=False,
+        )
+        if not outcome.ok:
+            await popup_of_mutate(manager, ok=False)
+            return
+        result: dict[str, list[UUID]] = outcome.value or {"ok": [], "skipped": []}
+        restored = len(result["ok"])
+        skipped = len(result["skipped"])
+        text = RESTORED_TEXT.format(n=restored)
+        if skipped:
+            text += " " + _("Пропущено: {k}.").format(k=skipped)
+        if selector is not None:
+            await selector.reset_checked(callback, manager)
+        await notice_and_alert(manager, text, alert=False)
+        await manager.switch_to(manager.current_context().state)
+
+    return handler
+
+
+def _deleted_getter(entity: str) -> Any:
+    list_method, _restore_method, _back_state = _DELETED[entity]
+    title = {
+        "sections": _("Удалённые разделы: {n}"),
+        "categories": _("Удалённые категории: {n}"),
+        "subcategories": _("Удалённые подкатегории: {n}"),
+        "products": _("Удалённые позиции: {n}"),
+    }[entity]
+
+    async def getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+        manager = dialog_manager
+        try:
+            service = await _service(manager)
+            tenant_id = _tenant(manager)
+            parent_key = _DELETED_PARENT.get(entity)
+            parent_id = parse_uuid(manager.dialog_data.get(parent_key)) if parent_key else None
+            parent: dict[str, UUID] = {parent_key: parent_id} if parent_key and parent_id else {}
+            page = await getattr(service, list_method)(actor_id(manager), tenant_id, **parent)
+            lang = await service.shop_language(actor_id(manager), tenant_id)
+        except DomainError:
+            return {
+                **_denied(manager, can_edit=False, rows=[]),
+                "btn_restore": _("♻️ Восстановить"),
+                "btn_reset": _("🧹 Сбросить"),
+            }
+        rows = page.rows
+        extra = (_("Показаны первые {n} записей.").format(n=len(rows)),) if page.truncated else ()
+        return {
+            "text": compose_heading(manager, title.format(n=len(rows)), *extra),
+            "rows": [(row.id.hex, short(get_localized(row.name_i18n, lang, lang))) for row in rows],
+            **nav_texts(),
+            "btn_restore": _("♻️ Восстановить"),
+            "btn_reset": _("🧹 Сбросить"),
+        }
+
+    return getter
+
+
+def _deleted_windows() -> list[Window]:
+    windows = []
+    for entity, (_list_method, _restore_method, back_state) in _DELETED.items():
+        state = getattr(CatalogSG, f"{entity}_deleted")
+        windows.append(
+            Window(
+                Format("{shop_heading}{product_heading}{text}"),
+                PagerScrollingGroup(
+                    Multiselect(
+                        Format("☑️ {item[1]}"),
+                        Format("⬜ {item[1]}"),
+                        id=_deleted_widget_id(entity),
+                        item_id_getter=itemgetter(0),
+                        items="rows",
+                        on_state_changed=_noop_toggle,
+                    ),
+                    id=f"{entity}_del_pg",
+                    width=1,
+                    height=PAGE_HEIGHT,
+                    hide_on_single_page=True,
+                ),
+                Row(
+                    Button(
+                        Format("{btn_restore}"),
+                        id="restore_selected",
+                        on_click=on_restore_selected(entity),
+                    ),
+                    Button(
+                        Format("{btn_reset}"),
+                        id="reset_selected",
+                        on_click=on_reset_selected(state),
+                    ),
+                ),
+                nav_menu_row(
+                    SwitchTo(Format("{btn_back}"), id=f"{entity}_del_back", state=back_state)
+                ),
+                state=state,
+                parse_mode=ParseMode.HTML,
+                getter=_deleted_getter(entity),
+            )
+        )
+    return windows
 
 
 # --- dialog assembly -----------------------------------------------------------------------
@@ -1980,6 +2201,12 @@ def catalog_dialog() -> Dialog:
             Row(
                 Button(Format("{btn_add}"), id="sec_add", on_click=on_section_add, when="can_add"),
             ),
+            Button(
+                Format("{btn_deleted}"),
+                id="sec_deleted",
+                on_click=on_open_deleted(CatalogSG.sections_deleted),
+                when="can_edit",
+            ),
             nav_menu_row(_back(CatalogSG.main, "sec_back")),
             state=CatalogSG.sections,
             parse_mode=ParseMode.HTML,
@@ -2033,6 +2260,12 @@ def catalog_dialog() -> Dialog:
             _list_widget("cat_item", on_category_item),
             Row(
                 Button(Format("{btn_add}"), id="cat_add", on_click=on_category_add, when="can_add"),
+            ),
+            Button(
+                Format("{btn_deleted}"),
+                id="cat_deleted",
+                on_click=on_open_deleted(CatalogSG.categories_deleted),
+                when="can_edit",
             ),
             nav_menu_row(_back(CatalogSG.main, "cat_back_list")),
             state=CatalogSG.categories,
@@ -2113,6 +2346,12 @@ def catalog_dialog() -> Dialog:
                     Format("{btn_add}"), id="sub_add", on_click=on_subcategory_add, when="can_add"
                 ),
             ),
+            Button(
+                Format("{btn_deleted}"),
+                id="sub_deleted",
+                on_click=on_open_deleted(CatalogSG.subcategories_deleted),
+                when="can_edit",
+            ),
             nav_menu_row(_back(CatalogSG.main, "sub_back")),
             state=CatalogSG.subcategories,
             parse_mode=ParseMode.HTML,
@@ -2172,11 +2411,18 @@ def catalog_dialog() -> Dialog:
                 ),
                 Button(Format("{btn_bulk}"), id="prod_bulk", on_click=on_open_bulk, when="can_add"),
             ),
+            Button(
+                Format("{btn_deleted}"),
+                id="prod_deleted",
+                on_click=on_open_deleted(CatalogSG.products_deleted),
+                when="can_edit",
+            ),
             nav_menu_row(_back(CatalogSG.main, "prod_back")),
             state=CatalogSG.products,
             parse_mode=ParseMode.HTML,
             getter=products_getter,
         ),
+        *_deleted_windows(),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
             TextInput(
@@ -2464,7 +2710,7 @@ def catalog_dialog() -> Dialog:
         Window(
             Format("{shop_heading}{product_heading}{text}"),
             _list_widget("bulk_item", on_bulk_toggle),
-            Column(
+            Group(
                 Button(
                     Format("{btn_bulk_activate}"),
                     id="bulk_on",
@@ -2483,6 +2729,7 @@ def catalog_dialog() -> Dialog:
                     on_click=_open_price_currency(CatalogSG.bulk_prices_currency, "bulk"),
                     when="can_bulk",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(CatalogSG.products, "bulk_back")),
             state=CatalogSG.bulk,
@@ -2511,7 +2758,7 @@ def catalog_dialog() -> Dialog:
         Window(
             Format("{shop_heading}{product_heading}{text}"),
             _list_widget("plbulk_item", on_placement_bulk_toggle),
-            Column(
+            Group(
                 Button(
                     Format("{btn_bulk_activate}"),
                     id="plbulk_on",
@@ -2532,6 +2779,7 @@ def catalog_dialog() -> Dialog:
                     ),
                     when="can_bulk",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(CatalogSG.placements, "plbulk_back")),
             state=CatalogSG.placement_bulk,

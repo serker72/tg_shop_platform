@@ -162,7 +162,7 @@ async def test_deep_adjustment_confirm_resets(monkeypatch: pytest.MonkeyPatch) -
     await env.start()
     await env.press("Настройки")
     await env.press(".*Binance.*", regex=True)
-    await env.press("Корректировка баланса")
+    await env.press("Корректировка")
     await env.press("Shop")
     await env.send("777")
     await env.press("Пополнить")
@@ -273,7 +273,7 @@ async def _open_userbot_edit_schedule(env: Env) -> None:
     await env.press(".*7999.*", regex=True)
     await env.press("Рассылки")
     await env.press(".*IDLE.*", regex=True)
-    await env.press("Изменить частоту")  # UserbotSG.edit_schedule
+    await env.press("🕐 Частота")  # UserbotSG.edit_schedule
 
 
 async def test_deep_userbot_edit_schedule_resets_and_cleans(

@@ -93,26 +93,31 @@ async def _staff_timezone(manager: DialogManager) -> str:
     return await reader.read(actor_id(manager))
 
 
+def _plain(title: str) -> str:
+    """Heading/prompt variant of a button title: the emoji anchor is for buttons only."""
+    return re.sub(r"^[^\w@]+ ", "", title)
+
+
 def _titles() -> dict[str, str]:
     return {
-        "bots": _("Боты"),
-        "users": _("Пользователи"),
-        "period": _("Период"),
-        "actions": _("Действие"),
-        "moderators": _("Модератор"),
-        "results": _("Результат"),
-        "result": _("Результат"),
-        "shop": _("Магазин"),
-        "bot": _("Бот магазина"),
+        "bots": _("🤖 Боты"),
+        "users": _("👥 Пользователи"),
+        "period": _("📅 Период"),
+        "actions": _("⚡ Действие"),
+        "moderators": _("👤 Модератор"),
+        "results": _("☑️ Результат"),
+        "result": _("☑️ Результат"),
+        "shop": _("🏪 Магазин"),
+        "bot": _("🤖 Бот магазина"),
         "master": _("Master Bot"),
-        "staff": _("Сотрудник"),
-        "visitor": _("Посетитель"),
-        "uid": _("Telegram ID"),
-        "username": _("Username"),
-        "start_at": _("Начало периода"),
-        "end_at": _("Конец периода"),
-        "action_type": _("Тип действия"),
-        "moderator": _("Модератор"),
+        "staff": _("👤 Сотрудник"),
+        "visitor": _("👀 Посетитель"),
+        "uid": _("🆔 Telegram ID"),
+        "username": _("@ Username"),
+        "start_at": _("📅 Начало"),
+        "end_at": _("📅 Конец"),
+        "action_type": _("⚡ Тип действия"),
+        "moderator": _("👤 Модератор"),
     }
 
 
@@ -353,18 +358,18 @@ def _summary(values: dict[str, Any], labels: dict[str, str], timezone: str) -> s
 def _buttons() -> dict[str, str]:
     return {
         **_titles(),
-        "filters": _("Фильтры"),
-        "export": _("Экспорт TXT"),
+        "filters": _("🔍 Фильтры"),
+        "export": _("📤 Экспорт TXT"),
         "close": _("⬅️ Назад"),
-        "cancel": _("Отмена"),
-        "apply": _("Применить"),
-        "clear": _("Очистить"),
+        "cancel": _("❌ Отмена"),
+        "apply": _("✅ Применить"),
+        "clear": _("🧹 Очистить"),
         "return": _("⬅️ Назад"),
         "24h": _("24 ч"),
         "7d": _("7 д"),
         "30d": _("30 д"),
-        "result_any": _("Только с результатом"),
-        "result_none": _("Без результата"),
+        "result_any": _("☑️ С результатом"),
+        "result_none": _("⬜ Без результата"),
         "result_captcha": RESULT_ICONS["captcha"] + " " + _("Каптча"),
         "result_maintenance": RESULT_ICONS["maintenance"] + " " + _("Техработы"),
         "result_success": RESULT_ICONS["success"] + " " + _("Успех"),
@@ -389,7 +394,7 @@ def _order_label(order: Order) -> str:
 
 
 def _sort_action(target_order: Order) -> str:
-    return _("Показать сначала новые") if target_order == "newest" else _("Показать сначала старые")
+    return _("⏫ Сначала новые") if target_order == "newest" else _("⏬ Сначала старые")
 
 
 async def logs_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -516,7 +521,7 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
             current = _local_bound(current, timezone)
         result["screen"] = (
             "<b>"
-            + escape(_("Введите {field}").format(field=_titles()[field]))
+            + escape(_("Введите {field}").format(field=_plain(_titles()[field])))
             + "</b>\n"
             + escape(
                 _("Текущее: {current}\nПример: {example}").format(
@@ -551,7 +556,7 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
             items=[(option.key, _bounded(option.label, 48)) for option in rows],
             choice_prev=offset > 0,
             choice_next=more,
-            screen=f"<b>{escape(_titles()[kind])}</b>"
+            screen=f"<b>{escape(_plain(_titles()[kind]))}</b>"
             + f" · {offset // OPTION_PAGE_SIZE + 1}"
             + ("" if rows else "\n" + escape(_("Нет вариантов"))),
         )
@@ -559,7 +564,7 @@ async def _editor_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
         return result
     if category not in CATEGORIES:
         raise ValueError("invalid category")
-    result["screen"] = f"<b>{escape(_titles()[str(category)])}</b>"
+    result["screen"] = f"<b>{escape(_plain(_titles()[str(category)]))}</b>"
     try:
         frozen = _freeze(values)
         _validated, labels = await _filter(manager, frozen, scope)

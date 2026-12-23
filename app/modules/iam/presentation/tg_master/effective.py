@@ -117,8 +117,8 @@ def _target(manager: DialogManager) -> int | None:
 
 def _labels() -> dict[str, Any]:
     return {
-        "btn_shops": _("Права в магазине"),
-        "btn_general": _("Общие права"),
+        "btn_shops": _("🏪 По магазинам"),
+        "btn_general": _("📋 Общие права"),
         **nav_texts(),
     }
 

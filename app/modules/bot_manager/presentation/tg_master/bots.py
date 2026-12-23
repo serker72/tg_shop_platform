@@ -385,8 +385,8 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "add": _("➕ Добавить бота"),
         "back": _("⬅️ Назад"),
         "back_root": _("⬅️ Назад"),
-        "copy": _("Скопировать /newbot"),
-        "enter": _("Ввести токен"),
+        "copy": _("📋 /newbot"),
+        "enter": _("🔑 Ввести токен"),
         "token": _("Отправьте токен"),
         "new_token": _("Отправьте новый токен"),
         "instruction": _(

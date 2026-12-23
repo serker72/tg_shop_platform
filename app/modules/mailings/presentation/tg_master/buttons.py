@@ -76,11 +76,11 @@ def _error(error: DomainError) -> str:
 
 def _type_label(button_type: str) -> str:
     return {
-        "category": _("Категория"),
-        "subcategory": _("Подкатегория"),
-        "product": _("Позиция"),
-        "link": _("Ссылка"),
-        "contest": _("Розыгрыш"),
+        "category": _("🏷 Категория"),
+        "subcategory": _("📁 Подкатегория"),
+        "product": _("📦 Позиция"),
+        "link": _("🔗 Ссылка"),
+        "contest": _("🎁 Розыгрыш"),
     }.get(button_type, button_type)
 
 
@@ -358,7 +358,7 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
         "yes": _("✅ Да, удалить"),
         "edit": _("✏️ Редактировать"),
         "delete": _("🗑 Удалить"),
-        "keep": _("Оставить текущее"),
+        "keep": _("↩️ Оставить"),
     }
 
 

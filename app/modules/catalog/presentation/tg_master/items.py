@@ -52,7 +52,7 @@ from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.api.entities import DEFAULT_STACK_ID
 from aiogram_dialog.api.exceptions import UnknownIntent
 from aiogram_dialog.widgets.input import MessageInput, TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Group, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -175,11 +175,11 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "can_edit": False,
         "can_add": False,
         "btn_add": _("➕ Загрузить"),
-        "btn_approve": _("Одобрить"),
-        "btn_reject": _("Отклонить"),
-        "btn_fixed": _("📌 Закрепить: вкл/выкл"),
-        "btn_archive": _("В архив"),
-        "btn_description": _("Описание"),
+        "btn_approve": _("✅ Одобрить"),
+        "btn_reject": _("❌ Отклонить"),
+        "btn_fixed": _("📌 Закрепить"),
+        "btn_archive": _("🗄 В архив"),
+        "btn_description": _("📝 Описание"),
         **nav_texts(),
         **extra,
     }
@@ -866,11 +866,11 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return {
         "text": compose_heading(manager, _("Товар позиции"), *lines),
         "can_edit": item.status != "SOLD" and may_edit,
-        "btn_approve": _("Одобрить"),
-        "btn_reject": _("Отклонить"),
-        "btn_fixed": _("📌 Закрепить: вкл/выкл"),
-        "btn_archive": _("В архив"),
-        "btn_description": _("Описание"),
+        "btn_approve": _("✅ Одобрить"),
+        "btn_reject": _("❌ Отклонить"),
+        "btn_fixed": _("📌 Закрепить"),
+        "btn_archive": _("🗄 В архив"),
+        "btn_description": _("📝 Описание"),
         **nav_texts(),
     }
 
@@ -1047,7 +1047,7 @@ def items_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            Column(
+            Group(
                 Button(
                     Format("{btn_approve}"), id="it_approve", on_click=on_approve, when="can_edit"
                 ),
@@ -1062,6 +1062,7 @@ def items_dialog() -> Dialog:
                     state=ItemsSG.description,
                     when="can_edit",
                 ),
+                width=2,
             ),
             nav_menu_row(Button(Format("{btn_back}"), id="card_back", on_click=on_card_back)),
             state=ItemsSG.card,

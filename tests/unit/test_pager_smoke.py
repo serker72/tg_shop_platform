@@ -131,7 +131,7 @@ async def test_effective_shops_pager_smoke() -> None:
     env = Env(SUPER, shops, users=[_user(STAFF)])
     env.reports[STAFF] = _report(tenants=tuple(s.id for s in shops))
     await _effective(env)
-    await env.press("Права в магазине")
+    await env.press("По магазинам")
     assert {"1/2", "›", "2"} <= set(env.buttons())
     await env.press("›")
     assert {"1", "‹", "2/2"} <= set(env.buttons())

@@ -382,8 +382,10 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Row(
-                Button(Format(_("Пополнить")), id="adj_plus", on_click=on_credit, when="can_edit"),
-                Button(Format(_("Списать")), id="adj_minus", on_click=on_debit, when="can_edit"),
+                Button(
+                    Format(_("💳 Пополнить")), id="adj_plus", on_click=on_credit, when="can_edit"
+                ),
+                Button(Format(_("💸 Списать")), id="adj_minus", on_click=on_debit, when="can_edit"),
             ),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_dir_back", state=AdjustmentSG.customer_input)
@@ -415,7 +417,7 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             TextInput(id="adj_payment_in", type_factory=str, on_success=on_payment_input),
-            Button(Format(_("Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
+            Button(Format(_("⏭ Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_pay_back", state=AdjustmentSG.reason_input)
             ),
@@ -426,7 +428,7 @@ def adjustment_dialog() -> Dialog:
         Window(
             Format("{text}"),
             Button(
-                Format(_("Подтвердить корректировку")),
+                Format(_("✅ Подтвердить")),
                 id="adj_ok",
                 on_click=on_confirm,
                 when="can_edit",

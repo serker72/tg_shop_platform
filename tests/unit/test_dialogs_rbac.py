@@ -176,7 +176,7 @@ async def test_create_role_opens_card() -> None:
     env = Env(ROLES_ADMIN)
     await env.start()
     await env.press("Роли")
-    await env.press("Создать роль")
+    await env.press("Роль")
     await env.send("Поддержка")
     await env.send("Bad-Slug")  # rejected by TextInput, no service call
     assert error_text("invalid_role_slug") in env.text()
@@ -193,7 +193,7 @@ async def test_create_role_slug_taken_is_localized() -> None:
     env.roles.errors["create"] = DomainError("taken", code="role_slug_taken")
     await env.start()
     await env.press("Роли")
-    await env.press("Создать роль")
+    await env.press("Роль")
     await env.send("Поддержка")
     await env.send("support")
     assert error_text("role_slug_taken") in env.text()
@@ -205,7 +205,7 @@ async def test_create_role_slug_back_returns_name_step() -> None:
     env = Env(ROLES_ADMIN)
     await env.start()
     await env.press("Роли")
-    await env.press("Создать роль")
+    await env.press("Роль")
     await env.send("Поддержка")
     assert "Введите slug роли" in env.text()
     await env.press("Назад")
@@ -221,7 +221,7 @@ async def test_rename_role() -> None:
     role = make_role("Custom", "custom")
     env = Env(ROLES_ADMIN, roles=[role])
     await _open_card(env, "Custom \\(custom\\)")
-    await env.press("Переименовать")
+    await env.press("Имя")
     await env.send("Renamed")
     assert ("rename", ACTOR, role.id, "Renamed") in env.roles.calls
     assert "Роль: Renamed" in env.text()
@@ -272,7 +272,7 @@ async def test_system_role_is_read_only() -> None:
     await _open_card(env, "🔒 Admin \\(admin\\)")
     assert "Системная роль" in env.text()
     buttons = env.buttons()
-    assert "Права роли" in buttons and "Переименовать" in buttons
+    assert "🔑 Права роли" in buttons and "✏️ Имя" in buttons
     assert not {"Деактивировать", "Активировать", "Удалить"} & set(buttons)
     await env.press("Права роли")
     assert "только просмотр" in env.text()
@@ -361,7 +361,7 @@ async def test_assign_and_revoke_staff_role() -> None:
     env.access.handlers["assign_role"] = lambda *a: env.user_roles.setdefault(staff.id, {role.id})
     env.access.handlers["revoke_role"] = lambda *a: env.user_roles.pop(staff.id)
     await _staff_card(env)
-    await env.press("Роли сотрудника")
+    await env.press("🔑 Роли")
     await env.press("▫️ Custom (custom)")
     assert ("assign_role", ACTOR, STAFF, role.id) in env.access.calls
     assert "Готово." in env.text() and "✅ Custom (custom)" in env.buttons()
@@ -380,7 +380,7 @@ async def test_assign_global_role_reports_dropped_shops() -> None:
     env.moderated[staff.id] = [shop]
     env.access.handlers["assign_role"] = lambda *a: env.moderated.update({staff.id: []})
     await _staff_card(env)
-    await env.press("Роли сотрудника")
+    await env.press("🔑 Роли")
     await env.press("▫️ Senior (senior)")
     assert "Готово." in env.text()
     assert "Привязки к магазинам сняты" in env.text()
@@ -394,14 +394,14 @@ async def test_own_card_has_no_roles_and_overrides_buttons() -> None:
     await env.start()
     await env.press("Сотрудники")
     await env.press(f"— \\({ACTOR}\\)", regex=True)
-    assert not {"Роли сотрудника", "Персональные права"} & set(env.buttons())
+    assert not {"🔑 Роли", "👤 Персональные"} & set(env.buttons())
 
 
 @R4
 async def test_forged_staff_roles_and_overrides_without_roles_manage() -> None:
     env = Env(STAFF_READER, users=[_user(STAFF)], roles=[make_role("Custom", "custom")])
     await _staff_card(env)
-    assert not {"Роли сотрудника", "Персональные права"} & set(env.buttons())
+    assert not {"🔑 Роли", "👤 Персональные"} & set(env.buttons())
     env.queries.calls.clear()
     await env.forge("u_card_back", "u_card_back", "u_ovr")
     assert "user_overrides" not in env.queries.calls
@@ -430,12 +430,12 @@ def _row(slug: str, *, granted: bool, expired: bool = False, tenant: Any = None)
 
 async def _overrides(env: Env) -> None:
     await _staff_card(env)
-    await env.press("Персональные права")
+    await env.press("👤 Персональные")
 
 
 async def _global_override(env: Env) -> None:
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Роли")
     await env.press("Управление ролями")
     await env.press("Разрешить")
@@ -463,7 +463,7 @@ async def test_override_create_back_walks_each_step_and_keeps_draft() -> None:
     shop = _tenant("Shop A", "shop-a")
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Позиции")
     await env.press("Просмотр позиций")
     assert "Разрешить" in env.buttons()  # effect
@@ -534,7 +534,7 @@ async def test_override_create_repass_after_back_shows_scope_and_keeps_values() 
     shop = _tenant("Shop A", "shop-a")
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Позиции")
     await env.press("Просмотр позиций")
     await env.press("Разрешить")
@@ -576,7 +576,7 @@ async def test_override_switch_global_to_scoped_permission_shows_scope() -> None
     shop = _tenant("Shop A", "shop-a")
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Роли")
     await env.press("Управление ролями")
     assert "Разрешить" in env.buttons()  # effect, global slug
@@ -604,7 +604,7 @@ async def test_override_switch_scoped_slug_same_module_reshows_scope() -> None:
     shop_a, shop_b = _tenant("Shop A", "shop-a"), _tenant("Shop B", "shop-b")
     env = Env(SUPER, [shop_a, shop_b], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Позиции")
     await env.press("Просмотр позиций")
     await env.press("Разрешить")
@@ -636,7 +636,7 @@ async def test_tenant_override_in_scope_with_date_and_reason() -> None:
     )
     env = Env(snapshot, [own, foreign], visible=[own], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Позиции")
     await env.press("Просмотр позиций")
     await env.press("Запретить")
@@ -783,7 +783,7 @@ def _report(
 
 async def _effective(env: Env) -> None:
     await _staff_card(env)
-    await env.press("Фактические права")
+    await env.press("Фактические")
 
 
 @SCENARIO
@@ -837,7 +837,7 @@ async def test_effective_shop_in_scope_and_forged_foreign_shop() -> None:
         tenants=(own.id, foreign.id),
     )
     await _effective(env)
-    await env.press("Права в магазине")
+    await env.press("🏪 По магазинам")
     assert "Shop A (shop-a)" in env.buttons() and "Shop B (shop-b)" not in env.buttons()
     await env.forge(str(own.id), str(own.id), str(foreign.id))
     assert error_text("tenant_not_found") in env.text()
@@ -1005,7 +1005,7 @@ async def test_forged_staff_roles_of_protected_target_show_nothing(kind: str) ->
     await env.start()
     await env.press("Сотрудники")
     await env.press(f".*\\({target.telegram_user_id}\\).*", regex=True)
-    assert "Роли сотрудника" not in env.buttons()
+    assert "🔑 Роли" not in env.buttons()
     env.queries.calls.clear()
     await env.forge("u_card_back", "u_card_back", "u_roles")
     assert "Custom" not in env.text() and "user_role_ids" not in env.queries.calls

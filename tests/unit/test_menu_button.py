@@ -76,6 +76,15 @@ from tests.unit.test_dialog_mailings import (
 pytestmark = pytest.mark.req("R-II.4")
 
 #: category c of discovery.md §3 minus staff.onboarding/onboarding_results (package 1-7).
+#: States of the «Удалённые» windows of the catalog (task 3, stage B); absent until then.
+_DELETED_WINDOW_STATES = (
+    "sections_deleted",
+    "categories_deleted",
+    "subcategories_deleted",
+    "products_deleted",
+)
+
+
 _C_STATES: dict[str, set[Any]] = {
     "tenants": {
         TenantsSG.deleted,
@@ -143,6 +152,12 @@ _C_STATES: dict[str, set[Any]] = {
         CatalogSG.placement_bulk,
         CatalogSG.placement_bulk_prices_currency,
         CatalogSG.placement_bulk_prices,
+        # task 3: the windows of the soft-deleted records (declared by stage B)
+        *{
+            state
+            for state in (getattr(CatalogSG, name, None) for name in _DELETED_WINDOW_STATES)
+            if state is not None
+        },
     },
     "items": {ItemsSG.list, ItemsSG.pending, ItemsSG.card, ItemsSG.description},
     "billing": {
@@ -325,7 +340,7 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_138_windows() -> None:
+def test_matrix_total_is_142_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes."""
     total = 0
@@ -333,7 +348,7 @@ def test_matrix_total_is_138_windows() -> None:
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 138
+    assert total == 142
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------
@@ -849,7 +864,8 @@ async def test_f20_provider_pick_opens_its_parameters(monkeypatch: pytest.Monkey
     manager.dialog_data["billing_provider"] = "btcpay"
     data = await billing.providers_getter(manager)
     assert data["can_edit"] is True and "BTCPay: включён" in data["text"]
-    assert data["prov_binance"] == "Binance" and data["prov_cryptobot"] == "CryptoBot"
+    # stage B (buttons-emoji): the agreed provider anchors.
+    assert data["prov_binance"] == "🟡 Binance" and data["prov_cryptobot"] == "💠 CryptoBot"
     await billing._pick_provider("binance")(None, None, manager)
     assert manager.dialog_data["billing_provider"] == "binance"
     assert manager.switched == [BillingSG.menu]

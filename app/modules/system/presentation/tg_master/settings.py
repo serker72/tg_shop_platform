@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.markdown import hbold
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import MessageInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Group, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -58,6 +58,7 @@ FIELD_KEY: Final = "field"
 TARGET_KEY: Final = "maintenance"
 #: ``dialog_data`` key of a pending retention decrease: ``{"field": "ua"|"audit", "value": N}``.
 RETENTION_KEY: Final = "retention_decrease"
+_FIELD_UNITS: Final = {"ttl": "сек.", "ua": "мес.", "audit": "мес.", "files": "дн."}
 _RETENTION_FIELDS: Final = ("ua", "audit")
 #: Editable numeric field -> (min, max).
 FIELDS: Final[dict[str, tuple[int, int]]] = {
@@ -129,10 +130,10 @@ def _allowed(manager: DialogManager) -> bool:
 
 def _field_title(field: str) -> str:
     return {
-        "ttl": _("TTL кэша прав (сек.)"),
-        "ua": _("Хранение user_activity (мес.)"),
-        "audit": _("Хранение audit_logs (мес.)"),
-        "files": _("Хранение файловых логов (дн.)"),
+        "ttl": _("⏱ TTL кэша прав"),
+        "ua": _("🗄 user_activity"),
+        "audit": _("🗄 audit_logs"),
+        "files": _("📁 Файловые логи"),
     }[field]
 
 
@@ -140,9 +141,9 @@ def _texts() -> dict[str, Any]:
     return {
         **nav_texts(),
         "can_global": False,
-        "btn_global_moderation": _("Глобальная модерация"),
-        "btn_binance": _("Binance (платформа)"),
-        "btn_userbot_platform": _("Платформенные ключи Telegram"),
+        "btn_global_moderation": _("🛡 Глобальная модерация"),
+        "btn_binance": _("🟡 Binance"),
+        "btn_userbot_platform": _("🔑 Ключи Telegram"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
@@ -165,20 +166,18 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
         _("Глобальная модерация: {state}").format(
             state=_("включена") if global_on else _("выключена")
         ),
-        f"{_field_title('ttl')}: {settings.iam_cache_ttl_seconds}",
-        f"{_field_title('ua')}: {settings.user_activity_retention_months}",
-        f"{_field_title('audit')}: {settings.audit_logs_retention_months}",
-        f"{_field_title('files')}: {settings.file_logs_retention_days}",
+        f"{_field_title('ttl')} (сек.): {settings.iam_cache_ttl_seconds}",
+        f"{_field_title('ua')} (мес.): {settings.user_activity_retention_months}",
+        f"{_field_title('audit')} (мес.): {settings.audit_logs_retention_months}",
+        f"{_field_title('files')} (дн.): {settings.file_logs_retention_days}",
     ]
     return {
         **data,
         "allowed": True,
         "can_global": is_super,
         "text": compose_heading(dialog_manager, lines[0], *lines[1:]),
-        "btn_maintenance": _("Выключить техработы") if on else _("Включить техработы"),
-        "btn_global_moderation": (
-            _("Выключить глобальную модерацию") if global_on else _("Включить глобальную модерацию")
-        ),
+        "btn_maintenance": _("🔧 Техработы"),
+        "btn_global_moderation": (_("🛡 Глобальная модерация")),
     }
 
 
@@ -234,7 +233,7 @@ async def edit_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
     current = _("Текущее значение: {value}").format(
         value=getattr(settings, _FIELD_ATTRIBUTES[field])
     )
-    title = _field_title(field)
+    title = f"{_field_title(field)} ({_FIELD_UNITS[field]})"
     prompt = _("Введите новое значение — целое число от {low} до {high}.").format(
         low=low, high=high
     )
@@ -405,7 +404,7 @@ def settings_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 Button(
                     Format("{btn_maintenance}"),
                     id="mnt",
@@ -434,6 +433,7 @@ def settings_dialog() -> Dialog:
                     on_click=_on_userbot_platform,
                     when="can_global",
                 ),
+                width=2,
             ),
             Cancel(Format("{btn_back}")),
             state=SettingsSG.main,

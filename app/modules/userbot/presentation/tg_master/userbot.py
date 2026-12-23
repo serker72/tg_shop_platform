@@ -28,7 +28,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput, TextInput
-from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Row, Select, SwitchTo
+from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Row, Select, SwitchTo
 from aiogram_dialog.widgets.text import Format
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -1188,7 +1188,7 @@ def userbot_dialog() -> Dialog:
             ),
             Column(
                 SwitchTo(
-                    Format(_("Добавить сессию")),
+                    Format(_("➕ Сессия")),
                     id="ub_add",
                     state=UserbotSG.phone_input,
                     when="can_edit",
@@ -1200,25 +1200,26 @@ def userbot_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("Рассылки")),
+                    Format(_("📢 Рассылки")),
                     id="ub_mailings",
                     state=UserbotSG.mailings,
                     when="can_mailings",
                 ),
                 Button(
-                    Format(_("Отозвать сессию")),
+                    Format(_("🚫 Отозвать")),
                     id="ub_revoke",
                     on_click=ask_revoke,
                     when="can_edit",
                 ),
                 Button(
-                    Format(_("Сбросить зависшую блокировку")),
+                    Format(_("🔓 Сбросить замок")),
                     id="ub_reclaim",
                     on_click=on_reclaim_lease,
                     when="can_reclaim",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(UserbotSG.sessions, "ub_card_back")),
             state=UserbotSG.session_card,
@@ -1255,7 +1256,7 @@ def userbot_dialog() -> Dialog:
             ),
             Column(
                 Button(
-                    Format(_("Создать рассылку")),
+                    Format(_("➕ Рассылка")),
                     id="ub_create",
                     on_click=start_create,
                     when="can_edit",
@@ -1267,35 +1268,42 @@ def userbot_dialog() -> Dialog:
         ),
         Window(
             Format("{text}"),
-            Column(
-                Button(Format(_("Пауза")), id="ub_pause", on_click=on_pause, when="can_pause"),
+            Group(
+                Button(Format(_("⏸ Пауза")), id="ub_pause", on_click=on_pause, when="can_pause"),
                 Button(
-                    Format(_("Возобновить")), id="ub_resume", on_click=on_resume, when="can_resume"
+                    Format(_("▶️ Возобновить")),
+                    id="ub_resume",
+                    on_click=on_resume,
+                    when="can_resume",
                 ),
                 Button(
-                    Format(_("Отправить сейчас")), id="ub_now", on_click=on_send_now, when="can_now"
+                    Format(_("🚀 Отправить")), id="ub_now", on_click=on_send_now, when="can_now"
                 ),
                 Button(
-                    Format(_("Изменить текст")),
+                    Format(_("📝 Текст")),
                     id="ub_edit_text",
                     on_click=start_edit_text,
                     when="can_edit",
                 ),
                 Button(
-                    Format(_("Изменить чаты")),
+                    Format(_("👥 Чаты")),
                     id="ub_edit_chats",
                     on_click=start_edit_chats,
                     when="can_edit",
                 ),
                 Button(
-                    Format(_("Изменить частоту")),
+                    Format(_("🕐 Частота")),
                     id="ub_edit_schedule",
                     on_click=start_edit_schedule,
                     when="can_edit",
                 ),
                 Button(
-                    Format(_("Удалить")), id="ub_del", on_click=ask_delete_mailing, when="can_edit"
+                    Format(_("🗑 Удалить")),
+                    id="ub_del",
+                    on_click=ask_delete_mailing,
+                    when="can_edit",
                 ),
+                width=2,
             ),
             nav_menu_row(_back(UserbotSG.mailings, "ub_mcard_back")),
             state=UserbotSG.mailing_card,
@@ -1340,7 +1348,7 @@ def userbot_dialog() -> Dialog:
             Format(_("Пришлите медиа или пропустите:")),
             MessageInput(on_media, id="ub_media_in"),
             Row(
-                Button(Format(_("Без медиа")), id="ub_skip_media", on_click=on_skip_media),
+                Button(Format(_("⏭ Без медиа")), id="ub_skip_media", on_click=on_skip_media),
             ),
             nav_menu_row(_back(UserbotSG.create_text, "ub_media_back")),
             state=UserbotSG.create_media,
@@ -1355,7 +1363,7 @@ def userbot_dialog() -> Dialog:
             Format("{text}"),
             Row(
                 Button(
-                    Format(_("Отправить сейчас")),
+                    Format(_("🚀 Отправить")),
                     id="ub_prev_now",
                     on_click=on_preview_now,
                     when="can_now",

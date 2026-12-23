@@ -94,14 +94,14 @@ async def test_wizard_nav_overrides_module_back_is_list_and_cleans_draft() -> No
     """First step: no «В список», «Назад» = list + DRAFT pop (walked back from step 2)."""
     env = Env(SUPER, users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     assert "📋 В список" not in env.buttons()
     assert env.buttons()[-2:] == _FIRST_STEP_ROW
     await env.press("Позиции")  # permission step: DRAFT holds the module
     assert "draft" in _dd(env, "OverridesSG")
     await env.press("Назад")  # stepwise: permission -> module
     await env.press("Назад")  # first step: module -> list + cleanup
-    assert "Добавить персональное право" in env.buttons()
+    assert "Право" in env.buttons()
     assert "draft" not in _dd(env, "OverridesSG")
     assert not any(call[0] == "upsert_override" for call in env.access.calls)
 
@@ -111,7 +111,7 @@ async def test_wizard_nav_overrides_scoped_list_from_scope_cleans_draft() -> Non
     shop = _tenant("Shop A", "shop-a")
     env = Env(SUPER, [shop], users=[_user(STAFF)])
     await _overrides(env)
-    await env.press("Добавить персональное право")
+    await env.press("Право")
     await env.press("Позиции")
     await env.press("Просмотр позиций")
     await env.press("Разрешить")
@@ -119,7 +119,7 @@ async def test_wizard_nav_overrides_scoped_list_from_scope_cleans_draft() -> Non
     assert env.buttons()[-3:] == _NAV_ROW
     assert "draft" in _dd(env, "OverridesSG")
     await env.press("В список")
-    assert "Добавить персональное право" in env.buttons()
+    assert "Право" in env.buttons()
     assert "draft" not in _dd(env, "OverridesSG")
     assert not any(call[0] == "upsert_override" for call in env.access.calls)
 
@@ -134,7 +134,7 @@ async def test_wizard_nav_overrides_global_skip_keeps_row_and_back_to_effect() -
     assert "Разрешить" in env.buttons()  # effect, not scope
     assert "Все магазины" not in env.buttons()
     await env.press("В список")
-    assert "Добавить персональное право" in env.buttons()
+    assert "Право" in env.buttons()
     assert "draft" not in _dd(env, "OverridesSG")
     assert not any(call[0] == "upsert_override" for call in env.access.calls)
 
@@ -157,7 +157,7 @@ async def test_wizard_nav_mailings_list_from_media_drops_media_and_markers(
     await env.send("Привет")
     await _send_photo(env, 901)
     await env.press("Назад")  # buttons -> media, the draft media is kept
-    assert "Оставить текущее медиа" in env.buttons()
+    assert "Оставить медиа" in env.buttons()
     token = str(_dd(env, "MailingsSG")["media_token"])
     assert token in ui._MEDIA_CACHE
     await env.press("В список")
@@ -261,7 +261,7 @@ async def test_wizard_nav_mailings_edit_row_and_stepwise_back() -> None:
     await env.press("📝 12.12 00:00 · 0/0")
     await env.press("✏️ Редактировать")
     assert "Текущий текст:" in env.text()
-    assert "Оставить текущее" in env.buttons()  # keep button intact
+    assert "Оставить" in env.buttons()  # keep button intact
     assert env.buttons()[-2:] == _FIRST_STEP_ROW
     await env.send("Новый текст")
     assert env.buttons()[-3:] == _NAV_ROW  # media step of the edit chain
@@ -291,12 +291,12 @@ async def test_wizard_nav_buttons_edit_row_back_cancel_and_list_cleanup() -> Non
     await env.send("Магазин")
     await env.press("Ссылка")
     await env.send("https://shop.example")
-    await env.press("Магазин · Ссылка")
+    await env.press("Магазин · 🔗 Ссылка")
     await env.press("✏️ Редактировать")
-    assert "Оставить текущее" in env.buttons()
+    assert "Оставить" in env.buttons()
     assert env.buttons()[-2:] == _FIRST_STEP_ROW
     await env.send("Новый магазин")
-    assert "Оставить текущее" in env.buttons()  # keep_type
+    assert "Оставить" in env.buttons()  # keep_type
     assert env.buttons()[-3:] == _NAV_ROW
     await env.press("Назад")  # intentional edit cancel -> card
     assert "Название: Магазин" in env.text()
@@ -342,20 +342,20 @@ async def test_wizard_nav_tenants_first_step_back_and_list_cleanup() -> None:
     env = Env(SUPER)
     await env.start()
     await env.press("Магазины")
-    await env.press("Создать магазин")
+    await env.press("Магазин")
     assert env.buttons() == _FIRST_STEP_ROW
     await env.press("Назад")
-    assert "Создать магазин" in env.buttons()  # first-step back = list
-    await env.press("Создать магазин")
+    assert "Магазин" in env.buttons()  # first-step back = list
+    await env.press("Магазин")
     await env.send("Shop One")
     assert "new_name" in _dd(env, "TenantsSG")
     assert "📋 В список" in env.buttons()  # slug step
     await env.press("В список")
-    assert "Создать магазин" in env.buttons()
+    assert "Магазин" in env.buttons()
     data = _dd(env, "TenantsSG")
     assert "new_name" not in data and "Shop One" not in repr(data)
     assert not any(call[0] == "create" for call in env.tenants.calls)
-    await env.press("Создать магазин")
+    await env.press("Магазин")
     await env.send("   ")
     assert "от 1 до 128 символов" in env.text()  # clean re-entry: name step, not slug
 
@@ -365,20 +365,20 @@ async def test_wizard_nav_roles_first_step_back_and_list_cleanup() -> None:
     env = Env(ROLES_ADMIN)
     await env.start()
     await env.press("Роли")
-    await env.press("Создать роль")
+    await env.press("Роль")
     assert env.buttons() == _FIRST_STEP_ROW
     await env.press("Назад")
-    assert "Создать роль" in env.buttons()
-    await env.press("Создать роль")
+    assert "Роль" in env.buttons()
+    await env.press("Роль")
     await env.send("Поддержка")
     assert "Введите slug роли" in env.text()
     assert "new_name" in _dd(env, "RolesSG")
     await env.press("В список")
-    assert "Создать роль" in env.buttons()
+    assert "Роль" in env.buttons()
     data = _dd(env, "RolesSG")
     assert "new_name" not in data and "Поддержка" not in repr(data)
     assert env.roles.calls == []
-    await env.press("Создать роль")
+    await env.press("Роль")
     assert "Введите название новой роли" in env.text()  # clean re-entry
 
 
@@ -475,7 +475,7 @@ async def test_wizard_nav_overrides_edit_list_pops_draft() -> None:
     assert _dd(env, "OverridesSG")["draft"].get("edit") is True
     assert env.buttons()[-3:] == _NAV_ROW
     await env.press("В список")
-    assert "Добавить персональное право" in env.buttons()
+    assert "Право" in env.buttons()
     assert "draft" not in _dd(env, "OverridesSG")
     assert not any(call[0] == "upsert_override" for call in env.access.calls)
 
@@ -485,7 +485,7 @@ async def test_wizard_nav_staff_add_first_step_row() -> None:
     env = Env(SUPER, users=[_user(STAFF)])
     await env.start()
     await env.press("Сотрудники")
-    await env.press("Добавить сотрудника")
+    await env.press("Сотрудник")
     assert env.buttons() == _FIRST_STEP_ROW
     await env.press("Назад")
-    assert "Добавить сотрудника" in env.buttons()  # first-step back = list
+    assert "Сотрудник" in env.buttons()  # first-step back = list

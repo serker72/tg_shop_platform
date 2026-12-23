@@ -337,12 +337,14 @@ async def test_restore_resets_overrides() -> None:
     assert result.is_active is True
 
 
-async def test_delete_subcategory_cleans_links() -> None:
+async def test_delete_subcategory_keeps_links() -> None:
+    """Task 3: no physical unlink — the M2M links return with the restored subcategory."""
     service = make_service()
     cast(Any, service.subcategories).get_by_id.return_value = _entity()
     cast(Any, service.links).category_ids.return_value = [uuid4()]
     await service.delete_subcategory(ACTOR, TENANT, uuid4())
-    cast(Any, service.links).unlink.assert_awaited_once()
+    cast(Any, service.links).unlink.assert_not_awaited()
+    cast(Any, service.subcategories).soft_delete.assert_awaited_once()
 
 
 async def test_bulk_set_placement_prices_per_field() -> None:

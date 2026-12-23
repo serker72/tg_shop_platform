@@ -143,14 +143,14 @@ def _draft(manager: DialogManager) -> dict[str, Any]:
 
 def _labels() -> dict[str, Any]:
     return {
-        "btn_add": _("Добавить персональное право"),
-        "btn_edit": _("Изменить"),
-        "btn_allow": _("Разрешить"),
-        "btn_deny": _("Запретить"),
-        "btn_all": _("Все магазины"),
-        "btn_forever": _("Бессрочно"),
-        "btn_skip": _("Пропустить"),
-        "btn_save": _("Сохранить"),
+        "btn_add": _("➕ Право"),
+        "btn_edit": _("✏️ Изменить"),
+        "btn_allow": _("✅ Разрешить"),
+        "btn_deny": _("❌ Запретить"),
+        "btn_all": _("🏪 Все магазины"),
+        "btn_forever": _("♾ Бессрочно"),
+        "btn_skip": _("⏭ Пропустить"),
+        "btn_save": _("💾 Сохранить"),
         **nav_texts(),
     }
 
@@ -653,9 +653,10 @@ def overrides_dialog() -> Dialog:
         ),
         Window(
             text,
-            Column(
+            Group(
                 Button(Format("{btn_edit}"), id="ov_edit", on_click=on_edit, when="ok"),
                 Button(Format("{btn_delete}"), id="ov_del", on_click=on_ask_delete, when="ok"),
+                width=2,
             ),
             nav_menu_row(_back(OverridesSG.list, "ov_item_back")),
             state=OverridesSG.item,

@@ -450,7 +450,7 @@ async def _prompt(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, st
         limit = await _global_capacity(manager)
         text = _capacity_prompt(limit)
         if manager.dialog_data.get("purpose") == PROXY_PURPOSE_STORE_BOT:
-            use_global_capacity = _("Использовать {limit}").format(limit=limit)
+            use_global_capacity = _("🔢 Использовать {limit}").format(limit=limit)
     else:
         text = _(
             "Отправьте URL прокси:\n"
@@ -684,7 +684,7 @@ async def _edit_capacity_view(dialog_manager: DialogManager, **_kwargs: Any) -> 
     # The button follows the TARGET type of the edit draft (userbot -> store included);
     # the service still rejects changing a busy proxy or dropping below the live load.
     use_global = (
-        _("Использовать {limit}").format(limit=limit)
+        _("🔢 Использовать {limit}").format(limit=limit)
         if edit.get("purpose") == PROXY_PURPOSE_STORE_BOT
         else ""
     )

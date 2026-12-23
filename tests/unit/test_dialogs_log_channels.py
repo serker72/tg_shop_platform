@@ -218,7 +218,7 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
     env, fake, _ = _env(_manager([deleted]), [deleted])
     await env.start()
     await env.press("Магазины")
-    await env.press("Удалённые магазины")
+    await env.press("Удалённые")
     await env.press("Gone (gone)")
     assert "📋 Лог-каналы" not in env.buttons()
 
@@ -261,12 +261,13 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
     assert "Состояние: ✅ включён" in env.text()
     assert "chat_id: -1001234567890" in env.text() and "Топик форума: #7" in env.text()
     assert expected_hint in env.text()
+    # stage B (buttons-emoji): «🆔 / #️⃣ / ❌ / ⏸ / 📤» anchors; the state goes to the text.
     assert env.buttons() == [
-        "Задать chat_id",
-        "Задать топик",
-        "Убрать топик",
-        "Выключить",
-        "Тестовая отправка",
+        "🆔 Задать chat_id",
+        "#️⃣ Задать топик",
+        "❌ Убрать топик",
+        "⏸ Выключить",
+        "📤 Тестовая отправка",
         "⬅️ Назад",
         "🏠 В меню",
     ]
@@ -332,7 +333,12 @@ async def test_unconfigured_stream_chat_id_input_and_forged_toggle() -> None:
     await _open_list(env, shop)
     await env.press(OPS)
     assert "Состояние: ⚪ не настроен" in env.text() and "chat_id:" not in env.text()
-    assert env.buttons() == ["Задать chat_id", "Тестовая отправка", "⬅️ Назад", "🏠 В меню"]
+    assert env.buttons() == [
+        "🆔 Задать chat_id",
+        "📤 Тестовая отправка",
+        "⬅️ Назад",
+        "🏠 В меню",
+    ]
 
     await env.press("Тестовая отправка")
     assert "Сначала задайте chat_id." in env.text()

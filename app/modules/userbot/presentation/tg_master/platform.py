@@ -17,7 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
-from aiogram_dialog.widgets.kbd import Cancel, Column, SwitchTo
+from aiogram_dialog.widgets.kbd import Cancel, Group, SwitchTo
 from aiogram_dialog.widgets.text import Format
 
 from app.core.i18n import gettext as _
@@ -154,19 +154,20 @@ def userbot_platform_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
-            Column(
+            Group(
                 SwitchTo(
-                    Format(_("api_id")),
+                    Format(_("🔑 api_id")),
                     id="ubp_id",
                     state=UserbotPlatformSG.id_input,
                     when="can_edit",
                 ),
                 SwitchTo(
-                    Format(_("api_hash")),
+                    Format(_("🔐 api_hash")),
                     id="ubp_hash",
                     state=UserbotPlatformSG.hash_input,
                     when="can_edit",
                 ),
+                width=2,
             ),
             nav_menu_row(Cancel(Format(_("⬅️ Назад")))),
             state=UserbotPlatformSG.menu,

@@ -47,6 +47,11 @@ class CatalogSG(StatesGroup):
     #: Currency choice before the one-price bulk input (fix-wave III, task 2).
     bulk_prices_currency = State()
     bulk_prices = State()
+    # task 3: the windows of the soft-deleted records (restore, no permanent deletion)
+    sections_deleted = State()
+    categories_deleted = State()
+    subcategories_deleted = State()
+    products_deleted = State()
 
 
 class ItemsSG(StatesGroup):
