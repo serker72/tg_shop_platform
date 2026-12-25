@@ -16,6 +16,12 @@ Downgrade deletes the links of the new slugs (custom roles and personal override
 the links of the ``seller`` role, the role itself and the 5 permissions; a re-upgrade restores
 the system-role grants only. Deploy via migrate.sh (invalidates the permission cache).
 
+Idempotent re-application: integration tests imitate a rollback by rewinding
+``alembic_version`` to an earlier revision WITHOUT reverting the data and then upgrade to head,
+so this revision must tolerate its own rows already being present (permissions/role ``seller``
+already seeded by the previous run): inserts skip existing slugs instead of raising
+``UniqueViolation: uq_permissions_slug``.
+
 Revision ID: rbac_shop_management
 Revises: product_prices_nullable
 Create Date: 2026-12-31 10:00:00.000000+00:00
@@ -89,20 +95,26 @@ def _guard_links(stage: str, expected: dict[str, int]) -> None:
 
 
 def upgrade() -> None:
+    # Idempotent: the slugs may already exist after an alembic_version-only rewind (see module
+    # docstring) — skip them instead of failing on uq_permissions_slug.
     for slug, name in NEW_PERMISSIONS:
         op.execute(
             "INSERT INTO permissions (id, slug, name) "
-            f"VALUES (gen_random_uuid(), '{slug}', '{name}')"
+            f"VALUES (gen_random_uuid(), '{slug}', '{name}') "
+            "ON CONFLICT (slug) DO NOTHING"
         )
-    # A custom role may already own the slug (review F5): refuse loudly instead of a silent no-op.
+    # A CUSTOM role may already own the slug (review F5): refuse loudly instead of a silent no-op.
+    # The SYSTEM role ``seller`` left by an alembic_version-only rewind is a normal re-run: the
+    # insert below is skipped via ON CONFLICT (slug) DO NOTHING.
     op.execute(
-        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM roles WHERE slug = 'seller') THEN "
-        "RAISE EXCEPTION 'rbac_shop_management: a role with slug ''seller'' already exists "
+        "DO $$ BEGIN IF EXISTS (SELECT 1 FROM roles WHERE slug = 'seller' AND is_system IS NOT true) "
+        "THEN RAISE EXCEPTION 'rbac_shop_management: a custom role with slug ''seller'' already exists "
         "(rename or delete it before the upgrade)'; END IF; END $$"
     )
     op.execute(
         "INSERT INTO roles (id, slug, name, is_system) "
-        f"VALUES (gen_random_uuid(), '{ROLE_SELLER}', '{ROLE_SELLER_NAME}', true)"
+        f"VALUES (gen_random_uuid(), '{ROLE_SELLER}', '{ROLE_SELLER_NAME}', true) "
+        "ON CONFLICT (slug) DO NOTHING"
     )
     _grant("admin", tuple(slug for slug, _ in NEW_PERMISSIONS))
     for role in ("senior_moderator", "moderator"):
