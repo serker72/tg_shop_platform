@@ -465,6 +465,7 @@ def _catalog_actions(gettext: Callable[[str], str]) -> dict[str, str]:
         "price_change": gettext("изменение цен"),
         "set_active": gettext("вкл/выкл"),
         "set_unlimited": gettext("безлимит"),
+        "reorder_products": gettext("изменение порядка позиций"),
         "set_media": gettext("медиа"),
         "move": gettext("перемещение"),
         "restore": gettext("восстановление"),

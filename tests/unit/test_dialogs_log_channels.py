@@ -136,6 +136,7 @@ async def _open_list(env: Env, shop: SimpleNamespace) -> None:
     await env.start()
     await env.press("Магазины")
     await env.press(f"{shop.name} ({shop.slug})")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("📋 Лог-каналы")
 
 
@@ -202,11 +203,10 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
     await env.start()
     await env.press("Магазины")
     await env.press("Shop B (shop-b)")
+    # task-01b: without a management right «⚙️ Управление» (and its log-channels button) is not
+    # rendered at all, so a forged id of that window reaches no handler - no service call.
+    assert "Управление" not in env.buttons()
     await env.forge("t_card_back", "t_card_back", "t_log_channels")
-    # BF2 P2: a refused button = the notice + a modal alert (was a toast), the window stays
-    assert toast_bot.popups == [("Нет доступа.", True)]
-    text = env.text()
-    assert text.startswith("Нет доступа.") and "<b>Магазин: Shop B</b>" in text
     assert fake.calls == []
 
     env, fake, _ = _env(_manager([shop]), [shop])
@@ -829,6 +829,7 @@ async def test_menu_button_in_list_stream_and_input_windows() -> None:
 
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("📋 Лог-каналы")
     await env.press(PLAIN)
     await env.press("В меню")
@@ -836,6 +837,7 @@ async def test_menu_button_in_list_stream_and_input_windows() -> None:
 
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("📋 Лог-каналы")
     await env.press(PLAIN)
     await env.press("Задать chat_id")
@@ -844,6 +846,7 @@ async def test_menu_button_in_list_stream_and_input_windows() -> None:
 
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("📋 Лог-каналы")
     await env.press(PLAIN)
     await env.press("Задать топик")  # (d): «В меню» from the topic input

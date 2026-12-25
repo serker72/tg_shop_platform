@@ -98,6 +98,9 @@ _C_STATES: dict[str, set[Any]] = {
         TenantsSG.timezone_results,
         TenantsSG.chat_input,
         TenantsSG.confirm,
+        # task-01b: «⚙️ Управление» — подраздел редких админ-действий карточки магазина
+        # (состояние объявляет Этап B).
+        *{state for state in (getattr(TenantsSG, "manage", None),) if state is not None},
     },
     "staff": {
         StaffSG.card,
@@ -130,7 +133,16 @@ _C_STATES: dict[str, set[Any]] = {
     "mailings": {MailingsSG.list, MailingsSG.report, MailingsSG.confirm_delete},
     "buttons": {MailingButtonsSG.list, MailingButtonsSG.card, MailingButtonsSG.confirm_delete},
     "catalog": {
-        CatalogSG.main,
+        # task-01b: промежуточный экран «🛍 Каталог» (CatalogSG.main) удалён.
+        # task-01b: окно сортировки «↕️ Порядок» списка позиций (состояние объявляет Этап B).
+        *{
+            state
+            for state in (
+                getattr(CatalogSG, "products_sort", None),
+                getattr(CatalogSG, "products_sort_item", None),
+            )
+            if state is not None
+        },
         CatalogSG.sections,
         CatalogSG.section_card,
         CatalogSG.categories,
@@ -165,7 +177,7 @@ _C_STATES: dict[str, set[Any]] = {
             if state is not None
         },
     },
-    "items": {ItemsSG.list, ItemsSG.pending, ItemsSG.card, ItemsSG.description},
+    "items": {ItemsSG.list, ItemsSG.sold, ItemsSG.pending, ItemsSG.card, ItemsSG.description},
     "billing": {
         BillingSG.providers,
         BillingSG.menu,
@@ -346,15 +358,20 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_143_windows() -> None:
+def test_matrix_total_is_146_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
-    category-a wizard windows), not the declared _C_STATES sizes."""
+    category-a wizard windows), not the declared _C_STATES sizes.
+
+    task-01b: −1 ``CatalogSG.main`` (промежуточный «Каталог» удалён), +1 ``TenantsSG.manage``
+    («⚙️ Управление»), +1 ``CatalogSG.products_sort`` («↕️ Порядок»), +1 ``ItemsSG.sold``
+    («Проданные», task-01b), +1 ``CatalogSG.products_sort_item`` (карточка элемента
+    сортировки, вариант 1) → 146."""
     total = 0
     for name, factory in _FACTORIES.items():
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 143
+    assert total == 146
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

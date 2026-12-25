@@ -107,8 +107,19 @@ _CURRENCY_FIELD = "currency"
 _CLEAR = "-"
 #: Card buttons come from the registry (BF2 P3): the module dialogs above the shop settings,
 #: IAM's own log-channels button below them (the operator's order is unchanged).
-_CARD_MAIN: Final = ("t_bots", "t_btcpay", "t_mailings", "t_mailing_buttons", "open_catalog")
-_CARD_LOWER: Final = ("t_log_channels",)
+_CARD_MAIN: Final = (
+    "t_bots",
+    "t_btcpay",
+    "t_mailings",
+    "t_mailing_buttons",
+    # task-01b: the catalog lists open directly from the card (no intermediate «Каталог»).
+    "open_sections",
+    "open_categories",
+    "open_subcategories",
+    "open_products",
+    "open_approvals",
+)
+_CARD_LOWER: Final = ("t_manage",)
 
 
 def parse_name(text: str) -> str:
@@ -184,6 +195,24 @@ async def _current(manager: DialogManager) -> Any:
     return await load_tenant(manager, tenant_id)
 
 
+async def _open_manage(manager: DialogManager, tenant_id: UUID) -> None:
+    """task-01b (2A): «⚙️ Управление» - the subsection of the rare admin actions of the card."""
+    await manager.switch_to(TenantsSG.manage)
+
+
+async def on_log_channels(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """«📋 Лог-каналы» of «⚙️ Управление»: the granular right and the live state are re-checked
+    on the server (a deleted shop has no log channels; a forged id is refused)."""
+    found = await _current(manager)
+    if found is None:
+        await notice_and_alert(manager, error_text("tenant_not_found"))
+        return
+    if found[0].is_deleted:
+        await notice_and_alert(manager, denied_text())
+        return
+    await _open_log_channels(manager, found[0].id)
+
+
 async def _open_log_channels(manager: DialogManager, tenant_id: UUID) -> None:
     """Card button -> the tenant log channels dialog (``shop.log_channels`` / ``tenants.manage``
     re-checked here)."""
@@ -199,13 +228,14 @@ def register_tenant_card_actions() -> None:
     set_tenant_card_context(current=_current, snapshot_of=snapshot_of)
     register_tenant_card_action(
         TenantCardAction(
-            id="t_log_channels",
-            label=lambda: _("📋 Лог-каналы"),
+            id="t_manage",
+            label=lambda: _("⚙️ Управление"),
             order=50,
             permission=None,
-            open=_open_log_channels,
-            flag="can_log_channels",
-            require_live=True,
+            open=_open_manage,
+            flag="can_manage_section",
+            # A deleted shop still opens the subsection: «♻️ Восстановить» lives here.
+            require_live=False,
         )
     )
 
@@ -305,6 +335,19 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     )
     data.update(card_action_visibility(snapshot, tenant_id, live=live))
     data["can_log_channels"] = live and _can_shop(dialog_manager, tenant_id, SHOP_LOG_CHANNELS)
+    # task-01b (2A): «⚙️ Управление» gathers the rare admin actions of the card; it is shown
+    # when at least one of them (or ``tenants.manage``) is available.
+    data["can_manage_section"] = bool(
+        manage
+        or data["can_rename"]
+        or data["can_settings"]
+        or data["can_log_channels"]
+        or data["can_deactivate"]
+        or data["can_activate"]
+        or data["can_delete"]
+        or data["can_restore"]
+    )
+    data["btn_manage"] = _("⚙️ Управление")
     return {**data, **nav_texts()}
 
 
@@ -907,16 +950,22 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
+            # task-01b: the catalog entries (5) + the module buttons (4) + «⚙️ Управление» (1)
+            # = 10 buttons -> rows of two (the compact-grid invariant: no single-button row).
             Group(
                 *card_action_buttons(ids=_CARD_MAIN).buttons,
-                Button(
-                    Format("{btn_rename}"),
-                    id="t_rename",
-                    on_click=on_rename_prompt,
-                    when="can_rename",
-                ),
+                *card_action_buttons(ids=_CARD_LOWER).buttons,
                 width=2,
             ),
+            nav_menu_row(_back(TenantsSG.list, "t_card_back")),
+            state=TenantsSG.card,
+            parse_mode=ParseMode.HTML,
+            getter=card_getter,
+        ),
+        # task-01b (2A): «⚙️ Управление» - the rare admin actions of the shop, moved from the
+        # card top level; the handlers and their server-side right checks are the same.
+        Window(
+            Format("{text}"),
             Group(
                 Button(
                     Format("{btn_settings}"),
@@ -924,17 +973,30 @@ def tenants_dialog() -> Dialog:
                     on_click=on_settings,
                     when="can_settings",
                 ),
-                *card_action_buttons(ids=_CARD_LOWER).buttons,
+                Button(
+                    Format("{btn_log_channels}"),
+                    id="t_log_channels",
+                    on_click=on_log_channels,
+                    when="can_log_channels",
+                ),
                 width=2,
             ),
-            # When-conditional actions: a remaining row of one button is acceptable here.
             Group(
+                Button(
+                    Format("{btn_rename}"),
+                    id="t_rename",
+                    on_click=on_rename_prompt,
+                    when="can_rename",
+                ),
                 Button(
                     Format("{btn_deactivate}"),
                     id="deactivate",
                     on_click=on_ask,
                     when="can_deactivate",
                 ),
+                width=2,
+            ),
+            Group(
                 Button(
                     Format("{btn_activate}"),
                     id="t_activate",
@@ -947,8 +1009,8 @@ def tenants_dialog() -> Dialog:
                 ),
                 width=2,
             ),
-            nav_menu_row(_back(TenantsSG.list, "t_card_back")),
-            state=TenantsSG.card,
+            nav_menu_row(_back(TenantsSG.card, "t_manage_back")),
+            state=TenantsSG.manage,
             parse_mode=ParseMode.HTML,
             getter=card_getter,
         ),
@@ -987,7 +1049,9 @@ def tenants_dialog() -> Dialog:
                 on_success=on_rename,
                 on_error=on_invalid_name,
             ),
-            nav_menu_row(_back(TenantsSG.card, "t_rename_back")),
+            nav_menu_row(
+                _back(TenantsSG.manage, "t_rename_back")
+            ),  # review F10: back to «⚙️ Управление»
             state=TenantsSG.rename,
             getter=prompt_getter,
         ),
@@ -1013,7 +1077,9 @@ def tenants_dialog() -> Dialog:
             Column(
                 _select("t_chat", "chats", on_chat_field),
             ),
-            nav_menu_row(_back(TenantsSG.card, "t_settings_back")),
+            nav_menu_row(
+                _back(TenantsSG.manage, "t_settings_back")
+            ),  # review F10: back to «⚙️ Управление»
             state=TenantsSG.settings,
             getter=settings_getter,
         ),

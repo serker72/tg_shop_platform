@@ -77,9 +77,16 @@ def _snapshot(
 
 
 def _management_buttons(env: Env) -> list[str]:
-    """Видимые кнопки управления магазином (в порядке :data:`MANAGEMENT_LABELS`)."""
+    """Видимые кнопки управления магазином (в порядке :data:`MANAGEMENT_LABELS`).
+
+    task-01b: they live inside «⚙️ Управление»; ``env`` is expected to be in that window."""
     labels = env.buttons()
     return [label for label in MANAGEMENT_LABELS if label in labels]
+
+
+async def _open_manage(env: Env) -> None:
+    """task-01b: the management buttons are inside «⚙️ Управление» of the card."""
+    await env.press(".*Управление.*", regex=True)
 
 
 def _mutations(env: Env) -> list[str]:
@@ -227,6 +234,7 @@ async def test_global_actors_keep_the_list_with_a_single_shop(
 async def test_card_without_shop_rights_hides_every_management_button() -> None:
     env, _, _ = await _open_card()
     assert "Магазин: Shop A" in env.text()
+    assert "Управление" not in env.buttons()  # task-01b: nothing to manage -> no subsection
     assert _management_buttons(env) == []
 
 
@@ -241,6 +249,7 @@ async def test_card_without_shop_rights_hides_every_management_button() -> None:
 )
 async def test_each_granular_right_shows_only_its_own_button(permission: str, label: str) -> None:
     env, _, _ = await _open_card(perms=frozenset({permission}))
+    await _open_manage(env)  # task-01b: the management buttons live in «⚙️ Управление»
     assert _management_buttons(env) == [label]
 
 
@@ -260,6 +269,7 @@ async def test_bots_manage_shows_only_the_bots_button() -> None:
 
 async def test_moderator_card_shows_shop_buttons_but_not_delete() -> None:
     env, _, _ = await _open_card(perms=SEED_ROLE_PERMISSIONS[ROLE_MODERATOR])
+    await _open_manage(env)
     assert _management_buttons(env) == ["Имя", "Настройки", "Лог-каналы", "Деактивировать"]
 
 
@@ -267,7 +277,9 @@ async def test_seller_card_shows_no_shop_management_buttons() -> None:
     env, _, _ = await _open_card(perms=SEED_ROLE_PERMISSIONS[ROLE_SELLER], role=ROLE_SELLER)
     assert _management_buttons(env) == []
     assert "Боты" not in env.buttons() and "Оплата" not in env.buttons()
-    assert "Каталог" in env.buttons()  # свой сток продавцу доступен
+    assert (
+        "Позиции" in env.buttons()
+    )  # свой сток продавцу доступен (task-01b: кнопки каталога в карточке)
 
 
 async def test_superuser_card_shows_every_management_button() -> None:
@@ -276,6 +288,7 @@ async def test_superuser_card_shows_every_management_button() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await _open_manage(env)
     assert _management_buttons(env) == list(MANAGEMENT_LABELS)
 
 
@@ -291,10 +304,12 @@ async def test_granular_right_is_checked_for_the_shop_of_the_card() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await _open_manage(env)  # task-01b: the management buttons live in «⚙️ Управление»
     assert "Настройки" in env.buttons()
-    await env.press("Назад")
+    await env.press("Назад")  # manage -> card
+    await env.press("Назад")  # card -> list
     await env.press("Shop B (shop-b)")
-    assert "Настройки" not in env.buttons()
+    assert "Управление" not in env.buttons()  # no management right for shop B
 
 
 async def test_seller_card_has_no_rights_even_when_the_only_shop_is_own() -> None:
@@ -306,6 +321,7 @@ async def test_seller_card_has_no_rights_even_when_the_only_shop_is_own() -> Non
     await env.start()
     await env.press("Магазины")
     assert "Магазин: Shop A" in env.text()
+    assert "Управление" not in env.buttons()
     assert _management_buttons(env) == []
 
 
@@ -320,8 +336,9 @@ def _revoke(env: Env) -> None:
 async def test_forged_delete_click_without_the_right_calls_no_service() -> None:
     """Без права на удаление подделанный ``callback_data`` не доходит до сервиса."""
     env, shop, _ = await _open_card(perms=SEED_ROLE_PERMISSIONS[ROLE_MODERATOR])
+    await _open_manage(env)  # rendered with the right; the forged click comes after the revoke
     _revoke(env)
-    await env.forge("t_card_back", "t_card_back", "delete")
+    await env.forge("t_manage_back", "t_manage_back", "delete")
     assert _mutations(env) == []
     if "Да" in env.buttons():
         await env.press("Да")
@@ -332,8 +349,9 @@ async def test_forged_delete_click_without_the_right_calls_no_service() -> None:
 
 async def test_forged_deactivate_click_without_the_right_calls_no_service() -> None:
     env, shop, _ = await _open_card(perms=SEED_ROLE_PERMISSIONS[ROLE_MODERATOR])
+    await _open_manage(env)  # rendered with the right; the forged click comes after the revoke
     _revoke(env)
-    await env.forge("t_card_back", "t_card_back", "deactivate")
+    await env.forge("t_manage_back", "t_manage_back", "deactivate")
     assert _mutations(env) == []
     if "Да" in env.buttons():
         await env.press("Да")
@@ -345,20 +363,23 @@ async def test_forged_deactivate_click_without_the_right_calls_no_service() -> N
 async def test_forged_rename_action_without_the_right_is_refused() -> None:
     """Переход в диалог переименования без ``shop.rename`` отклоняется на сервере."""
     env, _, _ = await _open_card(perms=frozenset({PRODUCTS_VIEW}))
+    assert "Управление" not in env.buttons()  # task-01b: no management right -> no subsection
     await env.forge("t_card_back", "t_card_back", "t_rename")
-    assert env.bot.popups and env.bot.popups[-1][0] == denied_text()
+    assert _mutations(env) == []  # a forged id of an unrendered window reaches no handler
 
 
 async def test_forged_settings_action_without_the_right_is_refused() -> None:
     env, _, _ = await _open_card(perms=frozenset({PRODUCTS_VIEW}))
+    assert "Управление" not in env.buttons()  # task-01b: no management right -> no subsection
     await env.forge("t_card_back", "t_card_back", "t_settings")
-    assert env.bot.popups and env.bot.popups[-1][0] == denied_text()
+    assert _mutations(env) == []  # a forged id of an unrendered window reaches no handler
 
 
 async def test_forged_log_channels_click_without_the_right_opens_nothing() -> None:
     env, _, _ = await _open_card(perms=SEED_ROLE_PERMISSIONS[ROLE_MODERATOR])
+    await _open_manage(env)  # rendered with the right; the forged click comes after the revoke
     _revoke(env)
-    await env.forge("t_card_back", "t_card_back", "t_log_channels")
+    await env.forge("t_manage_back", "t_manage_back", "t_log_channels")
     assert env.log_channels.calls == []
     assert env.bot.popups and env.bot.popups[-1][0] == denied_text()
 
@@ -378,6 +399,7 @@ async def test_tenants_manage_keeps_the_log_channels_of_the_card() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await _open_manage(env)
     assert "Лог-каналы" in env.buttons()
     await env.press("Лог-каналы")
     assert env.log_channels.calls[0][0] == "list_channels"
@@ -391,6 +413,7 @@ async def test_moderator_with_shop_log_channels_opens_the_channels_of_the_own_sh
     env = Env(_snapshot({shop.id}, perms=frozenset({SHOP_LOG_CHANNELS})), [shop])
     await env.start()
     await env.press("Магазины")  # quick entry: the card
+    await _open_manage(env)
     await env.press("Лог-каналы")
     assert env.log_channels.calls and env.log_channels.calls[0][0] == "list_channels"
 
@@ -409,4 +432,3 @@ async def test_shop_log_channels_of_another_shop_is_refused() -> None:
     assert "Лог-каналы" not in env.buttons()
     await env.forge("t_card_back", "t_card_back", "t_log_channels")
     assert env.log_channels.calls == []
-    assert env.bot.popups[-1][0] == denied_text()

@@ -26,8 +26,11 @@ async def test_forged_card_button_of_a_deleted_shop_alerts() -> None:
     env, bot, _control = await _open_card(shop)
     await env.press("Удалённые")
     await env.press(f"{shop.name} ({shop.slug})")
-    assert "Восстановить" in env.buttons() and "Лог-каналы" not in env.buttons()
-    await env.forge("t_restore", "t_restore", "t_log_channels")
+    # task-01b: «Восстановить»/«Лог-каналы» live in «⚙️ Управление» of the deleted shop card.
+    assert "Управление" in env.buttons() and "Лог-каналы" not in env.buttons()
+    await env.press(".*Управление.*", regex=True)
+    assert "Восстановить" in env.buttons()
+    await env.forge("t_manage_back", "t_manage_back", "t_log_channels")
     assert bot.popups == [("Нет доступа.", True)]
     assert "Нет доступа." in env.text()
 
@@ -36,14 +39,16 @@ async def test_text_input_success_sends_nothing_and_buttons_toast() -> None:
     shop = cast(Any, _tenant("Shop A", "shop-a"))
     env, bot, control = await _open_card(shop)
     await env.press(f"{shop.name} ({shop.slug})")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Имя")
     await env.send("Shop B")
     assert shop.name == "Shop B" and bot.popups == []  # a valid text input: no popup, no reply
     assert bot.replies == []
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press(r".*Магазин открыт", regex=True)  # a Select row: mutate -> a toast
     assert bot.popups == [("Готово.", False)] and "Готово." in env.text()
-    await env.press("Назад")
+    await env.press("Назад")  # settings -> «⚙️ Управление» (review F10)
     await env.press("Деактивировать")
     await env.press("Да")
     control.stop_tenant.assert_awaited_once()  # the shop bots are stopped together with the shop
@@ -80,6 +85,7 @@ async def test_warning_after_mutate_alerts_once_with_its_own_text() -> None:
     env, bot, control = await _open_card(shop)
     control.stop_tenant.side_effect = RuntimeError("bot worker down")
     await env.press(f"{shop.name} ({shop.slug})")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Деактивировать")
     await env.press("Да")
     assert bot.popups == [(STOP_WARNING, True)]

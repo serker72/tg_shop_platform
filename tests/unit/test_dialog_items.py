@@ -60,9 +60,13 @@ class FakeItems:
         if tenant_id != self.tenant_id:
             raise EntityNotFoundError("Tenant not found", code="tenant_not_found")
 
-    async def list_items(self, actor: int, tenant_id: UUID, product_id: UUID) -> Any:
+    async def list_items(
+        self, actor: int, tenant_id: UUID, product_id: UUID, *, sold_only: bool = False
+    ) -> Any:
         self._check(tenant_id)
         rows = [u for u in self.units.values() if u.product_id == product_id]
+        if sold_only:
+            rows = [u for u in rows if u.status == "SOLD"]
         return SimpleNamespace(rows=rows, truncated=False)
 
     async def product_stock(self, actor: int, tenant_id: UUID, product_id: UUID) -> Any:
@@ -99,6 +103,7 @@ class FakeItems:
             product_id,
             media_type=media_type_of(kinds),
             media={"files": [{"key": f"k{i}", "kind": kind} for i, kind in enumerate(kinds)]},
+            description=description,
         )
         self.units[unit.id] = unit
         return unit
@@ -150,7 +155,6 @@ async def _open_items(env: Env, tenant: SimpleNamespace, product: SimpleNamespac
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
     await env.press("Позиции")
     await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
     await env.press("Товары")
@@ -217,9 +221,11 @@ def _send_part(
     media_group_id: str | None = None,
     kind: str = "photo",
     file_size: int = 1024,
+    caption: str | None = None,
 ) -> asyncio.Task[Any]:
     """Feed one photo/video message as a CONCURRENT update (Telegram delivers album parts as
-    separate updates; the owner handler waits for them while they are being processed)."""
+    separate updates; the owner handler waits for them while they are being processed).
+    ``caption`` — подпись сообщения (task-01b п. 1: сохраняется в ``description`` единицы)."""
     client = env.client
     media: dict[str, Any]
     if kind == "document":
@@ -253,6 +259,7 @@ def _send_part(
         chat=client.chat,
         from_user=client.user,
         media_group_id=media_group_id,
+        caption=caption,
         **media,
     ).as_(client.bot)
     return asyncio.create_task(
@@ -289,13 +296,19 @@ class _VirtualAlbumClock:
 
 
 async def _owner_starts_waiting(
-    env: Env, clock: _VirtualAlbumClock, n: int, *, media_group_id: str, file_size: int = 1024
+    env: Env,
+    clock: _VirtualAlbumClock,
+    n: int,
+    *,
+    media_group_id: str,
+    file_size: int = 1024,
+    caption: str | None = None,
 ) -> asyncio.Task[Any]:
     """Start the part that creates the buffer (the owner) alone and return once it has begun
     its (virtual) wait: the parts fed afterwards are consumed by the middleware for sure.
     The deterministic replacement of "feed everything through gather and hope the window is
     still open under load"."""
-    owner = _send_part(env, n, media_group_id=media_group_id, file_size=file_size)
+    owner = _send_part(env, n, media_group_id=media_group_id, file_size=file_size, caption=caption)
     await clock.first_pause.wait()
     return owner
 
@@ -336,6 +349,13 @@ async def test_items_list_and_approve_flow() -> None:
     assert "Товары позиции" in env.text()
     await env.press(".*photo.*", regex=True)
     assert "Товар позиции" in env.text()
+    # task-01b п.6: the plain card has no approve button - the queue decides.
+    assert not any("Одобрить" in label for label in env.buttons())
+    await env.press("В меню")
+    await env.press("Магазины")
+    await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Одобрения.*", regex=True)
+    await env.press(".*photo.*", regex=True)
     await env.press("Одобрить")
     assert items.approved == [unit.id]
 
@@ -376,8 +396,7 @@ async def test_pending_queue_opens_from_catalog() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
-    await env.press("Очередь одобрения")
+    await env.press(".*Одобрения.*", regex=True)
     assert "Очередь пуста." in env.text()
 
 
@@ -459,11 +478,10 @@ async def test_approve_from_pending_returns_to_queue() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
-    await env.press("Очередь одобрения")
+    await env.press(".*Одобрения.*", regex=True)
     await env.press(".*photo.*", regex=True)
     await env.press("Одобрить")
-    assert "Очередь одобрения" in env.text()
+    assert "Одобрения" in env.text()
     assert items.approved == [unit.id]
 
 
@@ -485,6 +503,7 @@ async def test_shop_moderation_toggle_calls_service() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
     await env.press("Включить модерацию")
     calls = [c for c in env.tenants.calls if c[0] == "set_requires_moderation"]
@@ -498,6 +517,7 @@ async def test_shop_moderation_forced_global_indicator() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
     assert "принудительно включена глобально" in env.text()
 
@@ -545,9 +565,16 @@ async def test_reject_from_card() -> None:
     env = _env(tenant, catalog, items)
     await _open_items(env, tenant, product)
     await env.press(".*photo.*", regex=True)
+    # task-01b п.6: the plain card has no reject button - the queue decides.
+    assert not any("Отклонить" in label for label in env.buttons())
+    await env.press("В меню")
+    await env.press("Магазины")
+    await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Одобрения.*", regex=True)
+    await env.press(".*photo.*", regex=True)
     await env.press("Отклонить")
     assert unit.id not in items.units
-    assert "Товары позиции" in env.text()
+    assert "Одобрения" in env.text()
 
 
 async def test_multi_file_preview_sends_album() -> None:
@@ -579,6 +606,7 @@ async def test_shop_moderation_disable_calls_service() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
     await env.press("Выключить модерацию")
     calls = [c for c in env.tenants.calls if c[0] == "set_requires_moderation"]
@@ -919,11 +947,12 @@ async def test_shop_settings_show_pending_approval_count() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
     assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
     items.units[uuid4()] = _unit(tenant.id, product.id)  # «🕓»: uploaded under moderation
     items.units[uuid4()] = _unit(tenant.id, product.id, is_published=True)
-    await env.press("Назад")
+    await env.press("Назад")  # settings -> «⚙️ Управление» (review F10)
     await env.press("Настройки")
     assert "Ожидает одобрения: 1" in env.text()
 
@@ -1131,6 +1160,7 @@ async def test_shop_settings_hide_pending_count_without_stock_manage() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
+    await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
     assert "Настройки магазина" in env.text() and "Ожидает одобрения" not in env.text()
 

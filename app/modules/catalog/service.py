@@ -23,7 +23,7 @@ from typing import Any, Final, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,7 +69,10 @@ from app.shared_kernel.domain.exceptions import (
 )
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.domain.tenant import TenantScope
-from app.shared_kernel.infrastructure.base_repository import BaseRepository, ScopedPage
+from app.shared_kernel.infrastructure.base_repository import (
+    BaseRepository,
+    ScopedPage,
+)
 from app.shared_kernel.infrastructure.tenant_log_events import (
     LogStream,
     TenantLogEventType,
@@ -788,8 +791,27 @@ class CatalogService:
     # --- products -------------------------------------------------------------------------
 
     async def list_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
+        """Positions in the shop order (task-01b, review F2):
+        ``MIN(product_placements.sort_order)``
+        of a product - the order saved via «↕️ Порядок» is visible here - then ``created_at, id``
+        (products without placements go last). One aggregate SELECT; the page is untouched."""
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
-        return await self.products.list_for_tenant(self._scope(tenant_id))
+        page = await self.products.list_for_tenant(self._scope(tenant_id))
+        scope = self._scope(tenant_id)
+        min_order = await self.session.execute(
+            select(ProductPlacement.product_id, func.min(ProductPlacement.sort_order))
+            .where(
+                ProductPlacement.tenant_id == scope.tenant_id,
+                ProductPlacement.is_deleted.is_(False),
+            )
+            .group_by(ProductPlacement.product_id)
+        )
+        order = {pid: value for pid, value in min_order.all()}
+        ranked = sorted(
+            page.rows,
+            key=lambda p: (order.get(p.id, PLACEMENT_SORT_ORDER_MAX + 1), p.created_at, p.id),
+        )
+        return ScopedPage(rows=ranked, truncated=page.truncated, limit=page.limit)
 
     async def list_deleted_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
@@ -1582,6 +1604,58 @@ class CatalogService:
             # A1 (fix-plan 1): ONE ``bulk_set_active`` event per call (``details.count``).
             if changed:
                 await self.publish_batch_log(actor, tenant_id, "bulk_set_active", changed=changed)
+        if not changed:
+            self._noop = True
+        return changed
+
+    async def reorder_products(
+        self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID]
+    ) -> int:
+        """task-01b п.2: ONE batch for the whole list order.
+
+        Every placement of the given products gets ``sort_order = index of its product``
+        in ``product_ids`` (the existing ``product_placements.sort_order`` column, decision 1A:
+        no migration). Placements of products outside the list are untouched. The right
+        (``products.edit``), the tenant scope and the existence of every product are checked
+        on the server; the order follows ``product_ids`` (review F1), all rows are written
+        with ONE ``UPDATE ... WHERE product_id IN (...)`` in one transaction (review F11),
+        and ONE ``catalog_change`` audit row (``reorder_products``, ``count``) feeds the
+        tenant log (review F4).
+        """
+        products = await self._bulk_products(actor, tenant_id, product_ids)
+        order = {pid: index for index, pid in enumerate(dict.fromkeys(product_ids))}
+        changed = 0
+        async with self._transaction():
+            if order:
+                result = await self.session.execute(
+                    update(ProductPlacement)
+                    .where(
+                        ProductPlacement.tenant_id == tenant_id,
+                        ProductPlacement.product_id.in_(order),
+                        ProductPlacement.is_deleted.is_(False),
+                    )
+                    .values(
+                        sort_order=case(
+                            *(
+                                (ProductPlacement.product_id == pid, index)
+                                for pid, index in order.items()
+                            ),
+                            else_=ProductPlacement.sort_order,
+                        )
+                    )
+                )
+                changed = int(result.rowcount or 0)  # type: ignore[attr-defined]
+            await self.session.flush()
+            if changed:
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product",
+                    products[0].id,
+                    {"reorder_products": True, "count": changed},
+                    log_action="reorder_products",
+                )
         if not changed:
             self._noop = True
         return changed

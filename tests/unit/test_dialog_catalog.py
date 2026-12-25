@@ -214,10 +214,10 @@ def _placement(tenant_id: UUID, product_id: UUID, subcategory_id: UUID) -> Simpl
 
 
 async def _open_catalog(env: Env, tenant: SimpleNamespace) -> None:
+    """Карточка магазина (task-01b: промежуточный экран «Каталог» удалён)."""
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
 
 
 async def test_product_card_has_single_back_button() -> None:
@@ -242,7 +242,9 @@ async def test_catalog_button_hidden_without_products_view() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    assert not any("Каталог" in label for label in env.buttons())
+    assert not any(
+        "Позиции" in label for label in env.buttons()
+    )  # task-01b: кнопки каталога в карточке
 
 
 async def test_section_create_flow() -> None:

@@ -264,7 +264,6 @@ async def test_card_stock_own_units_line_is_marked() -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(".*Shop.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
     await env.press("Позиции")
     await env.press(".*Товар.*", regex=True)
     assert _stock_value(env.text()) == "3 / 3 (ваши)"

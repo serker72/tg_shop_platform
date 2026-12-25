@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-24 21:30+0300\n"
+"POT-Creation-Date: 2026-12-25 18:47+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -811,9 +811,6 @@ msgstr ""
 msgid "Каталог"
 msgstr ""
 
-msgid "Каталог магазина"
-msgstr ""
-
 msgid "Категории"
 msgstr ""
 
@@ -1556,9 +1553,6 @@ msgstr ""
 msgid "Очередь недоступна, попробуйте позже."
 msgstr ""
 
-msgid "Очередь одобрения"
-msgstr ""
-
 msgid "Очередь пуста."
 msgstr ""
 
@@ -1711,6 +1705,10 @@ msgstr ""
 msgid "Позиция"
 msgstr ""
 
+#, python-brace-format
+msgid "Позиция {position} из {total}"
+msgstr ""
+
 msgid "Позиция не найдена."
 msgstr ""
 
@@ -1781,10 +1779,16 @@ msgstr ""
 msgid "Порядок"
 msgstr ""
 
+msgid "Порядок можно сохранить только для полного списка."
+msgstr ""
+
 msgid "Порядок по времени события: сначала новые"
 msgstr ""
 
 msgid "Порядок по времени события: сначала старые"
+msgstr ""
+
+msgid "Порядок позиций"
 msgstr ""
 
 msgid "Порядок сортировки размещения"
@@ -1911,7 +1915,13 @@ msgstr ""
 msgid "Проверьте права сервис-бота логов; при сбое сети повторите позже."
 msgstr ""
 
+msgid "Проданные"
+msgstr ""
+
 msgid "Проданный товар неизменяем."
+msgstr ""
+
+msgid "Проданных товаров нет."
 msgstr ""
 
 msgid "Прокси"
@@ -2774,6 +2784,9 @@ msgstr ""
 msgid "изменение описания"
 msgstr ""
 
+msgid "изменение порядка позиций"
+msgstr ""
+
 msgid "изменение порядка размещения"
 msgstr ""
 
@@ -2947,6 +2960,9 @@ msgstr ""
 msgid "→"
 msgstr ""
 
+msgid "↕️ Порядок"
+msgstr ""
+
 #, python-brace-format
 msgid "↕️ Порядок: {order}"
 msgstr ""
@@ -3039,6 +3055,9 @@ msgstr ""
 msgid "⚙️ Настройки"
 msgstr ""
 
+msgid "⚙️ Управление"
+msgstr ""
+
 #, python-brace-format
 msgid ""
 "⚠️ Лог-канал «{stream}» магазина «{shop}» выключен автоматически.\n"
@@ -3079,6 +3098,9 @@ msgid "✅ Да"
 msgstr ""
 
 msgid "✅ Да, удалить"
+msgstr ""
+
+msgid "✅ Одобрения"
 msgstr ""
 
 msgid "✅ Одобрить"
@@ -3184,6 +3206,12 @@ msgid "➡️ Далее"
 msgstr ""
 
 msgid "⬅️ Назад"
+msgstr ""
+
+msgid "⬆️ Выше"
+msgstr ""
+
+msgid "⬇️ Ниже"
 msgstr ""
 
 msgid "⬜ Без результата"
@@ -3350,6 +3378,9 @@ msgid "💳 Пополнить"
 msgstr ""
 
 msgid "💸 Вывод"
+msgstr ""
+
+msgid "💸 Проданные"
 msgstr ""
 
 msgid "💸 Списать"
@@ -3621,9 +3652,6 @@ msgid "🚫 Заблокировано: {count}"
 msgstr ""
 
 msgid "🚫 Отозвать"
-msgstr ""
-
-msgid "🛍 Каталог"
 msgstr ""
 
 #, python-brace-format

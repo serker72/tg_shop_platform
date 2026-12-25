@@ -103,7 +103,7 @@ PLACEMENTS = (*PRODUCT, "Размещения")
 PLACEMENT = (*PLACEMENTS, ".*Романы.*")
 BULK = "Массово"
 ITEMS = (*PRODUCT, "Товары")
-QUEUE = ("⏳ Очередь одобрения",)
+QUEUE = ("✅ Одобрения",)
 CATEGORY = ("Категории", ".*Проза.*")
 ADD = "➕ Добавить"
 ROUTES = {
@@ -153,6 +153,10 @@ ROUTES = {
     "pending_card": (*QUEUE, ".*photo.*"),
     "card": (*ITEMS, ".*photo.*"),
     "description": (*ITEMS, ".*photo.*", "Описание"),
+    # task-01b: the sort window and its item card; the view-only «Проданные» window
+    "products_sort": ("Позиции", "↕️ Порядок"),
+    "products_sort_item": ("Позиции", "↕️ Порядок", ".*1 · Том 1.*"),
+    "sold": (*ITEMS, ".*Проданные.*"),
 }
 
 

@@ -67,6 +67,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     compose,
     compose_heading,
+    denied_text,
     error_text,
     mutate,
     nav_texts,
@@ -214,9 +215,14 @@ def _status_mark(item: Any) -> str:
 
 
 def _label(item: Any) -> str:
+    """List label (task-01b п.3): status icon + upload date + short id + description."""
     flags = f"{'📌' if item.is_fixed else ''}{_status_mark(item)}"
+    created = getattr(item, "created_at", None)
+    date = created.strftime("%d.%m.%Y") if created is not None else "—"
     desc = short(item.description or "", 30)
-    return f"{flags} [{item.media_type}/{item.status}] {desc}".strip()
+    # The media type stays in the label (the unit card shows it too); only the
+    # ``[type/status]`` bracket is replaced by the upload date and the short id.
+    return f"{flags} {date} · {item.id.hex[:8]} · {item.media_type} {desc}".strip()
 
 
 # --- items list ----------------------------------------------------------------------------
@@ -237,8 +243,40 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "items": [(i.id.hex, _label(i)) for i in page.rows],
         "can_add": True,
         "btn_add": _("➕ Загрузить"),
+        "btn_sold": _("💸 Проданные"),
         **nav_texts(),
     }
+
+
+async def sold_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    """task-01b п.18: the sold units of the product - a read-only view (no delete/clear)."""
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        page = await service.list_items(
+            actor_id(manager), _tenant(manager), _product_id(manager), sold_only=True
+        )
+    except DomainError:
+        return _denied(manager, can_add=False)
+    extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
+    return {
+        "text": compose_heading(
+            manager, _("Проданные"), *extra, *(() if page.rows else (_("Проданных товаров нет."),))
+        ),
+        "items": [(i.id.hex, _label(i)) for i in page.rows],
+        **nav_texts(),
+    }
+
+
+async def on_open_sold(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await manager.switch_to(ItemsSG.sold)
+
+
+async def _noop_sold_click(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item: str | None = None
+) -> None:
+    """A sold unit row is a visual anchor only (view-only window)."""
+    await callback.answer()
 
 
 async def on_item_click(
@@ -279,6 +317,8 @@ class _Part:
     file_id: str
     kind: str
     size: int | None  # Telegram's ``file_size``: the pre-download check of the whole album
+    #: task-01b п.1: the caption of the part (saved as the unit description, first part wins).
+    caption: str | None = None
 
 
 def _album_append(
@@ -316,9 +356,15 @@ def _media_part(message: Message) -> _Part | None:
     """The photo/video part of a message, ``None`` for any other content."""
     if message.photo:
         last = message.photo[-1]
-        return _Part(message.message_id, last.file_id, "photo", last.file_size)
+        return _Part(message.message_id, last.file_id, "photo", last.file_size, message.caption)
     if message.video:
-        return _Part(message.message_id, message.video.file_id, "video", message.video.file_size)
+        return _Part(
+            message.message_id,
+            message.video.file_id,
+            "video",
+            message.video.file_size,
+            message.caption,
+        )
     return None
 
 
@@ -556,6 +602,8 @@ async def _flush_album_inner(
     parts = sorted(entry["parts"], key=attrgetter("message_id"))
     actor, tenant_id, product_id = entry["ctx"]
     _log.info("catalog_album_flush", parts=len(parts))
+    # task-01b п.1: the caption of the first part is the unit description (None without one).
+    caption = next((p.caption for p in parts if p.caption), None)
     try:
         files, problem = await _download_album(bot, actor, tenant_id, parts)
         if problem is not None:
@@ -565,7 +613,7 @@ async def _flush_album_inner(
         outcome = await mutate(
             manager,
             CatalogItemsService,
-            lambda s: s.upload_item(actor, tenant_id, product_id, files=files),
+            lambda s: s.upload_item(actor, tenant_id, product_id, files=files, description=caption),
         )
         if outcome.ok:
             await manager.switch_to(ItemsSG.list, show_mode=ShowMode.DELETE_AND_SEND)
@@ -650,7 +698,9 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         if entry is None:
             with suppress(TelegramAPIError):
                 await message.delete()
-            buffered = _album_append(key, _Part(message.message_id, file_id, kind, size))
+            buffered = _album_append(
+                key, _Part(message.message_id, file_id, kind, size, message.caption)
+            )
             if buffered is None:  # late album part after the flush: drop it (hygiene)
                 return
             entry = buffered[0]
@@ -692,7 +742,9 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
     outcome = await mutate(
         manager,
         CatalogItemsService,
-        lambda s: s.upload_item(actor, tenant_id, product_id, files=[(data, kind)]),
+        lambda s: s.upload_item(
+            actor, tenant_id, product_id, files=[(data, kind)], description=message.caption
+        ),
     )
     if outcome.ok:
         await manager.switch_to(ItemsSG.list, show_mode=ShowMode.DELETE_AND_SEND)
@@ -818,7 +870,7 @@ async def pending_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
     return {
         "text": compose_heading(
             manager,
-            _("Очередь одобрения"),
+            _("✅ Одобрения"),
             *extra,
             *(() if page.rows else (_("Очередь пуста."),)),
         ),
@@ -863,9 +915,13 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     if item.description:
         lines.append(_("Описание: {d}").format(d=short(item.description, 200)))
     may_edit = snapshot_of(manager).decide("stock.manage", tenant_id).allowed
+    # task-01b п.6: approve/reject live in the approvals queue only; the plain item card
+    # opened from the unit list shows the status without them.
+    from_pending = bool(manager.dialog_data.get("from_pending"))
     return {
         "text": compose_heading(manager, _("Товар позиции"), *lines),
         "can_edit": item.status != "SOLD" and may_edit,
+        "can_approve": from_pending and item.status != "SOLD" and may_edit,
         "btn_approve": _("✅ Одобрить"),
         "btn_reject": _("❌ Отклонить"),
         "btn_fixed": _("📌 Закрепить"),
@@ -894,6 +950,11 @@ def _card_action(method: str, **kw: Any) -> Any:
 
 
 async def on_approve(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    # task-01b п.6 / review F3: the decision lives in the approvals queue only - a forged
+    # ``it_approve`` outside the queue is refused before any service call.
+    if not manager.dialog_data.get("from_pending"):
+        await notice_and_alert(manager, denied_text())
+        return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
@@ -910,6 +971,11 @@ async def on_approve(callback: CallbackQuery, button: Button, manager: DialogMan
 
 
 async def on_reject(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    # task-01b п.6 / review F3: the decision lives in the approvals queue only - a forged
+    # ``it_reject`` outside the queue is refused before any service call.
+    if not manager.dialog_data.get("from_pending"):
+        await notice_and_alert(manager, denied_text())
+        return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
@@ -1015,11 +1081,21 @@ def items_dialog() -> Dialog:
             _list_widget("it_item", on_item_click),
             Row(
                 SwitchTo(Format("{btn_add}"), id="it_add", state=ItemsSG.upload, when="can_add"),
+                Button(Format("{btn_sold}"), id="it_sold", on_click=on_open_sold, when="can_add"),
             ),
             nav_menu_row(Cancel(Format("{btn_back}"), id="it_back")),
             state=ItemsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,
+        ),
+        # task-01b п.18: «Проданные» is a view-only window - no delete, clear or archive here.
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            _list_widget("sold_item", _noop_sold_click),
+            nav_menu_row(SwitchTo(Format("{btn_back}"), id="sold_back", state=ItemsSG.list)),
+            state=ItemsSG.sold,
+            parse_mode=ParseMode.HTML,
+            getter=sold_getter,
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
@@ -1049,9 +1125,14 @@ def items_dialog() -> Dialog:
             Format("{shop_heading}{product_heading}{text}"),
             Group(
                 Button(
-                    Format("{btn_approve}"), id="it_approve", on_click=on_approve, when="can_edit"
+                    Format("{btn_approve}"),
+                    id="it_approve",
+                    on_click=on_approve,
+                    when="can_approve",
                 ),
-                Button(Format("{btn_reject}"), id="it_reject", on_click=on_reject, when="can_edit"),
+                Button(
+                    Format("{btn_reject}"), id="it_reject", on_click=on_reject, when="can_approve"
+                ),
                 Button(Format("{btn_fixed}"), id="it_fixed", on_click=on_fixed, when="can_edit"),
                 Button(
                     Format("{btn_archive}"), id="it_archive", on_click=on_archive, when="can_edit"

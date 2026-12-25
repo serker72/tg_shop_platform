@@ -24,13 +24,19 @@ from app.shared_kernel.presentation.tg_master.tenant_card import (
     tenant_card_actions,
 )
 
+#: Registered card actions in the operator order (task-01b: the catalog lists replace
+#: ``open_catalog``; ``t_manage`` replaces ``t_log_channels`` on the card).
 CARD_IDS = [
     "t_bots",
     "t_btcpay",
     "t_mailings",
     "t_mailing_buttons",
-    "open_catalog",
-    "t_log_channels",
+    "open_sections",
+    "open_categories",
+    "open_subcategories",
+    "open_products",
+    "open_approvals",
+    "t_manage",
 ]
 IAM = Path(__file__).resolve().parents[2] / "app/modules/iam/presentation/tg_master"
 
@@ -66,9 +72,9 @@ def _widget_ids(keyboard: Any) -> set[str]:
 
 def test_card_action_ids_keep_the_operator_order() -> None:
     assert [action.id for action in tenant_card_actions()] == CARD_IDS
-    assert [action.id for action in tenant_card_actions(ids=("t_log_channels", "t_bots"))] == [
+    assert [action.id for action in tenant_card_actions(ids=("t_manage", "t_bots"))] == [
         "t_bots",
-        "t_log_channels",
+        "t_manage",
     ]
 
 
@@ -89,9 +95,11 @@ def test_visibility_follows_permission_and_live_state() -> None:
     assert live["can_bots"] is True and live["btn_t_bots"] == "🤖 Боты"
     assert live["can_accounting"] is False
     assert live["can_mailings"] is False and live["can_catalog"] is False
-    assert live["can_log_channels"] is True and live["btn_t_log_channels"] == "📋 Лог-каналы"
+    # task-01b: «Лог-каналы» moved into «⚙️ Управление» (no card action of its own any more).
+    assert live["btn_t_manage"] == "⚙️ Управление"
     deleted = card_action_visibility(_snapshot(set()), tenant_id, live=False)
-    assert deleted["can_log_channels"] is False and deleted["btn_t_btcpay"] == "💳 Оплата"
+    # task-01b: the subsection stays reachable for a deleted shop («♻️ Восстановить»).
+    assert deleted["can_manage_section"] is True and deleted["btn_t_btcpay"] == "💳 Оплата"
 
 
 @pytest.mark.parametrize(

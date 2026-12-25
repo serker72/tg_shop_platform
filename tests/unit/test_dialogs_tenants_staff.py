@@ -275,6 +275,7 @@ async def test_tenant_timezone_preset_uses_manage_scope_and_persists_iana() -> N
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     await env.press(".*Europe/Berlin.*", regex=True)
@@ -290,6 +291,7 @@ async def test_tenant_timezone_rejects_previous_page_and_localizes_invalid_timez
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     await env.press("Поиск")
@@ -328,6 +330,7 @@ async def test_tenant_timezone_callback_rechecks_scope_and_manage_permission(rev
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press(".*Часовой пояс.*", regex=True)
     assert any("Europe/Berlin" in button for button in env.buttons())
@@ -426,6 +429,7 @@ async def test_deactivate_with_confirmation_and_stale_cache_warning() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Деактивировать")
     assert "Деактивировать магазин?" in env.text()  # confirmation window
     await env.press("Да")
@@ -475,6 +479,8 @@ async def test_tenant_autostop_confirmation(
     await env.start()
     await env.press("Магазины")
     await env.press("Shop (shop)")
+    if button in {"Удалить", "Деактивировать", "Восстановить", "Активировать", "Настройки", "Имя"}:
+        await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press(button)
     if operation == "soft_delete":
         # Round 3 user format: bold named question, bots line, restore hint (HTML window).
@@ -504,6 +510,7 @@ async def test_delete_confirmation_escapes_shop_name() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop <&> A (shop-x)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Удалить")
     assert "Shop &lt;&amp;&gt; A" in env.text()  # HTML-escaped name, single escape
     assert "Shop <&> A" not in env.text()
@@ -549,6 +556,7 @@ async def test_tenant_autostop_rejected_or_failed(
     await env.start()
     await env.press("Магазины")
     await env.press("Shop (shop)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Деактивировать")
     await env.press("Да")
     if denied:
@@ -582,6 +590,7 @@ async def test_tenant_autostart_notice(restore: bool, enabled: int) -> None:
     if restore:
         await env.press("Удалённые")
     await env.press(r"Shop \(shop\).*", regex=True)
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Восстановить" if restore else "Активировать")
     assert env.tenants.calls[-1] == (operation, ACTOR, shop.id)
     assert "Статус: активен" in env.text()
@@ -606,8 +615,9 @@ async def test_stale_restore_of_inactive_tenant_does_not_advertise_autostart() -
     shop.is_deleted = False
     env.tenants._noop = True
     env.tenants.handlers["restore"] = lambda actor, tenant_id: env.store[tenant_id]
-    await env.press("Восстановить")
-
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
+    # The stale render still offers «Восстановить»: forge its id (the button is hidden now).
+    await env.forge("t_manage_back", "t_manage_back", "t_restore")
     assert env.tenants.calls[-1] == ("restore", ACTOR, shop.id)
     assert "Без изменений." in env.text()
     assert "Боты магазина будут запущены автоматически" not in env.text()
@@ -621,10 +631,12 @@ async def test_rename_and_settings_flag_language_chats() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Имя")
     await env.send("Shop B")
     assert ("update", ACTOR, shop.id, "Shop B") in env.tenants.calls
     assert "Магазин: Shop B" in env.text()
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press(".*Магазин открыт", regex=True)
     assert ("update_settings", ACTOR, shop.id, {"is_store_open": True}) in env.tenants.calls
@@ -654,6 +666,7 @@ async def test_settings_currency_selection() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop C (shop-c)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     assert "Валюта: RUB" in env.text()
     await env.press("Валюта")
@@ -693,6 +706,7 @@ async def test_settings_currency_popups() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop P (shop-p)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press("Валюта")
     await env.forge("t_cur_sel", "RUB", "GBP")  # a forged item: no service call
@@ -722,6 +736,7 @@ async def test_settings_currency_locked_keeps_selection_window() -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop L (shop-l)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
     await env.press("Валюта")
     env.tenants.errors["update_settings"] = ValidationError("locked", code="currency_locked")
@@ -749,6 +764,7 @@ async def test_restore_from_deleted() -> None:
     await env.press("Магазины")
     await env.press("Удалённые")
     await env.press("Shop D (shop-d)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Восстановить")
     assert ("restore", ACTOR, gone.id) in env.tenants.calls
     assert "Статус: активен" in env.text()
@@ -812,8 +828,7 @@ async def test_add_deleted_staff_opens_card_with_restore() -> None:
     await env.press("Сотрудник")
     await env.send("888")
     assert error_text("user_deleted") in env.text()
-    assert "Восстановить" in env.buttons()
-    await env.press("Восстановить")
+    await env.press("Восстановить")  # the staff card keeps its own restore button
     assert ("restore", ACTOR, 888) in env.user_service.calls
 
 
@@ -1085,10 +1100,14 @@ async def test_deactivate_confirmation_offers_no_and_returns_to_the_card() -> No
     await env.start()
     await env.press("Магазины")
     await env.press("Shop A (shop-a)")
+    await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Деактивировать")
     assert "Деактивировать магазин?" in env.text()
     assert "❌ Нет" in env.buttons() and "⬅️ Назад" not in env.buttons()
     await env.press("Нет")
-    assert "Деактивировать" in env.buttons() and "Деактивировать магазин?" not in env.text()
+    # task-01b: «Нет» returns to the card; «Деактивировать» lives in «⚙️ Управление» again.
+    assert "Деактивировать" not in env.buttons() and "Деактивировать магазин?" not in env.text()
+    await env.press(".*Управление.*", regex=True)
+    assert "Деактивировать" in env.buttons()
     assert not [call for call in env.tenants.calls if call[0] == "deactivate"]
     bots.stop_tenant.assert_not_awaited()

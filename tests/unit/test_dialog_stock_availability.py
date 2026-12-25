@@ -72,7 +72,6 @@ async def _open_card(env: Env, product: SimpleNamespace) -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(".*Shop.*", regex=True)
-    await env.press(".*Каталог.*", regex=True)
     await env.press("Позиции")
     await env.press(f".*{product.name_i18n['ru']}.*", regex=True)
     assert "Позиция:" in env.text()
@@ -137,12 +136,16 @@ LIST_STATUSES = ["AVAILABLE", "SOLD", "ARCHIVED", "HIDDEN"]
 
 
 def _unit_labels(env: Env) -> dict[str, list[str]]:
-    """Button labels of the units list by status (``[<media_type>/<status>]`` of the label)."""
+    """Button labels of the units list by status (the status marker of the label, task-01b).
+
+    The label is ``<📌?><marker> DD.MM.YYYY · <id8> · <media_type> <desc>``: the status
+    is recognised by its marker (✅/🕓 AVAILABLE, 💸 SOLD, 🗄 ARCHIVED, ▫️ other)."""
+    markers = {"✅": "AVAILABLE", "🕓": "AVAILABLE", "💸": "SOLD", "🗄": "ARCHIVED", "▫️": "HIDDEN"}
     labels: dict[str, list[str]] = {}
     for button in env.buttons():
-        match = re.search(r"\[\w+/(?P<status>\w+)\]", button)
-        if match:
-            labels.setdefault(match.group("status"), []).append(button)
+        status = next((code for mark, code in markers.items() if button.startswith(mark)), None)
+        if status is not None and " · " in button:  # unit rows carry the date/id separator
+            labels.setdefault(status, []).append(button)
     return labels
 
 

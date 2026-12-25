@@ -1,7 +1,8 @@
 """Catalog admin dialogs of the Master Bot (task-05, R-III.1 / R-III.4).
 
 Opened from the shop card (the "Bots"/"Mailings" pattern): ``decide(products.view,
-tenant_id)`` -> ``manager.start(CatalogSG.main, data={"tenant_id": ...})``. Every
+tenant_id)`` -> ``manager.start(CatalogSG.<list>, data={"tenant_id": ...})`` (the shop card
+opens the list windows directly, task-01b). Every
 getter/handler re-checks read access on the server through ``load_tenant`` and the
 service (``when`` is cosmetics only, a forged callback still reaches hidden buttons).
 Lists use the unified pager (``PagerScrollingGroup`` + ``Select``); item ids are short
@@ -53,7 +54,7 @@ from app.modules.catalog.service import (
     parse_price,
 )
 from app.modules.catalog.service_items import CatalogItemsService
-from app.modules.iam.permissions import PRODUCTS_DELETE
+from app.modules.iam.permissions import PRODUCTS_DELETE, PRODUCTS_EDIT
 from app.modules.iam.presentation.tg_master.common import parse_uuid, snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
@@ -253,6 +254,11 @@ def _mark(flag: bool) -> str:
     return "✅" if flag else "▫️"
 
 
+def _active_mark(flag: bool) -> str:
+    """Activity indicator of the section/category/subcategory lists (task-01b п.5)."""
+    return "🟢" if flag else "⚪"
+
+
 def _list_widget(widget_id: str, on_click: Any) -> PagerScrollingGroup:
     return PagerScrollingGroup(
         Select(
@@ -303,27 +309,6 @@ def _price_factory(text: str) -> str:
 # --- main ----------------------------------------------------------------------------------
 
 
-async def main_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
-    manager = dialog_manager
-    # Root navigation drops the section context: "Категории" from the main menu must
-    # show/create across all sections, not a stale one (review M6).
-    manager.dialog_data.pop("section_id", None)
-    try:
-        await _service(manager)
-    except DomainError:
-        return _denied(manager, can_sections=False)
-    return {
-        "text": compose_heading(manager, _("Каталог магазина")),
-        "can_sections": True,
-        "btn_sections": _("🗂 Разделы"),
-        "btn_categories": _("🏷 Категории"),
-        "btn_subcategories": _("📁 Подкатегории"),
-        "btn_products": _("📦 Позиции"),
-        "btn_pending": _("⏳ Очередь одобрения"),
-        **nav_texts(),
-    }
-
-
 async def on_open_pending(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
     try:
         tenant_id = _tenant(manager)
@@ -365,7 +350,13 @@ async def sections_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "text": compose_heading(
             manager, _("Разделы"), *extra, *(() if rows else (_("Разделов пока нет."),))
         ),
-        "items": [(s.id.hex, short(get_localized(s.name_i18n, lang, lang))) for s in rows],
+        "items": [
+            (
+                s.id.hex,
+                f"{_active_mark(s.is_active)} {short(get_localized(s.name_i18n, lang, lang))}",
+            )
+            for s in rows
+        ],
         "can_add": True,
         "btn_add": _("➕ Добавить"),
         "can_edit": True,
@@ -496,7 +487,13 @@ async def categories_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
             *extra,
             *(() if rows else (_("Категорий пока нет."),)),
         ),
-        "items": [(c.id.hex, short(get_localized(c.name_i18n, lang, lang))) for c in rows],
+        "items": [
+            (
+                c.id.hex,
+                f"{_active_mark(c.is_active)} {short(get_localized(c.name_i18n, lang, lang))}",
+            )
+            for c in rows
+        ],
         "can_add": section_id is not None,
         "btn_add": _("➕ Добавить"),
         "can_edit": True,
@@ -715,7 +712,13 @@ async def subcategories_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
         "text": compose_heading(
             manager, _("Подкатегории"), *extra, *(() if rows else (_("Подкатегорий пока нет."),))
         ),
-        "items": [(sc.id.hex, short(get_localized(sc.name_i18n, lang, lang))) for sc in rows],
+        "items": [
+            (
+                sc.id.hex,
+                f"{_active_mark(sc.is_active)} {short(get_localized(sc.name_i18n, lang, lang))}",
+            )
+            for sc in rows
+        ],
         "can_add": True,
         "btn_add": _("➕ Добавить"),
         "can_edit": True,
@@ -855,6 +858,10 @@ async def products_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "can_edit": True,
         "btn_deleted": _("🗑 Удалённые"),
         "btn_bulk": _("✏️ Массово"),
+        "btn_sort": _("↕️ Порядок"),
+        # review F9: the manual order is an editing action (``products.edit``); the
+        # service re-checks the right on the server as well
+        "can_sort": snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
         **nav_texts(),
     }
 
@@ -864,7 +871,9 @@ async def on_product_item(
 ) -> None:
     try:
         service = await _service(manager)
-        product = await service.get_product(actor_id(manager), _tenant(manager), _item_uuid(item))
+        product = await service.get_product(
+            actor_id(manager), _tenant(manager), _item_uuid(_pick_item(item, callback))
+        )
     except DomainError:
         await notice_and_alert(manager, _("Позиция не найдена."))
         return
@@ -1161,12 +1170,76 @@ async def bulk_price_currency_getter(
         else _("Цены выбранных позиций. Выберите валюту:"),
         _("Выбрано: {count}").format(count=len(selected)),
     ]
+    codes, marked = _currency_codes_in_order(await _safe_shop_currency(manager))
+    # The buttons are positional: the click handler reads the code of its position here.
+    manager.dialog_data["currency_order"] = codes
     return {
         "text": escape(compose(manager, *lines)),
+        # task-01b п.4: the shop currency goes first with the ✅ marker, the rest keep
+        # the PRICE_CODES order.
+        "currency_order": codes,
+        **{f"btn_cur_{i}": label for i, label in enumerate(_currency_labels(codes, marked=marked))},
         **{f"btn_{code.lower()}": code for code in PRICE_CODES},
         "can_bulk": bool(selected),
         **nav_texts(),
     }
+
+
+#: Currency buttons of the bulk choice are positional: the handler reads the code of the
+#: clicked position from ``dialog_data["currency_order"]`` (the shop currency goes first).
+BULK_CURRENCY_POSITIONS = len(PRICE_CODES)
+
+
+def _currency_codes_in_order(shop_currency: str | None) -> tuple[list[str], bool]:
+    """``PRICE_CODES`` with the shop currency first; unknown/absent -> plain order.
+
+    Returns the codes and whether the shop currency was recognised (then it carries ✅)."""
+    if shop_currency in PRICE_CODES:
+        return [shop_currency, *(c for c in PRICE_CODES if c != shop_currency)], True
+    return list(PRICE_CODES), False
+
+
+def _currency_labels(codes: list[str], *, marked: bool) -> list[str]:
+    """Button labels: the shop currency (first) carries the ✅ marker when recognised."""
+    return [f"✅ {c}" if marked and i == 0 else c for i, c in enumerate(codes)]
+
+
+async def _safe_shop_currency(manager: DialogManager) -> str | None:
+    try:
+        return await _shop_currency(manager)
+    except DomainError:
+        return None
+
+
+def _ordered_currency_row(prefix: str, on_click: Any, *, when: str) -> Group:
+    """Currency choice where the shop currency goes first (task-01b п.4): one button per
+    position, the code is read from ``dialog_data["currency_order"]`` at click time."""
+    return Group(
+        *(
+            Button(
+                Format("{btn_cur_" + str(i) + "}"),
+                id=f"{prefix}_cur_{i}",
+                on_click=on_click(i),
+                when=when,
+            )
+            for i in range(BULK_CURRENCY_POSITIONS)
+        ),
+        width=3,
+    )
+
+
+def _choose_price_currency_at(position: int, *, mode: str = "edit", state: Any = None) -> Any:
+    """Remember the currency of ``position`` (``currency_order``) and open the price input."""
+    target = CatalogSG.product_prices if state is None else state
+
+    async def handler(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+        order = manager.dialog_data.get("currency_order") or list(PRICE_CODES)
+        code = order[position] if position < len(order) else PRICE_CODES[position]
+        manager.dialog_data["price_currency"] = code
+        manager.dialog_data["price_mode"] = mode
+        await manager.switch_to(target)
+
+    return handler
 
 
 async def price_currency_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -1902,6 +1975,160 @@ async def on_open_bulk(callback: CallbackQuery, button: Button, manager: DialogM
     await manager.switch_to(CatalogSG.bulk)
 
 
+# --- products sort (task-01b п.2): «↕️ Порядок» --------------------------------------------
+#
+# Variant 1: the sort window lists the positions (ONE ``Select`` per row, paged by
+# ``PAGE_HEIGHT``); a row opens the item card where ``⬆️``/``⬇️`` move it inside the draft
+# (``dialog_data["sort_order_draft"]`` - hex ids, shared by all pages). Nothing is written
+# until «💾 Сохранить» (ONE ``reorder_products`` batch).
+
+#: Draft of the list order (hex ids, shared by all pages of the sort windows).
+SORT_DRAFT_KEY = "sort_order_draft"
+#: Hex id of the element whose card is open (``products_sort_item``).
+SORT_ITEM_KEY = "sort_item"
+
+
+async def _sort_products(
+    manager: DialogManager,
+) -> tuple[list[str], dict[str, Any], str, bool]:
+    """Ordered draft, the products known to it (``{hex: product}``), the shop language and
+    the truncation flag of the list (``MAX_SCOPED_LIMIT`` - review F6)."""
+    service = await _service(manager)
+    tenant_id = _tenant(manager)
+    lang = await service.shop_language(actor_id(manager), tenant_id)
+    page = await service.list_products(actor_id(manager), tenant_id)
+    known = {p.id.hex: p for p in page.rows}
+    draft = manager.dialog_data.get(SORT_DRAFT_KEY)
+    if draft is None:
+        draft = list(known)
+        manager.dialog_data[SORT_DRAFT_KEY] = draft
+    return draft, known, lang, page.truncated
+
+
+def _sort_position(draft: list[str], hex_id: str) -> tuple[int, int]:
+    """1-based position of ``hex_id`` in the draft and the draft length (0 when absent)."""
+    if hex_id in draft:
+        return draft.index(hex_id) + 1, len(draft)
+    return 0, len(draft)
+
+
+async def products_sort_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        draft, known, lang, truncated = await _sort_products(manager)
+    except DomainError:
+        return _denied(manager, can_add=False)
+    extra = (_("Показаны первые 100 записей."),) if truncated else ()
+    if truncated:
+        extra = (*extra, _("Порядок можно сохранить только для полного списка."))
+    return {
+        "text": compose_heading(manager, _("Порядок позиций"), *extra),
+        "items": [
+            (h, f"{i} · {short(get_localized(known[h].name_i18n, lang, lang))}")
+            for i, h in enumerate(draft, 1)
+            if h in known
+        ],
+        # review F6/F7: no save for a truncated or empty draft
+        "can_save": bool(draft) and not truncated,
+        "btn_save": _("💾 Сохранить"),
+        **nav_texts(),
+    }
+
+
+async def on_open_sort(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    manager.dialog_data.pop(SORT_DRAFT_KEY, None)
+    manager.dialog_data.pop(SORT_ITEM_KEY, None)
+    await manager.switch_to(CatalogSG.products_sort)
+
+
+async def products_sort_item_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        draft, known, lang, _truncated = await _sort_products(manager)
+    except DomainError:
+        return _denied(manager, can_edit=False)
+    hex_id = str(manager.dialog_data.get(SORT_ITEM_KEY) or "")
+    product = known.get(hex_id)
+    if product is None:
+        return {**_denied(manager, can_edit=False), **nav_texts()}
+    position, total = _sort_position(draft, hex_id)
+    name = get_localized(product.name_i18n, lang, lang)
+    lines = [
+        _("Позиция {position} из {total}").format(position=position, total=total),
+        name,
+    ]
+    return {
+        "text": compose_heading(manager, _("Порядок позиций"), *lines),
+        "btn_up": _("⬆️ Выше"),
+        "btn_down": _("⬇️ Ниже"),
+        "can_move": True,
+        **nav_texts(),
+    }
+
+
+async def on_sort_item_click(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, item: str | None = None
+) -> None:
+    try:
+        hex_id = _item_uuid(_pick_item(item, callback)).hex
+    except DomainError:
+        await notice_and_alert(manager, _("Позиция не найдена."))
+        return
+    manager.dialog_data[SORT_ITEM_KEY] = hex_id
+    await manager.switch_to(CatalogSG.products_sort_item)
+
+
+async def _on_sort_move(
+    callback: CallbackQuery, widget: Any, manager: DialogManager, *, up: bool
+) -> None:
+    draft = list(manager.dialog_data.get(SORT_DRAFT_KEY) or [])
+    hex_id = str(manager.dialog_data.get(SORT_ITEM_KEY) or "")
+    if hex_id not in draft:
+        return
+    index = draft.index(hex_id)
+    target = index - 1 if up else index + 1
+    if 0 <= target < len(draft):
+        draft[index], draft[target] = draft[target], draft[index]
+        manager.dialog_data[SORT_DRAFT_KEY] = draft
+    # The card stays open and shows the (new) position; nothing is written to the DB.
+    manager.show_mode = ShowMode.EDIT
+
+
+async def on_sort_up(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _on_sort_move(callback, button, manager, up=True)
+
+
+async def on_sort_down(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _on_sort_move(callback, button, manager, up=False)
+
+
+async def on_sort_save(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        tenant_id = _tenant(manager)
+        _draft, known, _lang, truncated = await _sort_products(manager)
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    if truncated:
+        await notice_and_alert(manager, _("Порядок можно сохранить только для полного списка."))
+        return
+    # review F5: positions deleted since the draft was built are dropped, not failed on.
+    draft = [h for h in (manager.dialog_data.get(SORT_DRAFT_KEY) or []) if h in known]
+    if not draft:
+        manager.dialog_data.pop(SORT_DRAFT_KEY, None)
+        await notice_and_alert(manager, _("Позиций пока нет."))
+        return
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.reorder_products(actor_id(manager), tenant_id, _hex_ids(draft)),
+    )
+    if outcome.ok:
+        manager.dialog_data.pop(SORT_DRAFT_KEY, None)
+        manager.dialog_data.pop(SORT_ITEM_KEY, None)
+        await manager.switch_to(CatalogSG.products)
+
+
 async def on_open_placement_bulk(
     callback: CallbackQuery, button: Button, manager: DialogManager
 ) -> None:
@@ -2173,48 +2400,9 @@ def _deleted_windows() -> list[Window]:
 
 
 def catalog_dialog() -> Dialog:
+    # task-01b: the intermediate «Каталог» screen (CatalogSG.main) is gone - the shop card
+    # starts the section/category/subcategory/products windows directly.
     return Dialog(
-        Window(
-            Format("{shop_heading}{product_heading}{text}"),
-            Row(
-                SwitchTo(
-                    Format("{btn_sections}"),
-                    id="cat_sections",
-                    state=CatalogSG.sections,
-                    when="can_sections",
-                ),
-                SwitchTo(
-                    Format("{btn_categories}"),
-                    id="cat_categories",
-                    state=CatalogSG.categories,
-                    when="can_sections",
-                ),
-                SwitchTo(
-                    Format("{btn_subcategories}"),
-                    id="cat_subcategories",
-                    state=CatalogSG.subcategories,
-                    when="can_sections",
-                ),
-            ),
-            Row(
-                SwitchTo(
-                    Format("{btn_products}"),
-                    id="cat_products",
-                    state=CatalogSG.products,
-                    when="can_sections",
-                ),
-                Button(
-                    Format("{btn_pending}"),
-                    id="cat_pending",
-                    on_click=on_open_pending,
-                    when="can_sections",
-                ),
-            ),
-            nav_menu_row(Cancel(Format("{btn_back}"), id="cat_back")),
-            state=CatalogSG.main,
-            parse_mode=ParseMode.HTML,
-            getter=main_getter,
-        ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
             _list_widget("sec_item", on_section_item),
@@ -2227,7 +2415,7 @@ def catalog_dialog() -> Dialog:
                 on_click=on_open_deleted(CatalogSG.sections_deleted),
                 when="can_edit",
             ),
-            nav_menu_row(_back(CatalogSG.main, "sec_back")),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="sec_back")),
             state=CatalogSG.sections,
             parse_mode=ParseMode.HTML,
             getter=sections_getter,
@@ -2287,7 +2475,7 @@ def catalog_dialog() -> Dialog:
                 on_click=on_open_deleted(CatalogSG.categories_deleted),
                 when="can_edit",
             ),
-            nav_menu_row(_back(CatalogSG.main, "cat_back_list")),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="cat_back_list")),
             state=CatalogSG.categories,
             parse_mode=ParseMode.HTML,
             getter=categories_getter,
@@ -2372,7 +2560,7 @@ def catalog_dialog() -> Dialog:
                 on_click=on_open_deleted(CatalogSG.subcategories_deleted),
                 when="can_edit",
             ),
-            nav_menu_row(_back(CatalogSG.main, "sub_back")),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="sub_back")),
             state=CatalogSG.subcategories,
             parse_mode=ParseMode.HTML,
             getter=subcategories_getter,
@@ -2431,16 +2619,57 @@ def catalog_dialog() -> Dialog:
                 ),
                 Button(Format("{btn_bulk}"), id="prod_bulk", on_click=on_open_bulk, when="can_add"),
             ),
-            Button(
-                Format("{btn_deleted}"),
-                id="prod_deleted",
-                on_click=on_open_deleted(CatalogSG.products_deleted),
-                when="can_edit",
+            # task-01b: «↕️ Порядок» and «🗑 Удалённые» share a row (compact grid:
+            # no single-button row).
+            Row(
+                Button(
+                    Format("{btn_sort}"), id="prod_sort", on_click=on_open_sort, when="can_sort"
+                ),
+                Button(
+                    Format("{btn_deleted}"),
+                    id="prod_deleted",
+                    on_click=on_open_deleted(CatalogSG.products_deleted),
+                    when="can_edit",
+                ),
             ),
-            nav_menu_row(_back(CatalogSG.main, "prod_back")),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="prod_back")),
             state=CatalogSG.products,
             parse_mode=ParseMode.HTML,
             getter=products_getter,
+        ),
+        # task-01b п.2: «↕️ Порядок» - the list order is edited in a draft (dialog_data) and
+        # saved with ONE batch call; a row opens the item card (⬆️/⬇️ move it inside the draft).
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            _list_widget("prod_sort_item", on_sort_item_click),
+            Row(
+                Button(
+                    Format("{btn_save}"),
+                    id="prod_sort_save",
+                    on_click=on_sort_save,
+                    when="can_save",
+                ),
+            ),
+            nav_menu_row(_back(CatalogSG.products, "prod_sort_back")),
+            state=CatalogSG.products_sort,
+            parse_mode=ParseMode.HTML,
+            getter=products_sort_getter,
+        ),
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            Row(
+                Button(Format("{btn_up}"), id="prod_sort_up", on_click=on_sort_up, when="can_move"),
+                Button(
+                    Format("{btn_down}"),
+                    id="prod_sort_down",
+                    on_click=on_sort_down,
+                    when="can_move",
+                ),
+            ),
+            nav_menu_row(_back(CatalogSG.products_sort, "prod_sort_item_back")),
+            state=CatalogSG.products_sort_item,
+            parse_mode=ParseMode.HTML,
+            getter=products_sort_item_getter,
         ),
         *_deleted_windows(),
         Window(
@@ -2759,9 +2988,9 @@ def catalog_dialog() -> Dialog:
         # Bulk prices (fix-wave III, task 2): currency choice -> one price.
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            _currency_row(
+            _ordered_currency_row(
                 "bpc",
-                lambda code: _choose_price_currency(code, mode="bulk", state=CatalogSG.bulk_prices),
+                lambda i: _choose_price_currency_at(i, mode="bulk", state=CatalogSG.bulk_prices),
                 when="can_bulk",
             ),
             nav_menu_row(_back(CatalogSG.bulk, "bpc_back")),

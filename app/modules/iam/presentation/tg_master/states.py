@@ -14,6 +14,9 @@ class TenantsSG(StatesGroup):
     timezone_results = State()
     deleted = State()
     card = State()
+    #: task-01b: «⚙️ Управление» — редкие админ-действия магазина (настройки, лог-каналы,
+    #: деактивация, удаление, имя) вынесены из карточки в подраздел.
+    manage = State()
     create_name = State()
     create_slug = State()
     rename = State()

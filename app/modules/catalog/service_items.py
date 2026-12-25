@@ -216,11 +216,14 @@ class CatalogItemsService(CatalogService):
         return item
 
     async def list_items(
-        self, actor: int, tenant_id: UUID, product_id: UUID
+        self, actor: int, tenant_id: UUID, product_id: UUID, *, sold_only: bool = False
     ) -> ScopedPage[ProductItem]:
+        """Units of the product; ``sold_only`` - the read-only «Проданные» view (task-01b п.18)."""
         own_only = await self._require_view(actor, tenant_id)
         await self._entity(self.products, tenant_id, product_id, "product_not_found")
         conditions: list[Any] = [ProductItem.product_id == product_id]
+        if sold_only:
+            conditions.append(ProductItem.status == "SOLD")
         if own_only:
             # Author filter INSIDE the SQL window: cap/truncated stay honest.
             conditions.append(ProductItem.uploaded_by == await self._actor_user_id(actor))

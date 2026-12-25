@@ -655,3 +655,39 @@ async def test_restore_category_under_deleted_section_is_allowed(session: AsyncS
         row.id
         for row in (await service.list_categories(ACTOR, tenant_id, section_id=section.id)).rows
     ] == [category.id]
+
+
+async def test_reorder_products_follows_the_given_order_and_lists_it(
+    session: AsyncSession,
+) -> None:
+    """task-01b п.2 (review F1/F2): ``reorder_products`` writes ``sort_order`` by the given
+    ``product_ids`` (not by the repository order) and ``list_products`` shows that order."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    ids = []
+    for name in ("A", "B", "C"):
+        product, _, _ = await _product_with_placement(service, tenant_id, name)
+        ids.append(product)
+    listed = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
+    assert set(listed) == set(ids)  # before the manual order: created_at/id (same timestamp here)
+
+    await service.reorder_products(ACTOR, tenant_id, [ids[2], ids[0], ids[1]])
+
+    rows = (
+        await session.execute(
+            select(ProductPlacement).where(ProductPlacement.tenant_id == tenant_id)
+        )
+    ).scalars()
+    assert {r.product_id: r.sort_order for r in rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}
+    listed = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
+    assert listed == [ids[2], ids[0], ids[1]]
+
+    # a foreign product id is refused on the server, nothing is reordered
+    with pytest.raises(EntityNotFoundError):
+        await service.reorder_products(ACTOR, tenant_id, [ids[0], uuid4()])
+    rows = (
+        await session.execute(
+            select(ProductPlacement).where(ProductPlacement.tenant_id == tenant_id)
+        )
+    ).scalars()
+    assert {r.product_id: r.sort_order for r in rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}

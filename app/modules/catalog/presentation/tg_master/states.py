@@ -21,6 +21,10 @@ class CatalogSG(StatesGroup):
     subcategory_form = State()
     subcategory_card = State()
     products = State()
+    #: task-01b: окно сортировки «↕️ Порядок» списка позиций (batch, черновик в dialog_data).
+    products_sort = State()
+    #: task-01b: the card of one position of the sort window (⬆️/⬇️ move it in the draft).
+    products_sort_item = State()
     product_name = State()
     product_create_prices = State()
     product_card = State()
@@ -60,3 +64,5 @@ class ItemsSG(StatesGroup):
     pending = State()
     card = State()
     description = State()
+    #: task-01b: «Проданные» единицы позиции — только просмотр.
+    sold = State()

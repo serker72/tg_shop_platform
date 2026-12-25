@@ -26,7 +26,7 @@ from tests.unit.test_dialog_mailings import _snapshot as _mailings_snapshot
 
 #: Rows of dynamic list widgets (``Select`` items) are data-driven and not part of the static
 #: grid. Callback data is packed by ``aiogram_dialog_ids`` (``<prefix>\x1d<widget_id>:<item>``).
-_LIST_WIDGET_IDS = frozenset({"t_flag", "t_chat", "tz_preset", "tz_result"})
+_LIST_WIDGET_IDS = frozenset({"t_flag", "t_chat", "tz_preset", "tz_result", "prod_item"})
 
 NAV_ROW = ["⬅️ Назад", "🏠 В меню"]
 
@@ -71,6 +71,7 @@ async def _catalog_env() -> tuple[Env, Any]:
     fake.sections[section.id] = section
     env = Env(_snapshot(tenant), tenants=[tenant], catalog_service=fake)
     await _open_catalog(env, tenant)
+    # task-01b: no intermediate «Каталог» - the list windows open from the shop card.
     return env, tenant
 
 
@@ -92,6 +93,7 @@ async def test_tenants_settings_grid() -> None:
     tenant = _tenant("Shop", "shop")
     env = Env(SUPER, [tenant])
     await _open_tenant(tenant, env)
+    await env.press(".*Управление.*", regex=True)  # task-01b: «Настройки» is inside the subsection
     await env.press("Настройки")
     _check_grid(env, last_row=NAV_ROW)
 
@@ -101,6 +103,7 @@ async def test_tenants_confirm_grid() -> None:
     tenant = _tenant("Shop", "shop")
     env = Env(SUPER, [tenant], bot_control_service=Recorder(count_for_tenant=lambda _: 0))
     await _open_tenant(tenant, env)
+    await env.press(".*Управление.*", regex=True)  # task-01b: «Удалить» is inside the subsection
     await env.press("Удалить")
     rows = env.button_rows()
     assert rows[-1] == ["✅ Да", "❌ Нет", "🏠 В меню"]
@@ -108,7 +111,9 @@ async def test_tenants_confirm_grid() -> None:
 
 
 async def test_catalog_main_grid() -> None:
+    """task-01b: «Каталог» is gone - «Позиции» (the former main list) keeps the compact grid."""
     env, _ = await _catalog_env()
+    await env.press("Позиции")
     _check_grid(env, last_row=NAV_ROW)
 
 
@@ -177,6 +182,7 @@ def _confirm_row(env: Env) -> list[str]:
 async def _tenants_confirm(tenant: Any) -> Env:
     env = Env(SUPER, [tenant], bot_control_service=Recorder(count_for_tenant=lambda _: 0))
     await _open_tenant(tenant, env)
+    await env.press(".*Управление.*", regex=True)  # task-01b: «Удалить» is inside the subsection
     await env.press("Удалить")
     return env
 

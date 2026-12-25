@@ -131,8 +131,9 @@ async def test_bulk_prices_choice_then_one_price_saves_only_that_currency(
     await env.press("Цены выбранных")
     # (1) the currency choice: RUB / USD / EUR, no values (they differ per product)
     buttons = env.buttons()
+    # task-01b п.4: the shop currency carries the ✅ marker and goes first.
     for code in CURRENCIES:
-        assert buttons.count(code) == 1, (code, buttons)
+        assert sum(1 for b in buttons if b.lstrip("✅ ") == code) == 1, (code, buttons)
     assert "10" not in env.text() and "20" not in env.text()
     assert _NAV <= set(buttons)
 
@@ -180,7 +181,7 @@ async def test_bulk_prices_back_returns_to_currency_choice() -> None:
     assert "USD" in env.text()
     await env.press("Назад")  # (5) price -> currency choice
     for code in CURRENCIES:
-        assert env.buttons().count(code) == 1
+        assert sum(1 for b in env.buttons() if b.lstrip("✅ ") == code) == 1
     await env.press("Назад")  # currency choice -> bulk window
     assert "Массово" in env.text()
     assert fake.bulk_price_calls == []
@@ -256,7 +257,7 @@ async def test_bulk_prices_dash_base_currency_is_refused(currency: str) -> None:
     assert fake.bulk_price_calls == []
     await env.press("Назад")  # «Назад» still works
     for code in CURRENCIES:
-        assert env.buttons().count(code) == 1
+        assert sum(1 for b in env.buttons() if b.lstrip("✅ ") == code) == 1
     await env.press(currency)
     await env.send("5")  # a repeated input works after the refusal
     assert len(fake.bulk_price_calls) == 1
@@ -357,8 +358,9 @@ async def test_bulk_placement_prices_choice_then_one_price_saves_only_that_curre
     await env.press("Цены выбранных")
     # (1) the currency choice: RUB / USD / EUR, no values, the shop heading
     buttons = env.buttons()
+    # task-01b п.4: the shop currency carries the ✅ marker and goes first.
     for code in CURRENCIES:
-        assert buttons.count(code) == 1, (code, buttons)
+        assert sum(1 for b in buttons if b.lstrip("✅ ") == code) == 1, (code, buttons)
     assert "<b>Магазин: Shop</b>" in env.text()
     assert "три цены" not in env.text() and _NAV <= set(buttons)
 
@@ -428,7 +430,7 @@ async def test_bulk_placement_prices_back_returns_to_currency_choice() -> None:
     assert "USD" in env.text()
     await env.press("Назад")  # price -> currency choice
     for code in CURRENCIES:
-        assert env.buttons().count(code) == 1
+        assert sum(1 for b in env.buttons() if b.lstrip("✅ ") == code) == 1
     await env.press("Назад")  # currency choice -> placement bulk window
     assert "Массово" in env.text()
     assert fake.bulk_placement_price_calls == []
