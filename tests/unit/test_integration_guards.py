@@ -35,6 +35,9 @@ PASSWORD = "s3cr3t-guard-password"
         "port",
         "vhost",
         "no-metadata",
+        "no-working-dir",
+        "symlink-working-dir",
+        "foreign-working-dir",
         "bad-mount",
         "wildcard",
         "absent-vhost",
@@ -45,7 +48,7 @@ PASSWORD = "s3cr3t-guard-password"
     ],
 )
 def test_rabbit_guard_matches_independent_local_metadata(
-    case: str, require_infra: bool, monkeypatch: pytest.MonkeyPatch
+    case: str, require_infra: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     container = "a" * 12
     labels = {
@@ -54,6 +57,16 @@ def test_rabbit_guard_matches_independent_local_metadata(
         "com.docker.compose.oneoff": "False",
         "com.docker.compose.project.working_dir": str(Path(_guards.__file__).resolve().parents[2]),
     }
+    if case == "no-working-dir":
+        del labels["com.docker.compose.project.working_dir"]
+    elif case == "symlink-working-dir":
+        # Compose records $(CURDIR) of the make run; the checkout is reached via a symlink.
+        real = Path(_guards.__file__).resolve().parents[2]
+        link = tmp_path / "proj-link"
+        link.symlink_to(real, target_is_directory=True)
+        labels["com.docker.compose.project.working_dir"] = str(link)
+    elif case == "foreign-working-dir":
+        labels["com.docker.compose.project.working_dir"] = "/somewhere/else/tg_shop_platform"
     mount = {
         "Type": "bind",
         "Source": "/data/shop/rabbitmq" if case == "bad-mount" else "/data/shop_test/rabbitmq",
@@ -99,7 +112,7 @@ def test_rabbit_guard_matches_independent_local_metadata(
         }
     )
     settings = settings.model_copy(update={"rabbitmq": rabbit})
-    if case == "match":
+    if case in {"match", "symlink-working-dir"}:
         assert guarded_rabbit_url(settings).endswith("@127.0.0.1:33678/shop%2Fvhost")
     elif case == "padded-vhost":
         assert guarded_rabbit_url(settings).endswith("@127.0.0.1:33678/%20shop%20")
@@ -109,6 +122,14 @@ def test_rabbit_guard_matches_independent_local_metadata(
     else:
         with pytest.raises(_expected(require_infra), match="RabbitMQ metadata unavailable"):
             guarded_rabbit_url(settings)
+
+
+def test_same_checkout_rejects_malformed_labels() -> None:
+    checkout = Path(_guards.__file__).resolve().parents[2]
+    assert _guards._same_checkout(str(checkout), checkout)
+    assert not _guards._same_checkout(None, checkout)
+    assert not _guards._same_checkout("", checkout)
+    assert not _guards._same_checkout(123, checkout)
 
 
 @pytest.mark.parametrize(

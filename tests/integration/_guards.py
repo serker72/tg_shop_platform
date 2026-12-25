@@ -91,6 +91,21 @@ def _docker_output(*args: str) -> str:
     ).decode("utf-8")
 
 
+def _same_checkout(label_working_dir: object, checkout: Path) -> bool:
+    """Compare the Compose working_dir label with the canonical checkout path.
+
+    Compose stores ``$(CURDIR)`` of the ``make`` invocation as is, while the checkout
+    may be opened through a symlink (``/home/x/proj`` -> ``/media/x/proj``); compare
+    canonical paths. A missing or malformed label never matches.
+    """
+    if not isinstance(label_working_dir, str) or not label_working_dir:
+        return False
+    try:
+        return Path(label_working_dir).resolve() == checkout
+    except (OSError, RuntimeError):  # unresolvable path, symlink loop
+        return False
+
+
 def _local_test_rabbit_target() -> tuple[str, int, str]:
     """Read only the selected container's non-secret metadata and live vhost names."""
     checkout = Path(__file__).resolve().parents[2]
@@ -109,7 +124,7 @@ def _local_test_rabbit_target() -> tuple[str, int, str]:
             labels.get("com.docker.compose.service") != "rabbitmq"
             or not labels.get("com.docker.compose.project", "").endswith(TEST_DB_SUFFIX)
             or labels.get("com.docker.compose.oneoff", "").lower() != "false"
-            or labels.get("com.docker.compose.project.working_dir") != str(checkout)
+            or not _same_checkout(labels.get("com.docker.compose.project.working_dir"), checkout)
         ):
             continue
         data = [m for m in mounts if m.get("Destination") == "/var/lib/rabbitmq"]
