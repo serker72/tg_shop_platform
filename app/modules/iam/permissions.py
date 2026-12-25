@@ -61,12 +61,19 @@ __all__ = [
     "ROLES_MANAGE",
     "ROLE_ADMIN",
     "ROLE_MODERATOR",
+    "ROLE_SELLER",
     "ROLE_SENIOR_MODERATOR",
     "SEED_PERMISSIONS",
     "SEED_PERMISSION_SLUGS",
     "SEED_ROLES",
     "SEED_ROLE_PERMISSIONS",
     "SETTINGS_MANAGE",
+    "SHOP_DEACTIVATE",
+    "SHOP_DELETE",
+    "SHOP_LOG_CHANNELS",
+    "SHOP_MANAGEMENT_PERMISSIONS",
+    "SHOP_RENAME",
+    "SHOP_SETTINGS",
     "STATISTICS_VIEW",
     "STOCK_MANAGE",
     "STOCK_VIEW",
@@ -112,6 +119,16 @@ PROXIES_MANAGE = "proxies.manage"
 LOGS_VIEW = "logs.view"
 #: Shops: create / rename / disable / delete / restore and their settings (global).
 TENANTS_MANAGE = "tenants.manage"
+#: Shop management (task-01a, milestone IV): granular per-shop rights; ``admin`` keeps every
+#: one via ``tenants.manage`` (and its seed), moderators get all but ``shop.delete``.
+SHOP_RENAME = "shop.rename"
+SHOP_SETTINGS = "shop.settings"
+SHOP_LOG_CHANNELS = "shop.log_channels"
+SHOP_DEACTIVATE = "shop.deactivate"
+SHOP_DELETE = "shop.delete"
+SHOP_MANAGEMENT_PERMISSIONS: frozenset[str] = frozenset(
+    {SHOP_RENAME, SHOP_SETTINGS, SHOP_LOG_CHANNELS, SHOP_DEACTIVATE, SHOP_DELETE}
+)
 #: Bots of a shop: add / start / stop / restart / replace token / delete (per shop).
 BOTS_MANAGE = "bots.manage"
 #: Customer mailings of a shop: buttons / launch / history / reports (per shop, task 13b).
@@ -172,6 +189,12 @@ LATER_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (REFERRALS_MANAGE, "Управление рефералами"),
     # revision stock_view_own: «view own stock only» feature (milestone III).
     (STOCK_VIEW_OWN, "Просмотр только своего стока"),
+    # task-01a (milestone IV): granular shop management + the «Продавец» role (migration pending).
+    (SHOP_RENAME, "Переименование магазина"),
+    (SHOP_SETTINGS, "Настройки магазина"),
+    (SHOP_LOG_CHANNELS, "Лог-каналы магазина"),
+    (SHOP_DEACTIVATE, "Деактивация / активация магазина"),
+    (SHOP_DELETE, "Удаление / восстановление магазина"),
 )
 #: The whole permission catalogue at ``head``.
 SEED_PERMISSIONS: tuple[tuple[str, str], ...] = IAM_RBAC_PERMISSIONS + LATER_PERMISSIONS
@@ -197,12 +220,15 @@ GLOBAL_PERMISSIONS: frozenset[str] = frozenset(
 ROLE_ADMIN = "admin"
 ROLE_SENIOR_MODERATOR = "senior_moderator"
 ROLE_MODERATOR = "moderator"
+#: «Продавец» (task-01a): own stock + payout request + own accounting only.
+ROLE_SELLER = "seller"
 
 #: ``(slug, name)`` of the system roles (``is_system = true``) seeded by ``iam_rbac``.
 SEED_ROLES: tuple[tuple[str, str], ...] = (
     (ROLE_ADMIN, "Администратор"),
     (ROLE_SENIOR_MODERATOR, "Старший модератор"),
     (ROLE_MODERATOR, "Модератор"),
+    (ROLE_SELLER, "Продавец"),
 )
 
 _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
@@ -232,6 +258,29 @@ _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
         STOCK_VIEW,
         STOCK_VIEW_OWN,
         STOCK_MANAGE,
+        # task-01a: granular shop management (no ``shop.delete``), payouts and accounting.
+        SHOP_RENAME,
+        SHOP_SETTINGS,
+        SHOP_LOG_CHANNELS,
+        SHOP_DEACTIVATE,
+        PAYOUTS_REQUEST,
+        ACCOUNTING_VIEW,
+    }
+)
+
+#: «Продавец»: own stock of the assigned shops, payout request and own accounting (task-01a).
+_SELLER_PERMISSIONS: frozenset[str] = frozenset(
+    {
+        PRODUCTS_VIEW,
+        PRODUCTS_CREATE,
+        PRODUCTS_EDIT,
+        PRODUCTS_DELETE,
+        PRODUCTS_RESTOCK,
+        STOCK_VIEW_OWN,
+        STOCK_VIEW,
+        STOCK_MANAGE,
+        PAYOUTS_REQUEST,
+        ACCOUNTING_VIEW,
     }
 )
 
@@ -240,4 +289,5 @@ SEED_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     ROLE_ADMIN: SEED_PERMISSION_SLUGS,
     ROLE_SENIOR_MODERATOR: _SENIOR_MODERATOR_PERMISSIONS,
     ROLE_MODERATOR: _SENIOR_MODERATOR_PERMISSIONS - {TENANTS_VIEW_ALL},
+    ROLE_SELLER: _SELLER_PERMISSIONS,
 }

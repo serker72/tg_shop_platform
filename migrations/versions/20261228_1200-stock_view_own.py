@@ -43,15 +43,19 @@ EXPECTED_LINKS = {"admin": 38, "senior_moderator": 25, "moderator": 24}
 DOWNGRADE_LINKS = {"admin": 37, "senior_moderator": 24, "moderator": 23}
 
 
-def _guard_links(stage: str, expected: dict[str, int]) -> None:
+def _guard_links(stage: str, expected: dict[str, int], *, exact: bool = True) -> None:
+    """``exact``: the role holds exactly ``count`` links; else at least ``count`` (a later
+    revision - ``rbac_shop_management`` - adds links to the same roles; this guard then only
+    checks that the links of THIS revision are present)."""
+    comparison = "<>" if exact else "<"
     for role, count in expected.items():
         op.execute(
             "DO $$ DECLARE n bigint; BEGIN "
             "SELECT count(*) INTO n FROM role_permissions rp JOIN roles r ON r.id = rp.role_id "
             f"WHERE r.slug = '{role}'; "
-            f"IF n <> {count} THEN "
+            f"IF n {comparison} {count} THEN "
             f"RAISE EXCEPTION 'stock_view_own {stage}: {role} has % permissions, "
-            f"expected {count}', n; "
+            f"expected {'exactly ' if exact else 'at least '}{count}', n; "
             "END IF; END $$"
         )
 
@@ -88,7 +92,7 @@ def upgrade() -> None:
         ondelete="SET NULL",
     )
     op.create_index(op.f("ix_product_items_uploaded_by"), "product_items", ["uploaded_by"])
-    _guard_links("upgrade", EXPECTED_LINKS)
+    _guard_links("upgrade", EXPECTED_LINKS, exact=False)
 
 
 def downgrade() -> None:

@@ -74,6 +74,10 @@ from app.modules.iam.permissions import (
     GLOBAL_PERMISSIONS,
     MODERATORS_MANAGE,
     ROLES_MANAGE,
+    SHOP_DEACTIVATE,
+    SHOP_DELETE,
+    SHOP_RENAME,
+    SHOP_SETTINGS,
     TENANTS_MANAGE,
     TENANTS_VIEW_ALL,
     USERS_MANAGE,
@@ -839,7 +843,17 @@ def _override_state(row: UserPermissionOverride, slug: str) -> dict[str, Any]:
 
 
 class TenantAdminService(_AdminService):
-    """Shops and their settings; every mutation requires ``tenants.manage``."""
+    """Shops and their settings; every mutation requires ``tenants.manage`` or (task-01a) the
+    granular shop right of this very shop."""
+
+    async def _authorize_shop(self, actor_telegram_id: int, tenant_id: UUID, slug: str) -> User:
+        """``slug`` per shop OR the global ``tenants.manage`` (the admin keeps everything)."""
+        try:
+            return await self._authorize(actor_telegram_id, slug, tenant_id)
+        except DomainError as exc:
+            if exc.code != PERMISSION_DENIED:
+                raise
+            return await self._authorize(actor_telegram_id, TENANTS_MANAGE)
 
     async def create(self, actor_telegram_id: int, *, name: str, slug: str) -> Tenant:
         """Create a tenant together with its ``TenantSettings`` (one transaction)."""
@@ -878,7 +892,11 @@ class TenantAdminService(_AdminService):
         self, actor_telegram_id: int, tenant_id: UUID, *, name: str | None, timezone: str | None
     ) -> Tenant:
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            # Both fields at once (task-01a review F3): BOTH granular rights are required.
+            if name is not None:
+                await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_RENAME)
+            if name is None or timezone is not None:
+                await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_SETTINGS)
             if timezone is not None or name is None:
                 snapshot = await self._permissions.get_snapshot(actor_telegram_id)
                 if not (snapshot.is_superuser or snapshot.has_tenant_access(tenant_id)):
@@ -913,7 +931,7 @@ class TenantAdminService(_AdminService):
 
     async def _set_active(self, actor_telegram_id: int, tenant_id: UUID, *, active: bool) -> Tenant:
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_DEACTIVATE)
             tenant = await self._live_tenant(tenant_id, for_update=True)
             if tenant.is_active == active:
                 raise _NoChange
@@ -934,7 +952,7 @@ class TenantAdminService(_AdminService):
 
     async def soft_delete(self, actor_telegram_id: int, tenant_id: UUID) -> None:
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_DELETE)
             tenant = await self._live_tenant(tenant_id, for_update=True)
             before = _tenant_state(tenant)
             await BaseRepository(self._session, Tenant).soft_delete(tenant)
@@ -951,7 +969,7 @@ class TenantAdminService(_AdminService):
 
     async def restore(self, actor_telegram_id: int, tenant_id: UUID) -> Tenant:
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_DELETE)
             tenant = await self._repo.get_tenant(tenant_id, include_deleted=True, for_update=True)
             if tenant is None:
                 raise EntityNotFoundError("Tenant not found", code=TENANT_NOT_FOUND)
@@ -981,7 +999,7 @@ class TenantAdminService(_AdminService):
         The effective moderation is global OR this flag: a global True cannot be turned
         off here (the UI shows a forced-on indicator). Audit ``settings_change``."""
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_SETTINGS)
             if not isinstance(enabled, bool):
                 raise ValidationError("enabled must be bool", code=INVALID_SETTINGS)
             tenant = await self._live_tenant(tenant_id, for_update=True)
@@ -1021,7 +1039,7 @@ class TenantAdminService(_AdminService):
         a currency change serialize on the row.
         """
         async with self._transaction():
-            await self._authorize(actor_telegram_id, TENANTS_MANAGE)
+            await self._authorize_shop(actor_telegram_id, tenant_id, SHOP_SETTINGS)
             values = validate_tenant_settings(changes)
             await self._live_tenant(tenant_id)
             settings = await self._repo.get_tenant_settings(tenant_id, for_update=True)

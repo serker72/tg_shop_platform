@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from html import escape
 from operator import itemgetter
 from typing import Any, Final
+from uuid import UUID, uuid4
 
 import structlog
 from aiogram.enums import ParseMode
@@ -43,7 +44,10 @@ from app.core.i18n import gettext as _
 from app.modules.iam.chat_ids import parse_chat_id, parse_thread_id
 from app.modules.iam.log_channel_service import UNSET, TenantLogChannelService, UnsetTopic
 from app.modules.iam.models import LOG_STREAMS, Tenant, TenantLogChannel
-from app.modules.iam.permissions import TENANTS_MANAGE
+from app.modules.iam.permissions import (
+    SHOP_LOG_CHANNELS,
+    TENANTS_MANAGE,
+)
 from app.modules.iam.presentation.tg_master.common import load_tenant, snapshot_of
 from app.modules.iam.presentation.tg_master.states import LogChannelsSG
 from app.shared_kernel.domain.exceptions import DomainError
@@ -102,8 +106,20 @@ def parse_required_chat_id(text: str) -> int:
 # --- access / data -----------------------------------------------------------------------
 
 
-def _can_manage(manager: DialogManager) -> bool:
-    return snapshot_of(manager).decide(TENANTS_MANAGE).allowed
+def _can_manage(manager: DialogManager, tenant_id: UUID | None = None) -> bool:
+    """``tenants.manage`` (global) OR the granular ``shop.log_channels`` of this shop (task-01a)."""
+    snapshot = snapshot_of(manager)
+    return snapshot.decide(TENANTS_MANAGE).allowed or (
+        tenant_id is not None
+        and snapshot.decide(SHOP_LOG_CHANNELS, _parse_uuid(tenant_id) or uuid4()).allowed
+    )
+
+
+def _parse_uuid(value: Any) -> UUID | None:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _stream(manager: DialogManager) -> str:
@@ -119,11 +135,12 @@ def _tenant_id(manager: DialogManager) -> Any:
 
 async def _scope(manager: DialogManager) -> tuple[Tenant | None, str]:
     """``(shop, refusal text)``: the shop of the dialog while the actor may read it and holds
-    ``tenants.manage``; a deleted / foreign / unknown shop -> ``tenant_not_found`` (text empty
-    when the shop is returned)."""
-    if not _can_manage(manager):
-        return None, denied_text()
-    found = await load_tenant(manager, _tenant_id(manager))
+    ``shop.log_channels`` for it (or ``tenants.manage``); a deleted / foreign / unknown shop ->
+    ``tenant_not_found`` (text empty when the shop is returned)."""
+    tenant_id = _tenant_id(manager)
+    if not _can_manage(manager, tenant_id):
+        return None, denied_text()  # no right (checked before any read of the shop)
+    found = await load_tenant(manager, tenant_id)
     if found is None or found[0].is_deleted:
         return None, error_text("tenant_not_found")
     return found[0], ""

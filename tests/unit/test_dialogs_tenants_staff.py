@@ -777,6 +777,7 @@ async def test_forged_foreign_tenant_and_hidden_deleted_are_rejected() -> None:
     env = Env(snapshot, [own, foreign, gone], visible=[own])
     await env.start()
     await env.press("Магазины")
+    await env.press("Назад")  # quick login opened the card; the list is the forged target
     await env.forge("t_sel", str(own.id), str(foreign.id))
     assert "Магазин не найден" in env.text() and "Foreign" not in env.text()
     await env.forge("t_sel", f"t_sel:{own.id}", "t_deleted")
@@ -966,7 +967,8 @@ async def test_forged_settings_and_language_of_foreign_tenant_show_nothing() -> 
     await env.forge("t_card_back", "t_card_back", "t_settings")
     assert "Магазин не найден" in env.text() and "Shop A" not in env.text()
     assert not any("Магазин открыт" in b for b in env.buttons())
-    await env.forge("t_settings_back", "t_settings_back", "t_lang")
+    # The forged «Настройки» is refused in the card (shop.settings gate): forge from the card.
+    await env.forge("t_card_back", "t_card_back", "t_lang")
     assert "Магазин не найден" in env.text() and "English" not in str(env.buttons())
     assert not any(call[0] == "update_settings" for call in env.tenants.calls)
 

@@ -34,7 +34,15 @@ from app.modules.iam.models import (
     TENANT_SLUG_MAX_LENGTH,
     TENANT_SLUG_PATTERN,
 )
-from app.modules.iam.permissions import TENANTS_MANAGE
+from app.modules.iam.permissions import (
+    SHOP_DEACTIVATE,
+    SHOP_DELETE,
+    SHOP_LOG_CHANNELS,
+    SHOP_RENAME,
+    SHOP_SETTINGS,
+    TENANTS_MANAGE,
+    TENANTS_VIEW_ALL,
+)
 from app.modules.iam.presentation.tg_master.common import (
     load_tenant,
     mark,
@@ -80,7 +88,15 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
 )
 from app.shared_kernel.timezones import TIMEZONE_PRESETS, timezone_page, validate_timezone
 
-__all__ = ["NAME_MAX_LENGTH", "parse_chat_id", "parse_name", "parse_slug", "tenants_dialog"]
+__all__ = [
+    "NAME_MAX_LENGTH",
+    "is_quick_entry_actor",
+    "parse_chat_id",
+    "parse_name",
+    "parse_slug",
+    "single_shop_entry",
+    "tenants_dialog",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -133,13 +149,45 @@ def _can_manage(manager: DialogManager) -> bool:
     return snapshot_of(manager).decide(TENANTS_MANAGE).allowed
 
 
+def _can_shop(manager: DialogManager, tenant_id: UUID, slug: str) -> bool:
+    """Granular shop right ``slug`` of this shop OR the global ``tenants.manage`` (task-01a)."""
+    return _can_manage(manager) or bool(snapshot_of(manager).decide(slug, tenant_id).allowed)
+
+
+#: Confirm-window actions -> the granular right they need.
+_ASK_PERMISSIONS: Final[dict[str, str]] = {"delete": SHOP_DELETE, "deactivate": SHOP_DEACTIVATE}
+
+
+def is_quick_entry_actor(snapshot: Any) -> bool:
+    """Quick login (task-01a): a shop-scoped employee only — no superuser, ``tenants.manage``
+    or ``tenants.view_all`` (their «Магазины» keeps opening the list)."""
+    return not snapshot.is_superuser and not any(
+        snapshot.decide(slug).allowed for slug in (TENANTS_MANAGE, TENANTS_VIEW_ALL)
+    )
+
+
+def single_shop_entry(snapshot: Any, tenants: list[Any]) -> Any | None:
+    """The shop opened at once from the main menu: the ONLY shop of a quick-entry actor,
+    else ``None`` (the list)."""
+    if not is_quick_entry_actor(snapshot) or len(tenants) != 1:
+        return None
+    return tenants[0]
+
+
 async def _current(manager: DialogManager) -> Any:
-    return await load_tenant(manager, manager.dialog_data.get("tenant_id"))
+    tenant_id = manager.dialog_data.get("tenant_id")
+    if tenant_id is None:
+        # Quick entry (task-01a): ``manager.start(TenantsSG.card, data={"tenant_id": ...})``
+        # lands in ``start_data`` (the nested-dialog pattern of log_channels / effective).
+        start = manager.start_data
+        tenant_id = start.get("tenant_id") if isinstance(start, dict) else None
+    return await load_tenant(manager, tenant_id)
 
 
 async def _open_log_channels(manager: DialogManager, tenant_id: UUID) -> None:
-    """Card button -> the tenant log channels dialog (``tenants.manage`` is re-checked here)."""
-    if not _can_manage(manager):
+    """Card button -> the tenant log channels dialog (``shop.log_channels`` / ``tenants.manage``
+    re-checked here)."""
+    if not _can_shop(manager, tenant_id, SHOP_LOG_CHANNELS):
         await notice_and_alert(manager, denied_text())
         return
     await manager.start(LogChannelsSG.list, data={"tenant_id": str(tenant_id)})
@@ -156,7 +204,7 @@ def register_tenant_card_actions() -> None:
             order=50,
             permission=None,
             open=_open_log_channels,
-            flag="is_live",
+            flag="can_log_channels",
             require_live=True,
         )
     )
@@ -224,7 +272,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
             status=status_text(is_active=tenant.is_active, is_deleted=tenant.is_deleted)
         ),
     ]
-    if _can_manage(dialog_manager) and not tenant.is_deleted:
+    if not tenant.is_deleted and _can_shop(dialog_manager, tenant.id, SHOP_SETTINGS):
         lines.append(
             _("Часовой пояс: {timezone}").format(timezone=getattr(tenant, "timezone", "UTC"))
         )
@@ -235,17 +283,28 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         lines.append(f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}")
         for key in _fields("chat"):
             lines.append(f"{_setting_label(key)}: {getattr(settings, key) or '—'}")
+    snapshot = snapshot_of(dialog_manager)
+    tenant_id = tenant.id
+    live = not tenant.is_deleted
     manage = _can_manage(dialog_manager)
-    live = manage and not tenant.is_deleted
+    # task-01a: management buttons follow the granular shop rights (admin: ``tenants.manage``).
     data.update(
         text=compose_heading(dialog_manager, lines[0], *lines[1:]),
         can_manage=manage,
         is_live=live,
-        is_active=manage and tenant.is_active and not tenant.is_deleted,
-        is_inactive=manage and not tenant.is_active and not tenant.is_deleted,
-        is_deleted=manage and tenant.is_deleted,
+        can_rename=live and _can_shop(dialog_manager, tenant_id, SHOP_RENAME),
+        can_settings=live and _can_shop(dialog_manager, tenant_id, SHOP_SETTINGS),
+        can_delete=live and _can_shop(dialog_manager, tenant_id, SHOP_DELETE),
+        can_deactivate=(
+            live and tenant.is_active and _can_shop(dialog_manager, tenant_id, SHOP_DEACTIVATE)
+        ),
+        can_activate=(
+            live and not tenant.is_active and _can_shop(dialog_manager, tenant_id, SHOP_DEACTIVATE)
+        ),
+        can_restore=(tenant.is_deleted and _can_shop(dialog_manager, tenant_id, SHOP_DELETE)),
     )
-    data.update(card_action_visibility(snapshot_of(dialog_manager), tenant.id, live=live))
+    data.update(card_action_visibility(snapshot, tenant_id, live=live))
+    data["can_log_channels"] = live and _can_shop(dialog_manager, tenant_id, SHOP_LOG_CHANNELS)
     return {**data, **nav_texts()}
 
 
@@ -273,7 +332,7 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     language = getattr(settings, _LANGUAGE_FIELD, None)
     # NOT NULL in the DB; the default only guards test doubles / legacy rows.
     currency = getattr(settings, _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
-    manage = _can_manage(dialog_manager)
+    manage = _can_shop(dialog_manager, found[0].id, SHOP_SETTINGS)
     shop_on = bool(getattr(found[0], "requires_moderation", False))
     global_on = False
     try:
@@ -365,10 +424,13 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
 
 async def confirm_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     action = str(dialog_manager.dialog_data.get("confirm", ""))
-    if not _can_manage(dialog_manager):
+    slug = _ASK_PERMISSIONS.get(action)
+    found = await _current(dialog_manager) if slug is not None else None
+    if found is None:
+        return _not_found(dialog_manager)
+    if not _can_shop(dialog_manager, found[0].id, str(slug)):
         return {"text": escape(compose(dialog_manager, denied_text())), **nav_texts()}
-    found = await _current(dialog_manager) if action in ("delete", "deactivate") else None
-    if found is None or found[0].is_deleted or (action == "deactivate" and not found[0].is_active):
+    if found[0].is_deleted or (action == "deactivate" and not found[0].is_active):
         not_found = _not_found(dialog_manager)
         not_found["text"] = escape(not_found["text"])
         return not_found
@@ -494,7 +556,37 @@ async def on_restore(callback: CallbackQuery, button: Button, manager: DialogMan
         await popup_of_mutate(manager, ok=outcome.ok)
 
 
+async def _open_shop_window(manager: DialogManager, state: Any, slug: str) -> None:
+    """«✏️ Имя» / «⚙️ Настройки»: the granular right is re-checked on the server (a forged
+    ``callback_data`` without it is refused, not navigated)."""
+    found = await _current(manager)
+    if found is None:
+        await notice_and_alert(manager, error_text("tenant_not_found"))
+        return
+    if not _can_shop(manager, found[0].id, slug):
+        await notice_and_alert(manager, denied_text())
+        return
+    await manager.switch_to(state)
+
+
+async def on_rename_prompt(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _open_shop_window(manager, TenantsSG.rename, SHOP_RENAME)
+
+
+async def on_settings(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _open_shop_window(manager, TenantsSG.settings, SHOP_SETTINGS)
+
+
 async def on_ask(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    # task-01a: ``shop.deactivate`` / ``shop.delete`` (or ``tenants.manage``) on the server.
+    found = await _current(manager)
+    slug = _ASK_PERMISSIONS.get(str(button.widget_id))
+    if found is None:
+        await notice_and_alert(manager, error_text("tenant_not_found"))
+        return
+    if slug is None or not _can_shop(manager, found[0].id, slug):
+        await notice_and_alert(manager, denied_text())
+        return
     manager.dialog_data["confirm"] = button.widget_id
     await manager.switch_to(TenantsSG.confirm)
 
@@ -503,6 +595,11 @@ async def on_confirm(callback: CallbackQuery, button: Button, manager: DialogMan
     action = manager.dialog_data.pop("confirm", "")
     found = await _with_tenant(manager)
     if found is None:
+        return
+    slug = _ASK_PERMISSIONS.get(action)
+    if slug is None or not _can_shop(manager, found[0].id, slug):
+        await notice_and_alert(manager, denied_text())
+        await manager.switch_to(TenantsSG.card)
         return
     actor, tenant_id = actor_id(manager), found[0].id
     reason: Literal["tenant_inactive", "tenant_deleted"] = (
@@ -565,8 +662,11 @@ async def on_shop_moderation(
     callback: CallbackQuery, button: Button, manager: DialogManager
 ) -> None:
     found = await _current(manager)
-    if found is None or not _can_manage(manager):
+    if found is None:
         await notice_and_alert(manager, error_text("tenant_not_found"))
+        return
+    if not _can_shop(manager, found[0].id, SHOP_SETTINGS):
+        await notice_and_alert(manager, denied_text())
         return
     enabled = not bool(getattr(found[0], "requires_moderation", False))
     actor, tenant_id = actor_id(manager), found[0].id
@@ -584,10 +684,10 @@ async def on_flag(callback: CallbackQuery, widget: Any, manager: DialogManager, 
 
 
 async def _timezone_tenant(manager: DialogManager) -> Any:
-    if not _can_manage(manager):
-        return None
     found = await _current(manager)
-    return found[0] if found is not None and not found[0].is_deleted else None
+    if found is None or not _can_shop(manager, found[0].id, SHOP_SETTINGS):
+        return None
+    return found[0] if not found[0].is_deleted else None
 
 
 def _timezone_nav(
@@ -809,17 +909,20 @@ def tenants_dialog() -> Dialog:
             text,
             Group(
                 *card_action_buttons(ids=_CARD_MAIN).buttons,
-                SwitchTo(
-                    Format("{btn_rename}"), id="t_rename", state=TenantsSG.rename, when="is_live"
+                Button(
+                    Format("{btn_rename}"),
+                    id="t_rename",
+                    on_click=on_rename_prompt,
+                    when="can_rename",
                 ),
                 width=2,
             ),
             Group(
-                SwitchTo(
+                Button(
                     Format("{btn_settings}"),
                     id="t_settings",
-                    state=TenantsSG.settings,
-                    when="is_live",
+                    on_click=on_settings,
+                    when="can_settings",
                 ),
                 *card_action_buttons(ids=_CARD_LOWER).buttons,
                 width=2,
@@ -827,17 +930,20 @@ def tenants_dialog() -> Dialog:
             # When-conditional actions: a remaining row of one button is acceptable here.
             Group(
                 Button(
-                    Format("{btn_deactivate}"), id="deactivate", on_click=on_ask, when="is_active"
+                    Format("{btn_deactivate}"),
+                    id="deactivate",
+                    on_click=on_ask,
+                    when="can_deactivate",
                 ),
                 Button(
                     Format("{btn_activate}"),
                     id="t_activate",
                     on_click=on_activate,
-                    when="is_inactive",
+                    when="can_activate",
                 ),
-                Button(Format("{btn_delete}"), id="delete", on_click=on_ask, when="is_live"),
+                Button(Format("{btn_delete}"), id="delete", on_click=on_ask, when="can_delete"),
                 Button(
-                    Format("{btn_restore}"), id="t_restore", on_click=on_restore, when="is_deleted"
+                    Format("{btn_restore}"), id="t_restore", on_click=on_restore, when="can_restore"
                 ),
                 width=2,
             ),

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-23 20:27+0300\n"
+"POT-Creation-Date: 2026-12-24 21:30+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -641,6 +641,9 @@ msgstr ""
 msgid "Данные изменились параллельно, повторите действие."
 msgstr ""
 
+msgid "Деактивация / активация магазина"
+msgstr ""
+
 msgid "Деактивировать магазин?"
 msgstr ""
 
@@ -922,6 +925,9 @@ msgid "Курс сохранён."
 msgstr ""
 
 msgid "Лог-канал не настроен — сначала задайте chat_id."
+msgstr ""
+
+msgid "Лог-каналы магазина"
 msgstr ""
 
 #, python-brace-format
@@ -1595,6 +1601,9 @@ msgid ""
 "{memo_line}{usdt_line}⚠️ Учитывайте комиссию на стороне отправителя: "
 "зачисление только при ТОЧНОМ совпадении суммы. Срок действия котировки — "
 "{minutes} мин."
+msgstr ""
+
+msgid "Переименование магазина"
 msgstr ""
 
 #, python-brace-format
@@ -2403,6 +2412,9 @@ msgid "Уведомления"
 msgstr ""
 
 msgid "Уведомления включены"
+msgstr ""
+
+msgid "Удаление / восстановление магазина"
 msgstr ""
 
 msgid "Удаление позиций"

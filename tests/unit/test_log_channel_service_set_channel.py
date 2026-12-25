@@ -4,6 +4,7 @@ explicit ``None`` resets it (audited), a new chat drops it; ``_NoChange`` when n
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -12,6 +13,8 @@ import pytest
 
 from app.modules.iam.log_channel_service import UNSET, TenantLogChannelService, _NoChange
 from app.modules.iam.models import TenantLogChannel
+from app.modules.iam.permissions import SHOP_LOG_CHANNELS, TENANTS_MANAGE
+from app.shared_kernel.domain.exceptions import PermissionDeniedError
 
 CHAT, OTHER_CHAT, ACTOR = -1001234567890, -1009876543210, 501
 TENANT = uuid4()
@@ -112,3 +115,51 @@ def test_unset_is_exported_and_distinct_from_none() -> None:
     from app.modules.iam import log_channel_service as module
 
     assert module.UNSET is UNSET and UNSET is not None and "UNSET" in module.__all__
+
+
+# --- task-01a review F1: ``shop.log_channels`` per tenant OR ``tenants.manage`` ----------------
+
+
+class _PerShopPermissions:
+    """``require``: the granular right for ONE tenant, the global one when ``manage``."""
+
+    def __init__(self, *, tenant_id: Any, granular: bool = True, manage: bool = False) -> None:
+        self.tenant_id, self.granular, self.manage = tenant_id, granular, manage
+        self.calls: list[tuple[str, Any]] = []
+
+    async def require(self, actor: int, slug: str, tenant_id: Any = None) -> None:
+        self.calls.append((slug, tenant_id))
+        if slug == SHOP_LOG_CHANNELS and self.granular and tenant_id == self.tenant_id:
+            return
+        if slug == TENANTS_MANAGE and self.manage:
+            return
+        raise PermissionDeniedError("Denied", code="permission_denied")
+
+
+def _auth_service(monkeypatch: pytest.MonkeyPatch, permissions: Any) -> TenantLogChannelService:
+    service = TenantLogChannelService(cast("Any", None), permissions)
+    actor = SimpleNamespace(is_active=True)
+    monkeypatch.setattr(
+        service, "_iam", SimpleNamespace(get_user_by_telegram_id=AsyncMock(return_value=actor))
+    )
+    return service
+
+
+async def test_authorize_accepts_the_granular_right_of_the_tenant_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own, foreign = uuid4(), uuid4()
+    permissions = _PerShopPermissions(tenant_id=own)
+    service = _auth_service(monkeypatch, permissions)
+    await service._authorize(1, own)
+    assert permissions.calls == [(SHOP_LOG_CHANNELS, own)]
+    with pytest.raises(PermissionDeniedError):
+        await service._authorize(1, foreign)
+    assert permissions.calls[1:] == [(SHOP_LOG_CHANNELS, foreign), (TENANTS_MANAGE, None)]
+
+
+async def test_authorize_falls_back_to_tenants_manage(monkeypatch: pytest.MonkeyPatch) -> None:
+    permissions = _PerShopPermissions(tenant_id=uuid4(), granular=False, manage=True)
+    service = _auth_service(monkeypatch, permissions)
+    await service._authorize(1, uuid4())
+    assert [slug for slug, _ in permissions.calls] == [SHOP_LOG_CHANNELS, TENANTS_MANAGE]

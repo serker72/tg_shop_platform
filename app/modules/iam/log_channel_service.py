@@ -32,12 +32,13 @@ from app.modules.iam.admin_service import (
 from app.modules.iam.chat_ids import validate_chat_id, validate_thread_id
 from app.modules.iam.log_channel_repository import TenantLogChannelRepository
 from app.modules.iam.models import LOG_STREAMS, Tenant, TenantLogChannel
-from app.modules.iam.permissions import TENANTS_MANAGE
+from app.modules.iam.permissions import SHOP_LOG_CHANNELS, TENANTS_MANAGE
 from app.modules.iam.service import PERMISSION_DENIED, PermissionService
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import ActorType, AuditEvent
 from app.modules.logging.ports import AuditLogger
 from app.shared_kernel.domain.exceptions import (
+    DomainError,
     EntityNotFoundError,
     PermissionDeniedError,
     ValidationError,
@@ -162,14 +163,14 @@ class TenantLogChannelService:
         self, actor_telegram_id: int, tenant_id: uuid.UUID
     ) -> list[TenantLogChannel]:
         """Configured channels of the tenant (0..3 rows, ordered by stream)."""
-        await self._authorize(actor_telegram_id)
+        await self._authorize(actor_telegram_id, tenant_id)
         await self._live_tenant(tenant_id)
         return await self._repo.list(tenant_id)
 
     async def get_channel(
         self, actor_telegram_id: int, tenant_id: uuid.UUID, stream: str
     ) -> TenantLogChannel | None:
-        await self._authorize(actor_telegram_id)
+        await self._authorize(actor_telegram_id, tenant_id)
         await self._live_tenant(tenant_id)
         return await self._repo.get(tenant_id, validate_log_stream(stream))
 
@@ -195,7 +196,7 @@ class TenantLogChannelService:
             else _thread_id(message_thread_id)
         )
         async with self._transaction():
-            await self._authorize(actor_telegram_id)
+            await self._authorize(actor_telegram_id, tenant_id)
             await self._live_tenant(tenant_id)
             channel = await self._repo.get(tenant_id, stream, for_update=True)
             if channel is None:
@@ -237,7 +238,7 @@ class TenantLogChannelService:
         if not isinstance(is_enabled, bool):
             raise ValidationError("is_enabled must be a bool", code=INVALID_SETTINGS)
         async with self._transaction():
-            await self._authorize(actor_telegram_id)
+            await self._authorize(actor_telegram_id, tenant_id)
             await self._live_tenant(tenant_id)
             channel = await self._repo.get(tenant_id, stream, for_update=True)
             if channel is None:
@@ -292,13 +293,19 @@ class TenantLogChannelService:
 
     # --- plumbing (pattern of ``_AdminService``) ----------------------------------------
 
-    async def _authorize(self, actor_telegram_id: int) -> None:
-        """``require`` + the live actor row (a missing/inactive actor is ``permission_denied``)."""
+    async def _authorize(self, actor_telegram_id: int, tenant_id: uuid.UUID) -> None:
+        """``shop.log_channels`` of this tenant OR the global ``tenants.manage`` (task-01a),
+        live actor row (a missing/inactive actor is ``permission_denied``)."""
         if self._permissions is None:
             raise PermissionDeniedError(
                 f"Permission denied: {TENANTS_MANAGE}", code=PERMISSION_DENIED
             )
-        await self._permissions.require(actor_telegram_id, TENANTS_MANAGE)
+        try:
+            await self._permissions.require(actor_telegram_id, SHOP_LOG_CHANNELS, tenant_id)
+        except DomainError as exc:
+            if exc.code != PERMISSION_DENIED:
+                raise
+            await self._permissions.require(actor_telegram_id, TENANTS_MANAGE)
         actor = await self._iam.get_user_by_telegram_id(actor_telegram_id)
         if actor is None or not actor.is_active:
             raise PermissionDeniedError(

@@ -769,8 +769,11 @@ async def test_tenant_timezone_requires_manage_and_scope_and_preserves_renamed_n
     original_foreign_zone = (await session.execute(foreign_zone)).one()
 
     assert (await perms.get_snapshot(tg)).has_tenant_access(shop.id)
+    # task-01a: the moderator holds ``shop.settings`` for the assigned shop, so the timezone of
+    # the OWN shop is allowed; a shop outside the scope is refused even with the granular right.
+    assert not (await perms.get_snapshot(tg)).has_tenant_access(foreign.id)
     with pytest.raises(PermissionDeniedError) as info:
-        await tenant_service.set_timezone(tg, shop.id, "Asia/Tokyo")
+        await tenant_service.set_timezone(tg, foreign.id, "Asia/Tokyo")
     assert info.value.code == PERMISSION_DENIED
 
     await services["access"].upsert_override(

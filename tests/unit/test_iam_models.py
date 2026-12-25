@@ -34,6 +34,7 @@ from app.modules.iam.permissions import (
     LATER_PERMISSIONS,
     ROLE_ADMIN,
     ROLE_MODERATOR,
+    ROLE_SELLER,
     ROLE_SENIOR_MODERATOR,
     SEED_PERMISSION_SLUGS,
     SEED_PERMISSIONS,
@@ -420,7 +421,7 @@ def test_seed_permissions() -> None:
     # + mailings.manage (20261212_1210)
     # + products.restock / stock.view / stock.manage / referrals.manage (20261214_1200)
     # + stock.view_own (stock_view_own).
-    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 38
+    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 43
     assert GLOBAL_PERMISSIONS <= SEED_PERMISSION_SLUGS
     assert GLOBAL_PERMISSIONS == {
         "roles.manage",
@@ -445,6 +446,11 @@ def test_seed_permissions() -> None:
         "stock.manage",
         "referrals.manage",
         "stock.view_own",
+        "shop.rename",
+        "shop.settings",
+        "shop.log_channels",
+        "shop.deactivate",
+        "shop.delete",
     ]
     assert all(re.fullmatch(PERMISSION_SLUG_PATTERN, s) for s in slugs)
     assert all(name.strip() for _, name in SEED_PERMISSIONS)
@@ -452,7 +458,12 @@ def test_seed_permissions() -> None:
 
 
 def test_seed_roles() -> None:
-    assert [slug for slug, _ in SEED_ROLES] == [ROLE_ADMIN, ROLE_SENIOR_MODERATOR, ROLE_MODERATOR]
+    assert [slug for slug, _ in SEED_ROLES] == [
+        ROLE_ADMIN,
+        ROLE_SENIOR_MODERATOR,
+        ROLE_MODERATOR,
+        ROLE_SELLER,
+    ]
     assert all(re.fullmatch(ROLE_SLUG_PATTERN, slug) for slug, _ in SEED_ROLES)
     assert set(SEED_ROLE_PERMISSIONS) == {slug for slug, _ in SEED_ROLES}
     for slugs in SEED_ROLE_PERMISSIONS.values():
@@ -464,9 +475,7 @@ def test_seed_roles() -> None:
         {
             "roles.manage",
             "settings.manage",
-            "accounting.view",
             "accounting.manage",
-            "payouts.request",
             "payouts.approve",
             "users.view",
             "users.manage",
@@ -474,6 +483,7 @@ def test_seed_roles() -> None:
             "tenants.manage",
             "moderators.manage",
             "referrals.manage",
+            "shop.delete",
         }
     )
     assert "bots.manage" in senior
@@ -486,10 +496,10 @@ def test_seed_roles() -> None:
         "users.view",
     }
     assert views <= senior
-    assert len(senior) == 25
+    assert len(senior) == 31
     moderator = SEED_ROLE_PERMISSIONS[ROLE_MODERATOR]
     assert TENANTS_VIEW_ALL not in moderator
     assert moderator == senior - {TENANTS_VIEW_ALL}
-    assert len(moderator) == 24
-    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 38
+    assert len(moderator) == 30
+    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 43
     assert "proxies.manage" not in senior

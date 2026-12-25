@@ -28,6 +28,7 @@ from app.modules.bot_manager.presentation.tg_master import bots_dialog
 from app.modules.bot_manager.presentation.tg_master.proxies import proxies_dialog
 from app.modules.bot_manager.presentation.tg_master.states import BotsSG, ProxiesSG
 from app.modules.catalog.presentation.tg_master import catalog_dialog, items_dialog
+from app.modules.iam.admin_service import TenantAdminService
 from app.modules.iam.permissions import (
     LOGS_VIEW,
     PROXIES_MANAGE,
@@ -46,6 +47,7 @@ from app.modules.iam.presentation.tg_master import (
     staff_dialog,
     tenants_dialog,
 )
+from app.modules.iam.presentation.tg_master import tenants as tenants_module
 from app.modules.iam.presentation.tg_master.common import STAFF_VIEW_PERMISSIONS
 from app.modules.iam.presentation.tg_master.staff import open_self_timezone, self_timezone_user
 from app.modules.iam.snapshot import PermissionSnapshot
@@ -62,6 +64,7 @@ from app.modules.userbot.presentation.tg_master import (
     userbot_dialog,
     userbot_platform_dialog,
 )
+from app.shared_kernel.presentation.tg_master.common import actor_id, resolve
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     register_menu_opener,
     run_reset_cleanups,
@@ -158,6 +161,15 @@ async def _open_section(callback: CallbackQuery, button: Button, manager: Dialog
     if not visible_sections(manager.middleware_data[SNAPSHOT_KEY]).get(section, False):
         await callback.answer(Texts.no_access(), show_alert=True)  # a refusal is a modal alert
         return
+    snapshot: PermissionSnapshot = manager.middleware_data[SNAPSHOT_KEY]
+    if section in _SHOP_SECTIONS and tenants_module.is_quick_entry_actor(snapshot):
+        # task-01a: an employee assigned to exactly ONE shop opens its card at once.
+        service = await resolve(manager, TenantAdminService)
+        shops = await service.list_tenants(actor_id(manager))
+        shop = tenants_module.single_shop_entry(snapshot, shops)
+        if shop is not None:
+            await manager.start(TenantsSG.card, data={"tenant_id": str(shop.id)})
+            return
     await manager.start(_SECTION_DIALOGS[section])
 
 

@@ -73,6 +73,11 @@ from app.modules.iam.permissions import (
     ROLES_MANAGE,
     SEED_PERMISSIONS,
     SETTINGS_MANAGE,
+    SHOP_DEACTIVATE,
+    SHOP_DELETE,
+    SHOP_LOG_CHANNELS,
+    SHOP_RENAME,
+    SHOP_SETTINGS,
     STATISTICS_VIEW,
     STOCK_MANAGE,
     STOCK_VIEW,
@@ -166,6 +171,11 @@ PERMISSION_NAMES: Final[dict[str, str]] = {
     STOCK_MANAGE: _("Управление стоком / остатками"),
     REFERRALS_MANAGE: _("Управление рефералами"),
     STOCK_VIEW_OWN: _("Просмотр только своего стока"),
+    SHOP_RENAME: _("Переименование магазина"),
+    SHOP_SETTINGS: _("Настройки магазина"),
+    SHOP_LOG_CHANNELS: _("Лог-каналы магазина"),
+    SHOP_DEACTIVATE: _("Деактивация / активация магазина"),
+    SHOP_DELETE: _("Удаление / восстановление магазина"),
 }
 
 
@@ -188,6 +198,7 @@ MODULES: Final[dict[str, tuple[str, ...]]] = _group_modules()
 # stock.* were appended to LATER_PERMISSIONS last, so «Сток» is the last group - by design.
 def module_titles() -> dict[str, str]:
     return {
+        "shop": _("Магазин"),
         "products": _("Позиции"),
         "stock": _("Сток"),
         "orders": _("Заказы"),

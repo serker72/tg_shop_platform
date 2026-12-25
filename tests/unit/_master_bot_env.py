@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from html import unescape
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -302,6 +303,8 @@ class FakeContainer:
 _BUTTON_EMOJI_PREFIX = re.compile(r"^[^\w\s]+\s*")
 #: Optional emoji anchor in front of a button label (for the text fallback of ``press``).
 _BUTTON_EMOJI_OPTIONAL = r"(?:[^\w\s]+\s*)?"
+#: First line of the shop card (``tenants.card_getter``): «Магазин: {name}».
+_QUICK_ENTRY_CARD = re.compile(r"Магазин: (.+?)(?:</b>|\n|$)")
 
 
 def strip_button_emoji(text: str) -> str:
@@ -620,8 +623,33 @@ class Env:
     async def press(self, text: str, *, regex: bool = False) -> None:
         last = self.messages.last_message()
         pattern = text if regex else self.press_pattern(text)  # before reset_history
+        if self._quick_entry_card(text, regex):
+            # task-01a quick login: a shop-scoped employee with ONE shop is already in its
+            # card after «Магазины» - the shop row is pressed only when the list is shown.
+            return
         self.messages.reset_history()  # type: ignore[no-untyped-call]
         await self.client.click(last, InlineButtonTextLocator(pattern))
+
+    def _quick_entry_card(self, text: str, regex: bool) -> bool:
+        """True when the open window is the shop card of the very shop whose row ``text``
+        would press (the row is absent because of the quick login)."""
+        # Only the card window is opened by the quick login (review F6): identify it by its
+        # own «Назад» widget, not by any window mentioning «Магазин: …» (settings / rename).
+        markup = self.messages.last_message().reply_markup
+        if not any(
+            str(getattr(b, "callback_data", None) or "").endswith("\x1dt_card_back")
+            for row in getattr(markup, "inline_keyboard", None) or []
+            for b in row
+        ):
+            return False
+        match = _QUICK_ENTRY_CARD.search(unescape(str(self.messages.last_message().text or "")))
+        if match is None:
+            return False
+        name = match.group(1).strip()
+        if regex:
+            return bool(re.search(text, f"{name} (slug)"))
+        label = strip_button_emoji(text)
+        return label == name or label.startswith(f"{name} (")
 
     async def forge(self, needle: str, replace: str, by: str) -> None:
         """Click a button whose ``callback_data`` (found by ``needle``) is rewritten."""
