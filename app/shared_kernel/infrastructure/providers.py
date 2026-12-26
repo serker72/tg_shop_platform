@@ -215,6 +215,9 @@ class MediaFetcherProvider(Provider):
     A6/B12: ``trust_env=False``, bounded pool, the client is closed with the provider)."""
 
     def __init__(self, settings: MediaFetchSettings) -> None:
+        # dishka registers ``@provide`` factories and context vars in ``Provider.__init__``:
+        # skipping it leaves the container unbuildable (``AttributeError: context_vars``).
+        super().__init__()
         self._settings = settings
         self._client: httpx.AsyncClient | None = None
 

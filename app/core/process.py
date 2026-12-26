@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 import structlog
 
 if TYPE_CHECKING:
-    from dishka import AsyncContainer
+    from dishka import AsyncContainer, Provider
 
     from app.core.config import Settings
     from app.core.observability.health import HeartbeatRegistry
@@ -162,6 +162,54 @@ async def serve_components(context: ServiceContext, components: Sequence[Service
     return supervisor.exit_code
 
 
+def build_app_providers(settings: Settings) -> list[Provider]:
+    """Dishka providers of every long-running service, in wiring order.
+
+    The single source of the container of :func:`run_service` (and of the DI smoke test,
+    ``tests/unit/test_di_container_smoke.py``): a provider added here is wired into every
+    service, a provider with a broken ``__init__`` (dishka needs ``super().__init__()``)
+    fails here, before a container is ever started.
+
+    Building the list connects nowhere: the engine, Redis, storage and httpx clients are
+    created on the first ``container.get(...)`` of the matching provider.
+    """
+    from app.core.observability.providers import ObservabilityProvider
+    from app.entrypoints.master_bot.logs import MasterBotLogsProvider
+    from app.modules.billing.ioc import BillingProvider
+    from app.modules.bot_manager.ioc import BotManagerProvider
+    from app.modules.catalog.ioc import CatalogProvider
+    from app.modules.iam.ioc import IamProvider
+    from app.modules.logging.ioc import LoggingProvider
+    from app.modules.mailings.ioc import MailingsProvider
+    from app.modules.orders.ioc import OrdersProvider
+    from app.modules.system.ioc import SystemProvider
+    from app.modules.userbot.ioc import UserbotProvider
+    from app.shared_kernel.infrastructure.providers import (
+        DatabaseProvider,
+        MediaFetcherProvider,
+        RedisProvider,
+        StorageProvider,
+    )
+
+    return [
+        DatabaseProvider(),
+        RedisProvider(),
+        StorageProvider(),
+        MediaFetcherProvider(settings.media),
+        LoggingProvider(),
+        MasterBotLogsProvider(),
+        ObservabilityProvider(),
+        IamProvider(),
+        BotManagerProvider(),
+        MailingsProvider(),
+        CatalogProvider(),
+        BillingProvider(),
+        UserbotProvider(),
+        OrdersProvider(),
+        SystemProvider(),
+    ]
+
+
 async def run_service(
     name: str,
     *,
@@ -198,29 +246,13 @@ async def run_service(
         register_component_metrics,
         set_build_info,
     )
-    from app.core.observability.providers import ObservabilityProvider
     from app.core.observability.sentry import init_sentry
     from app.core.scheduler import SCHEDULER_HEARTBEAT
     from app.core.telemetry import init_telemetry, shutdown_telemetry
-    from app.entrypoints.master_bot.logs import MasterBotLogsProvider
-    from app.modules.billing.ioc import BillingProvider
-    from app.modules.bot_manager.ioc import BotManagerProvider
     from app.modules.bot_manager.metrics import OutageState, ProxyPoolState
     from app.modules.bot_manager.pool_metrics import POOL_POLL_INTERVAL_SECONDS, ProxyPoolMonitor
     from app.modules.bot_manager.proxy_health import OutageMonitor
     from app.modules.bot_manager.worker import WORKER_HEARTBEAT
-    from app.modules.catalog.ioc import CatalogProvider
-    from app.modules.iam.ioc import IamProvider
-    from app.modules.logging.ioc import LoggingProvider
-    from app.modules.mailings.ioc import MailingsProvider
-    from app.modules.orders.ioc import OrdersProvider
-    from app.modules.system.ioc import SystemProvider
-    from app.shared_kernel.infrastructure.providers import (
-        DatabaseProvider,
-        MediaFetcherProvider,
-        RedisProvider,
-        StorageProvider,
-    )
 
     settings = get_settings()
     # ``Settings`` has no log-level option yet: INFO (the ``configure_logging`` default).
@@ -228,24 +260,8 @@ async def run_service(
     sentry_enabled = init_sentry(settings, component=name)
     # Before the container: the engine/broker capture the tracer provider when built.
     init_telemetry(settings, service_name=name)
-    from app.modules.userbot.ioc import UserbotProvider
-
     container = make_async_container(
-        DatabaseProvider(),
-        RedisProvider(),
-        StorageProvider(),
-        MediaFetcherProvider(settings.media),
-        LoggingProvider(),
-        MasterBotLogsProvider(),
-        ObservabilityProvider(),
-        IamProvider(),
-        BotManagerProvider(),
-        MailingsProvider(),
-        CatalogProvider(),
-        BillingProvider(),
-        UserbotProvider(),
-        OrdersProvider(),
-        SystemProvider(),
+        *build_app_providers(settings),
         context={Settings: settings},
     )
     exit_code = 0
