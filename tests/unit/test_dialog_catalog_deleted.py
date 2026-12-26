@@ -70,9 +70,28 @@ class DeletedCatalog(FakeCatalog):
         if self.env is not None and not self.env.snapshot.decide("products.delete", tenant_id):
             raise PermissionDeniedError("products.delete", code="permission_denied")
 
-    async def list_sections(self, actor: int, tenant_id: UUID) -> SimpleNamespace:
+    async def list_sections(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        exclude_id: UUID | None = None,
+    ) -> SimpleNamespace:
+        """task-01f: same server-side page/query contract as the base fake, over live rows."""
         self._check(tenant_id)
-        return SimpleNamespace(rows=self._live(self.sections), truncated=False)
+        rows = self._live(self.sections)
+        if exclude_id is not None:
+            rows = [s for s in rows if s.id != exclude_id]
+        if query:
+            needle = query.casefold()
+            rows = [s for s in rows if needle in " ".join(s.name_i18n.values()).casefold()]
+        if limit is None:
+            return SimpleNamespace(rows=rows, truncated=False)
+        window = rows[offset : offset + limit]
+        return SimpleNamespace(rows=window, truncated=len(rows) > offset + limit, limit=limit)
 
     async def list_categories(
         self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None

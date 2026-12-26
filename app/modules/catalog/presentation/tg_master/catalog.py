@@ -31,6 +31,7 @@ from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import (
     Button,
     Cancel,
+    Column,
     Group,
     Multiselect,
     Row,
@@ -257,6 +258,19 @@ def _mark(flag: bool) -> str:
 def _active_mark(flag: bool) -> str:
     """Activity indicator of the section/category/subcategory lists (task-01b п.5)."""
     return "🟢" if flag else "⚪"
+
+
+def _static_list_widget(widget_id: str, on_click: Any) -> Column:
+    """Rows of ONE server-side page (task-01f): no client pager, the page comes from data."""
+    return Column(
+        Select(
+            Format("{item[1]}"),
+            id=widget_id,
+            item_id_getter=itemgetter(0),
+            items="items",
+            on_click=on_click,
+        )
+    )
 
 
 def _list_widget(widget_id: str, on_click: Any) -> PagerScrollingGroup:
@@ -585,7 +599,10 @@ async def category_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
         "btn_rename": _("✏️ Имя"),
         "btn_move": _("➡️ В раздел"),
         "btn_links": _("🔗 Подкатегории"),
-        "can_edit": True,
+        "can_edit": snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
+        "can_move": snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
+        "can_delete": snapshot_of(manager).decide(PRODUCTS_DELETE, tenant_id).allowed,
+        "can_links": True,
         **nav_texts(),
     }
 
@@ -604,27 +621,93 @@ async def on_category_delete(
         await manager.switch_to(CatalogSG.categories)
 
 
+#: Search query of the «➡️ В раздел» window (task-01f); kept across pages.
+CATEGORY_MOVE_QUERY_KEY = "category_move_query"
+#: 0-based page of the server-side paged section list (task-01f).
+CATEGORY_MOVE_PAGE_KEY = "category_move_page"
+
+
 async def category_move_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     try:
         service = await _service(manager)
         tenant_id = _tenant(manager)
-        page = await service.list_sections(actor_id(manager), tenant_id)
-        rows = page.rows
         lang = await service.shop_language(actor_id(manager), tenant_id)
+        current = manager.dialog_data.get("section_id")
+        current_id: UUID | None = None
+        if current:
+            try:
+                current_id = UUID(str(current))
+            except ValueError:
+                current_id = None
+        if current_id is None:
+            # the card may be opened from the all-categories list: take it from the category
+            try:
+                category = await service.get_category(
+                    actor_id(manager), tenant_id, _need_id(manager, "category_id")
+                )
+                current_id = category.section_id
+            except DomainError:
+                current_id = None
+        query = str(manager.dialog_data.get(CATEGORY_MOVE_QUERY_KEY) or "").strip() or None
+        page_no = int(manager.dialog_data.get(CATEGORY_MOVE_PAGE_KEY) or 0)
+        page = await service.list_sections(
+            actor_id(manager),
+            tenant_id,
+            query=query,
+            limit=PAGE_HEIGHT,
+            offset=page_no * PAGE_HEIGHT,
+            exclude_id=current_id,
+        )
     except DomainError:
-        return _denied(manager)
-    extra = (_("Показаны первые 100 записей."),) if page.truncated else ()
+        return {**_denied(manager), "search_hint": "", "can_clear": False, "btn_search_clear": ""}
+    items = [
+        (
+            s.id.hex,
+            f"{_active_mark(s.is_active)} {short(get_localized(s.name_i18n, lang, lang))}",
+        )
+        for s in page.rows
+    ]
+    extra: tuple[str, ...] = ()
+    if query and not items and page_no == 0:
+        extra = (_("Ничего не найдено."),)
+    total_from = page_no * PAGE_HEIGHT + 1
     return {
         "text": compose_heading(manager, _("Выберите раздел"), *extra),
-        "items": [(s.id.hex, short(get_localized(s.name_i18n, lang, lang))) for s in rows],
+        "items": items,
+        "query": query or "",
+        "can_clear": bool(query),
+        "can_prev": page_no > 0,
+        "can_next": page.truncated,
+        "page_info": _("Записи {first}–{last}").format(
+            first=total_from, last=total_from + len(items) - 1
+        ),
+        "btn_prev": _("⬅️ Назад"),
+        "btn_next": _("➡️ Далее"),
+        "btn_search": _("🔎 Поиск"),
+        "btn_search_clear": _("✖️ Сбросить"),
+        "search_hint": _("Введите часть названия раздела:"),
         **nav_texts(),
     }
+
+
+async def on_category_move_page(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """task-01f: «⬅️ Назад»/「➡️ Далее」 step the server-side page; the query is kept."""
+    delta = -1 if str(callback.data).startswith("cm_prev") else 1
+    page_no = max(0, int(manager.dialog_data.get(CATEGORY_MOVE_PAGE_KEY) or 0) + delta)
+    manager.dialog_data[CATEGORY_MOVE_PAGE_KEY] = page_no
+    await manager.switch_to(CatalogSG.category_move)
 
 
 async def on_category_move(
     callback: CallbackQuery, widget: Any, manager: DialogManager, item: str | None = None
 ) -> None:
+    if item is None:
+        # task-01f: no target section chosen - the same refusal as an unknown id
+        await notice_and_alert(manager, error_text("item_not_found"))
+        return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
@@ -632,6 +715,7 @@ async def on_category_move(
         section_id = _item_uuid(item)
     except DomainError as error:
         await notice_and_alert(manager, error_text(error.code))
+        await manager.switch_to(CatalogSG.category_move)
         return
     outcome = await mutate(
         manager,
@@ -639,7 +723,37 @@ async def on_category_move(
         lambda s: s.move_category(actor, tenant_id, category_id, section_id=section_id),
     )
     if outcome.ok:
+        if getattr(outcome.value, "noop", False):
+            await notice_and_alert(manager, _("Без изменений."))
+        # task-01f: the card context follows the category - «Назад» leads to the NEW section.
+        manager.dialog_data["section_id"] = section_id.hex
+        manager.dialog_data.pop(CATEGORY_MOVE_QUERY_KEY, None)
+        manager.dialog_data.pop(CATEGORY_MOVE_PAGE_KEY, None)
         await manager.switch_to(CatalogSG.category_card)
+
+
+async def on_category_move_search(
+    message: Message, widget: Any, manager: DialogManager, value: str
+) -> None:
+    """task-01f: a new search query restarts the list from the first page."""
+    manager.dialog_data[CATEGORY_MOVE_QUERY_KEY] = value.strip()
+    manager.dialog_data[CATEGORY_MOVE_PAGE_KEY] = 0
+    await manager.switch_to(CatalogSG.category_move)
+
+
+async def on_category_move_search_clear(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """task-01f: «✖️ Сбросить» drops the query and shows the full list from the first page."""
+    manager.dialog_data.pop(CATEGORY_MOVE_QUERY_KEY, None)
+    manager.dialog_data[CATEGORY_MOVE_PAGE_KEY] = 0
+    await manager.switch_to(CatalogSG.category_move)
+
+
+async def on_category_move_error(
+    message: Message, widget: Any, manager: DialogManager, error: ValueError
+) -> None:
+    await notice_and_alert(manager, str(error))
 
 
 async def category_links_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -2509,7 +2623,7 @@ def catalog_dialog() -> Dialog:
                     Format("{btn_move}"),
                     id="cat_move",
                     state=CatalogSG.category_move,
-                    when="can_edit",
+                    when="can_move",
                 ),
                 SwitchTo(
                     Format("{btn_links}"),
@@ -2532,7 +2646,35 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            _list_widget("move_item", on_category_move),
+            Format("{search_hint}"),
+            Format("{page_info}"),
+            _static_list_widget("cm_pick", on_category_move),
+            Row(
+                Button(
+                    Format("{btn_prev}"),
+                    id="cm_prev",
+                    on_click=on_category_move_page,
+                    when="can_prev",
+                ),
+                Button(
+                    Format("{btn_next}"),
+                    id="cm_next",
+                    on_click=on_category_move_page,
+                    when="can_next",
+                ),
+            ),
+            TextInput(
+                id="cm_search",
+                type_factory=str,
+                on_success=on_category_move_search,
+                on_error=on_category_move_error,
+            ),
+            Button(
+                Format("{btn_search_clear}"),
+                id="cm_search_clear",
+                on_click=on_category_move_search_clear,
+                when="can_clear",
+            ),
             nav_menu_row(_back(CatalogSG.category_card, "move_back")),
             state=CatalogSG.category_move,
             parse_mode=ParseMode.HTML,

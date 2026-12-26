@@ -84,9 +84,28 @@ class FakeCatalog:
         self._check(tenant_id)
         return getattr(self, "currency", "RUB")
 
-    async def list_sections(self, actor: int, tenant_id: UUID) -> SimpleNamespace:
+    async def list_sections(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        exclude_id: UUID | None = None,
+    ) -> SimpleNamespace:
+        """Sections of the tenant; task-01f: optional server-side page / substring query."""
         self._check(tenant_id)
-        return SimpleNamespace(rows=list(self.sections.values()), truncated=False)
+        rows = list(self.sections.values())
+        if exclude_id is not None:
+            rows = [s for s in rows if s.id != exclude_id]
+        if query:
+            needle = query.casefold()
+            rows = [s for s in rows if needle in " ".join(s.name_i18n.values()).casefold()]
+        if limit is None:
+            return SimpleNamespace(rows=rows, truncated=False)
+        window = rows[offset : offset + limit]
+        return SimpleNamespace(rows=window, truncated=len(rows) > offset + limit, limit=limit)
 
     async def get_section(self, actor: int, tenant_id: UUID, section_id: UUID) -> SimpleNamespace:
         self._check(tenant_id)

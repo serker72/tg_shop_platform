@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-25 18:47+0300\n"
+"POT-Creation-Date: 2026-12-26 16:47+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -544,6 +544,9 @@ msgstr "Введите цену позиции в валюте {currency}:"
 msgid "Введите цену позиции в валюте магазина ({currency}):"
 msgstr "Введите цену позиции в валюте магазина ({currency}):"
 
+msgid "Введите часть названия раздела:"
+msgstr "Введите часть названия раздела:"
+
 msgid "Ввести txid"
 msgstr "Ввести txid"
 
@@ -790,6 +793,10 @@ msgstr "Закрытие обращений"
 
 msgid "Замена по обращению"
 msgstr "Замена по обращению"
+
+#, python-brace-format
+msgid "Записи {first}–{last}"
+msgstr "Записи {first}–{last}"
 
 msgid "Заполните api_id и api_hash."
 msgstr "Заполните api_id и api_hash."
@@ -1453,6 +1460,9 @@ msgstr "Нечего менять: не указана ни одна цена."
 
 msgid "Ничего не выбрано."
 msgstr "Ничего не выбрано."
+
+msgid "Ничего не найдено."
+msgstr "Ничего не найдено."
 
 msgid "Ничего не скопировано: выбранные подкатегории уже содержат позицию."
 msgstr "Ничего не скопировано: выбранные подкатегории уже содержат позицию."
@@ -3284,6 +3294,9 @@ msgstr "✏️ Массово"
 msgid "✏️ Редактировать"
 msgstr "✏️ Редактировать"
 
+msgid "✖️ Сбросить"
+msgstr "✖️ Сбросить"
+
 msgid "❌ Запретить"
 msgstr "❌ Запретить"
 
@@ -3676,6 +3689,9 @@ msgstr "🔍 Поиск"
 
 msgid "🔍 Фильтры"
 msgstr "🔍 Фильтры"
+
+msgid "🔎 Поиск"
+msgstr "🔎 Поиск"
 
 msgid "🔎 Фактические"
 msgstr "🔎 Фактические"

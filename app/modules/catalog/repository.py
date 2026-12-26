@@ -12,11 +12,13 @@ pattern: no ``BusinessEntity``, no timestamps), so it gets a plain link reposito
 from __future__ import annotations
 
 import uuid
+import uuid as uuid_lib
 from collections.abc import Sequence
 from operator import attrgetter
 from typing import Any, cast
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Text, delete, func, select
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.models import (
@@ -187,6 +189,48 @@ class _ScopedCatalogRepository[T: BusinessEntity](BaseRepository[T]):
 class SectionRepository(_ScopedCatalogRepository[Section]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Section)
+
+    async def search_for_tenant(
+        self,
+        scope: TenantScope,
+        *,
+        query: str | None,
+        limit: int,
+        offset: int,
+        exclude_id: uuid_lib.UUID | None = None,
+    ) -> ScopedPage[Section]:
+        """task-01f: server-side page of sections filtered by a case-insensitive substring of
+        any localized name (``text(name_i18n)`` ILIKE), ordered ``created_at, id``. ``truncated``
+        reports whether a next page exists."""
+        stmt = (
+            select(Section)
+            .where(Section.tenant_id == scope.tenant_id, Section.is_deleted.is_(False))
+            .order_by(Section.created_at, Section.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        if query:
+            stmt = stmt.where(sa_cast(Section.name_i18n, Text).ilike(f"%{query}%"))
+        if exclude_id is not None:
+            stmt = stmt.where(Section.id != exclude_id)
+        rows = list((await self._session.execute(stmt)).scalars().all())
+        has_next = False
+        if len(rows) == limit:
+            nxt = (
+                select(func.count())
+                .select_from(Section)
+                .where(Section.tenant_id == scope.tenant_id, Section.is_deleted.is_(False))
+                .offset(offset + limit)
+                .limit(1)
+            )
+            if query:
+                nxt = nxt.where(sa_cast(Section.name_i18n, Text).ilike(f"%{query}%"))
+            if exclude_id is not None:
+                nxt = nxt.where(Section.id != exclude_id)
+            has_next = bool((await self._session.execute(nxt)).scalar_one())
+        for row in rows:
+            scope.ensure_owns(row.id)
+        return ScopedPage(rows=rows, truncated=has_next, limit=limit)
 
 
 class CategoryRepository(_ScopedCatalogRepository[Category]):

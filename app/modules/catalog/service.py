@@ -471,9 +471,26 @@ class CatalogService:
 
     # --- sections -------------------------------------------------------------------------
 
-    async def list_sections(self, actor: int, tenant_id: UUID) -> ScopedPage[Section]:
+    async def list_sections(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        exclude_id: UUID | None = None,
+    ) -> ScopedPage[Section]:
+        """Sections of the shop; task-01f: optional server-side page (``limit``/``offset``) and
+        a case-insensitive substring ``query`` over the localized names (SQL, so the page
+        window is correct). Without ``limit`` - the capped page as before."""
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
-        return await self.sections.list_for_tenant(self._scope(tenant_id))
+        scope = self._scope(tenant_id)
+        if limit is None:
+            return await self.sections.list_for_tenant(scope)
+        return await self.sections.search_for_tenant(
+            scope, query=query, limit=limit, offset=offset, exclude_id=exclude_id
+        )
 
     async def list_deleted_sections(self, actor: int, tenant_id: UUID) -> ScopedPage[Section]:
         """Tombstones of the shop (``is_deleted``): the «Удалённые» window of the catalog."""

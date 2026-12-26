@@ -123,6 +123,43 @@ async def test_move_category_between_sections(session: AsyncSession) -> None:
     ] == []
 
 
+async def test_move_category_to_the_same_section_is_a_noop(session: AsyncSession) -> None:
+    """task-01f: a move into the current section changes nothing (no audit, ``_noop``)."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    section = await service.create_section(ACTOR, tenant_id, name="Only")
+    category = await service.create_category(ACTOR, tenant_id, section_id=section.id, name="Cat")
+    moved = await service.move_category(ACTOR, tenant_id, category.id, section_id=section.id)
+    assert moved.section_id == section.id
+    assert service._noop is True
+
+
+async def test_move_category_to_a_missing_section_is_refused(session: AsyncSession) -> None:
+    """task-01f: a missing target section -> ``section_not_found``; the category stays."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    section = await service.create_section(ACTOR, tenant_id, name="Only")
+    category = await service.create_category(ACTOR, tenant_id, section_id=section.id, name="Cat")
+    with pytest.raises(EntityNotFoundError) as caught:
+        await service.move_category(ACTOR, tenant_id, category.id, section_id=uuid4())
+    assert caught.value.code == "section_not_found"
+    assert category.section_id == section.id
+
+
+async def test_move_category_to_a_foreign_section_is_refused(session: AsyncSession) -> None:
+    """task-01f: a section of another tenant is ``section_not_found`` (tenant scope)."""
+    service, _ = make_service(session)
+    tenant_a = await make_tenant(session)
+    tenant_b = await make_tenant(session)
+    own = await service.create_section(ACTOR, tenant_a, name="Own")
+    foreign = await service.create_section(ACTOR, tenant_b, name="Foreign")
+    category = await service.create_category(ACTOR, tenant_a, section_id=own.id, name="Cat")
+    with pytest.raises(EntityNotFoundError) as caught:
+        await service.move_category(ACTOR, tenant_a, category.id, section_id=foreign.id)
+    assert caught.value.code == "section_not_found"
+    assert category.section_id == own.id
+
+
 async def test_zero_price_is_refused(session: AsyncSession) -> None:
     """Fix-wave (A2/B2): admin validation refuses zero prices (product and override);
     the DB CHECK >= 0 stays untouched (no migration)."""

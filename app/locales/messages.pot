@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-25 18:47+0300\n"
+"POT-Creation-Date: 2026-12-26 16:47+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -498,6 +498,9 @@ msgstr ""
 msgid "Введите цену позиции в валюте магазина ({currency}):"
 msgstr ""
 
+msgid "Введите часть названия раздела:"
+msgstr ""
+
 msgid "Ввести txid"
 msgstr ""
 
@@ -737,6 +740,10 @@ msgid "Закрытие обращений"
 msgstr ""
 
 msgid "Замена по обращению"
+msgstr ""
+
+#, python-brace-format
+msgid "Записи {first}–{last}"
 msgstr ""
 
 msgid "Заполните api_id и api_hash."
@@ -1360,6 +1367,9 @@ msgid "Нечего менять: не указана ни одна цена."
 msgstr ""
 
 msgid "Ничего не выбрано."
+msgstr ""
+
+msgid "Ничего не найдено."
 msgstr ""
 
 msgid "Ничего не скопировано: выбранные подкатегории уже содержат позицию."
@@ -3134,6 +3144,9 @@ msgstr ""
 msgid "✏️ Редактировать"
 msgstr ""
 
+msgid "✖️ Сбросить"
+msgstr ""
+
 msgid "❌ Запретить"
 msgstr ""
 
@@ -3525,6 +3538,9 @@ msgid "🔍 Поиск"
 msgstr ""
 
 msgid "🔍 Фильтры"
+msgstr ""
+
+msgid "🔎 Поиск"
 msgstr ""
 
 msgid "🔎 Фактические"
