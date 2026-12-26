@@ -669,7 +669,18 @@ async def category_move_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
             exclude_id=current_id,
         )
     except DomainError:
-        return {**_denied(manager), "search_hint": "", "can_clear": False, "btn_search_clear": ""}
+        # every Format()/when() key of the window must exist in EVERY branch (KeyError otherwise)
+        return {
+            **_denied(manager),
+            "search_hint": "",
+            "can_clear": False,
+            "btn_search_clear": "",
+            "page_info": "",
+            "can_prev": False,
+            "can_next": False,
+            "btn_prev": "",
+            "btn_next": "",
+        }
     items = [
         (
             s.id.hex,
@@ -1884,7 +1895,17 @@ async def placement_subcategories_getter(
             exclude_product_id=product_id,
         )
     except DomainError:
-        return _denied(manager, can_edit=False, btn_confirm="", btn_all="", btn_none="")
+        return _denied(
+            manager,
+            can_edit=False,
+            btn_confirm="",
+            btn_all="",
+            btn_none="",
+            btn_prev="",
+            btn_next="",
+            can_prev=False,
+            can_next=False,
+        )
     return {
         "text": compose_heading(manager, _("Выберите подкатегории")),
         "items": [(s.id.hex, short(get_localized(s.name_i18n, lang, lang))) for s in page.rows],
@@ -1984,7 +2005,13 @@ async def subcategory_media_getter(dialog_manager: DialogManager, **kwargs: Any)
             actor_id(manager), tenant_id, _need_id(manager, "subcategory_id")
         )
     except DomainError:
-        return _denied(manager, can_edit=False, can_clear=False, btn_media_clear="")
+        return _denied(
+            manager,
+            can_edit=False,
+            can_clear=False,
+            btn_media_clear="",
+            url_hint="",
+        )
     media = subcategory.media if isinstance(subcategory.media, dict) else {}
     return {
         "text": compose_heading(manager, _("Фото подкатегории")),

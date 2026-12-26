@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -281,3 +281,49 @@ async def test_category_move_without_a_section_id_is_not_found() -> None:
     await env.forge(f"cm_pick:{first.hex}", first.hex, "")
     assert fake.moves == []
     assert env.bot.popups and env.bot.popups[-1][0] == "Элемент не найден."
+
+
+async def test_category_move_window_renders_the_denied_branch_without_key_error() -> None:
+    """Regression (KeyError 'page_info'): the DomainError branch of ``category_move_getter``
+    must carry EVERY key the window renders/evaluates - ``page_info``, pager buttons,
+    search hint - otherwise aiogram-dialog fails on ``Format("{page_info}")``."""
+
+    env, tenant, fake, category, sections = _scene(2)
+    await _open_category_card(env, tenant, category)
+    # the card renders fine; the move window's list is refused (a DomainError in the getter)
+    # -> the ``_denied`` branch must still render every Format()/when() key of the window
+    fake.tenant_id = uuid4()  # any later ``_check`` -> tenant_not_found
+    await env.press("В раздел")  # SwitchTo -> category_move -> getter -> DomainError branch
+    assert "Нет доступа." in env.text()
+    assert "Записи" not in env.text()
+
+
+def test_denied_branches_of_the_new_windows_carry_every_rendered_key() -> None:
+    """Static guard: the DomainError branches of the task-01f/01g windows return the full
+    key set their templates render/evaluate (``Format(...)`` / ``when=...``)."""
+    import inspect
+
+    from app.modules.catalog.presentation.tg_master import catalog as catalog_ui
+
+    required = {
+        "category_move_getter": {
+            "page_info",
+            "btn_prev",
+            "btn_next",
+            "search_hint",
+            "btn_search_clear",
+        },
+        "subcategory_media_getter": {"url_hint", "btn_media_clear"},
+        "placement_subcategories_getter": {
+            "btn_prev",
+            "btn_next",
+            "btn_all",
+            "btn_none",
+            "btn_confirm",
+        },
+    }
+    for name, keys in required.items():
+        src = inspect.getsource(getattr(catalog_ui, name))
+        assert "_denied(" in src, name
+        for key in keys:
+            assert f'"{key}"' in src or f"{key}=" in src, (name, key)
