@@ -32,6 +32,7 @@ from app.modules.catalog.models import (
 )
 from app.shared_kernel.domain.base_entity import BusinessEntity
 from app.shared_kernel.domain.exceptions import EntityNotFoundError
+from app.shared_kernel.domain.media_fetch import escape_like
 from app.shared_kernel.domain.tenant import TenantScope
 from app.shared_kernel.infrastructure.base_repository import (
     MAX_SCOPED_LIMIT,
@@ -210,7 +211,9 @@ class SectionRepository(_ScopedCatalogRepository[Section]):
             .offset(offset)
         )
         if query:
-            stmt = stmt.where(sa_cast(Section.name_i18n, Text).ilike(f"%{query}%"))
+            stmt = stmt.where(
+                sa_cast(Section.name_i18n, Text).ilike(f"%{escape_like(query)}%", escape="\\")
+            )
         if exclude_id is not None:
             stmt = stmt.where(Section.id != exclude_id)
         rows = list((await self._session.execute(stmt)).scalars().all())
@@ -224,7 +227,9 @@ class SectionRepository(_ScopedCatalogRepository[Section]):
                 .limit(1)
             )
             if query:
-                nxt = nxt.where(sa_cast(Section.name_i18n, Text).ilike(f"%{query}%"))
+                nxt = nxt.where(
+                    sa_cast(Section.name_i18n, Text).ilike(f"%{escape_like(query)}%", escape="\\")
+                )
             if exclude_id is not None:
                 nxt = nxt.where(Section.id != exclude_id)
             has_next = bool((await self._session.execute(nxt)).scalar_one())
@@ -246,6 +251,68 @@ class CategoryRepository(_ScopedCatalogRepository[Category]):
 class SubcategoryRepository(_ScopedCatalogRepository[Subcategory]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Subcategory)
+
+    async def search_for_tenant(
+        self,
+        scope: TenantScope,
+        *,
+        query: str | None = None,
+        limit: int,
+        offset: int,
+        exclude_product_id: uuid_lib.UUID | None = None,
+    ) -> ScopedPage[Subcategory]:
+        """task-01g: server-side page of subcategories (``created_at, id``), optional
+        case-insensitive substring over ``name_i18n``; ``exclude_product_id`` drops the
+        subcategories the product is already placed into. ``truncated`` = a next page exists."""
+        stmt = (
+            select(Subcategory)
+            .where(Subcategory.tenant_id == scope.tenant_id, Subcategory.is_deleted.is_(False))
+            .order_by(Subcategory.sort_order, Subcategory.created_at, Subcategory.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        if query:
+            stmt = stmt.where(
+                sa_cast(Subcategory.name_i18n, Text).ilike(f"%{escape_like(query)}%", escape="\\")
+            )
+        if exclude_product_id is not None:
+            stmt = stmt.where(
+                Subcategory.id.not_in(
+                    select(ProductPlacement.subcategory_id).where(
+                        ProductPlacement.product_id == exclude_product_id,
+                        ProductPlacement.is_deleted.is_(False),
+                    )
+                )
+            )
+        rows = list((await self._session.execute(stmt)).scalars().all())
+        has_next = False
+        if len(rows) == limit:
+            nxt = (
+                select(func.count())
+                .select_from(Subcategory)
+                .where(Subcategory.tenant_id == scope.tenant_id, Subcategory.is_deleted.is_(False))
+                .offset(offset + limit)
+                .limit(1)
+            )
+            if query:
+                nxt = nxt.where(
+                    sa_cast(Subcategory.name_i18n, Text).ilike(
+                        f"%{escape_like(query)}%", escape="\\"
+                    )
+                )
+            if exclude_product_id is not None:
+                nxt = nxt.where(
+                    Subcategory.id.not_in(
+                        select(ProductPlacement.subcategory_id).where(
+                            ProductPlacement.product_id == exclude_product_id,
+                            ProductPlacement.is_deleted.is_(False),
+                        )
+                    )
+                )
+            has_next = bool((await self._session.execute(nxt)).scalar_one())
+        for row in rows:
+            scope.ensure_owns(row.id)
+        return ScopedPage(rows=rows, truncated=has_next, limit=limit)
 
 
 class ProductRepository(_ScopedCatalogRepository[Product]):

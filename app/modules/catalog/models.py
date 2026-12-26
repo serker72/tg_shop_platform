@@ -117,6 +117,11 @@ class Subcategory(BusinessEntity, Base):
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    #: task-01g: StorageService references (``{"card_photo": key}``); the object lives in
+    #: MinIO/S3, the DB keeps the key only.
+    media: Mapped[Any] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
 
 
 class CategorySubcategory(Base):

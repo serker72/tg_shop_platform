@@ -20,6 +20,7 @@ from html import escape
 from io import BytesIO
 from operator import itemgetter
 from typing import Any, Final, cast
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import structlog
@@ -59,6 +60,13 @@ from app.modules.iam.permissions import PRODUCTS_DELETE, PRODUCTS_EDIT
 from app.modules.iam.presentation.tg_master.common import parse_uuid, snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
+from app.shared_kernel.domain.media_fetch import (
+    CARD_PHOTO_CONTENT_TYPES,
+    MediaError,
+    MediaFetcher,
+    validate_media_url,
+)
+from app.shared_kernel.infrastructure.base_repository import MAX_SCOPED_LIMIT
 from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
@@ -66,6 +74,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     compose,
     compose_heading,
     error_text,
+    media_error_text,
     mutate,
     nav_texts,
     notice_and_alert,
@@ -922,7 +931,11 @@ async def subcategory_card_getter(dialog_manager: DialogManager, **kwargs: Any) 
     return {
         "text": compose_heading(manager, _("Подкатегория: {name}").format(name=name)),
         "btn_rename": _("✏️ Имя"),
-        "can_edit": True,
+        "btn_media": _("📷 Фото"),
+        "btn_media_clear": _("🗑 Удалить фото"),
+        "can_clear": bool((subcategory.media or {}).get("card_photo"))
+        and snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
+        "can_edit": snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
         **nav_texts(),
     }
 
@@ -1168,6 +1181,10 @@ def _media_reject(reason: str, message: Any, actor: int, tenant_id: Any, **extra
 
 
 async def on_product_media(message: Message, widget: Any, manager: DialogManager) -> None:
+    """A Telegram photo OR a direct URL (task-01g п.3.1) for the product card photo."""
+    if message.text and not message.photo:
+        await on_product_media_url(message, widget, manager)
+        return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
@@ -1196,6 +1213,43 @@ async def on_product_media(message: Message, widget: Any, manager: DialogManager
         manager,
         CatalogService,
         lambda s: s.set_product_media(actor, tenant_id, product_id, data=data),
+    )
+    if outcome.ok:
+        await manager.switch_to(CatalogSG.product_card)
+
+
+async def on_product_media_url(message: Message, widget: Any, manager: DialogManager) -> None:
+    """A direct http/https URL -> ``MediaFetcher`` (scheme/redirects/size/type/magic) ->
+    storage -> ``set_product_media``; the DB keeps the object key only."""
+    try:
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        product_id = _need_id(manager, "product_id")
+        await _service(manager)
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    if not snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed:
+        await notice_and_alert(manager, error_text("permission_denied"))
+        return
+    fetcher = await resolve(manager, MediaFetcher)
+    try:
+        validate_media_url(message.text or "")
+        media = await fetcher.fetch(
+            message.text or "", allowed_content_types=CARD_PHOTO_CONTENT_TYPES
+        )
+    except MediaError as error:
+        _log.warning(
+            "media fetch refused", code=error.code, host=urlsplit(message.text or "").hostname
+        )
+        await notice_and_alert(manager, media_error_text(error.code))
+        return
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.set_product_media(
+            actor, tenant_id, product_id, data=media.data, extension=media.ext
+        ),
     )
     if outcome.ok:
         await manager.switch_to(CatalogSG.product_card)
@@ -1733,7 +1787,8 @@ async def placements_getter(dialog_manager: DialogManager, **kwargs: Any) -> dic
             *((_("Размещений пока нет."),) if not rows else ()),
         ),
         "items": items,
-        "can_add": True,
+        "can_add": snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
+        "btn_multi": _("📦 Разместить"),
         "btn_add": _("➕ Разместить"),
         "btn_bulk": _("✏️ Массово"),
         **nav_texts(),
@@ -1788,6 +1843,264 @@ async def on_placement_pick(
     )
     if outcome.ok:
         await manager.switch_to(CatalogSG.placements)
+
+
+# --- task-01g: multiselect of subcategories for a placement (atomic batch) -----------------
+
+
+# --- task-01g: multiselect of subcategories for a placement (atomic batch) -----------------
+#
+# Review 2A: the Multiselect widget is the single source of truth - its checked set survives
+# page switches (aiogram-dialog keeps it per item_id); no dialog_data draft is kept.
+
+PLACEMENT_PAGE_KEY = "placement_page"
+
+
+async def on_open_placement_multiselect(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    manager.dialog_data.pop(PLACEMENT_PAGE_KEY, None)
+    widget = manager.find("pl_sub")
+    if widget is not None:
+        await widget.reset_checked()
+    await manager.switch_to(CatalogSG.placement_subcategories)
+
+
+async def placement_subcategories_getter(
+    dialog_manager: DialogManager, **kwargs: Any
+) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        tenant_id = _tenant(manager)
+        product_id = _need_id(manager, "product_id")
+        lang = await service.shop_language(actor_id(manager), tenant_id)
+        page_no = int(manager.dialog_data.get(PLACEMENT_PAGE_KEY) or 0)
+        page = await service.list_subcategories_paged(
+            actor_id(manager),
+            tenant_id,
+            limit=PAGE_HEIGHT,
+            offset=page_no * PAGE_HEIGHT,
+            exclude_product_id=product_id,
+        )
+    except DomainError:
+        return _denied(manager, can_edit=False, btn_confirm="", btn_all="", btn_none="")
+    return {
+        "text": compose_heading(manager, _("Выберите подкатегории")),
+        "items": [(s.id.hex, short(get_localized(s.name_i18n, lang, lang))) for s in page.rows],
+        "can_prev": page_no > 0,
+        "can_next": page.truncated,
+        "btn_prev": _("⬅️ Назад"),
+        "btn_next": _("➡️ Далее"),
+        "btn_all": _("✅ Выбрать все"),
+        "btn_none": _("⬜ Снять все"),
+        "btn_confirm": _("💾 Подтвердить"),
+        **nav_texts(),
+    }
+
+
+async def on_placement_page(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    delta = -1 if str(callback.data).startswith("pl_prev") else 1
+    page_no = max(0, int(manager.dialog_data.get(PLACEMENT_PAGE_KEY) or 0) + delta)
+    manager.dialog_data[PLACEMENT_PAGE_KEY] = page_no
+    await manager.switch_to(CatalogSG.placement_subcategories)
+
+
+async def on_placement_select_all(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    """«✅ Выбрать все»: check every subcategory of the shop - all server pages (review B9)."""
+    try:
+        service = await _service(manager)
+        tenant_id = _tenant(manager)
+        _need_id(manager, "product_id")
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    widget = manager.find("pl_sub")
+    if widget is None:
+        return
+    offset = 0
+    while True:
+        page = await service.list_subcategories_paged(
+            actor_id(manager), tenant_id, limit=MAX_SCOPED_LIMIT, offset=offset
+        )
+        for row in page.rows:
+            await widget.set_checked(row.id.hex, True)
+        offset += len(page.rows)
+        if not page.truncated or not page.rows:
+            break
+    await manager.switch_to(CatalogSG.placement_subcategories)
+
+
+async def on_placement_select_none(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    widget = manager.find("pl_sub")
+    if widget is not None:
+        await widget.reset_checked()
+    await manager.switch_to(CatalogSG.placement_subcategories)
+
+
+async def on_placement_confirm(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    widget = manager.find("pl_sub")
+    checked = widget.get_checked() if widget is not None else None
+    draft = sorted(str(item) for item in (checked or ()))
+    if not draft:
+        await notice_and_alert(manager, _("Выберите хотя бы одну подкатегорию."))
+        return
+    try:
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        product_id = _need_id(manager, "product_id")
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.add_placements(actor, tenant_id, product_id, [UUID(h) for h in draft]),
+    )
+    if outcome.ok:
+        if widget is not None:
+            await widget.reset_checked()
+        manager.dialog_data.pop(PLACEMENT_PAGE_KEY, None)
+        await manager.switch_to(CatalogSG.placements)
+
+
+# --- task-01g: media of a subcategory (card photo; Telegram photo or a direct URL) -----------
+
+
+async def subcategory_media_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    manager = dialog_manager
+    try:
+        service = await _service(manager)
+        tenant_id = _tenant(manager)
+        subcategory = await service.get_subcategory(
+            actor_id(manager), tenant_id, _need_id(manager, "subcategory_id")
+        )
+    except DomainError:
+        return _denied(manager, can_edit=False, can_clear=False, btn_media_clear="")
+    media = subcategory.media if isinstance(subcategory.media, dict) else {}
+    return {
+        "text": compose_heading(manager, _("Фото подкатегории")),
+        "has_photo": bool(media.get("card_photo")),
+        "can_clear": bool(media.get("card_photo"))
+        and snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed,
+        "btn_media_clear": _("🗑 Удалить фото"),
+        "url_hint": _("Или отправьте прямую ссылку (http/https) на фото:"),
+        **nav_texts(),
+    }
+
+
+async def _check_subcategory_media_right(
+    manager: DialogManager,
+) -> tuple[int, UUID, UUID] | None:
+    """The right and the ids are checked BEFORE any download (review A7)."""
+    try:
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        subcategory_id = _need_id(manager, "subcategory_id")
+        if not snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed:
+            raise DomainError("products.edit required", code="permission_denied")
+        return actor, tenant_id, subcategory_id
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return None
+
+
+async def on_subcategory_media_input(message: Message, widget: Any, manager: DialogManager) -> None:
+    """Photo -> ``on_subcategory_media_photo``; text -> ``on_subcategory_media_url`` (URL)."""
+    if message.photo:
+        await on_subcategory_media_photo(message, widget, manager)
+    elif message.text:
+        await on_subcategory_media_url(message, widget, manager)
+    else:
+        await notice_and_alert(manager, _("Нужно фото или ссылка."))
+
+
+async def on_subcategory_media_photo(message: Message, widget: Any, manager: DialogManager) -> None:
+    """A Telegram photo -> ``set_subcategory_media`` (the service saves the object)."""
+    if not message.photo:
+        await notice_and_alert(manager, _("Нужно фото."))
+        return
+    ids = await _check_subcategory_media_right(manager)
+    if ids is None:
+        return
+    actor, tenant_id, subcategory_id = ids
+    bot = manager.middleware_data["bot"]
+    buffer = BytesIO()
+    await bot.download(message.photo[-1], destination=buffer)
+    data = buffer.getvalue()
+    if len(data) > PHOTO_MAX_BYTES:
+        await notice_and_alert(manager, _("Файл слишком большой (фото до 10 МБ)."))
+        return
+    await _save_subcategory_photo(manager, data, "jpg", actor, tenant_id, subcategory_id)
+
+
+async def on_subcategory_media_url(message: Message, widget: Any, manager: DialogManager) -> None:
+    """A direct URL -> ``MediaFetcher`` (SSRF/scheme/redirects/size/type/magic; images only
+    for a card) -> ``set_subcategory_media``. The right is checked before the download."""
+    ids = await _check_subcategory_media_right(manager)
+    if ids is None:
+        return
+    actor, tenant_id, subcategory_id = ids
+    fetcher = await resolve(manager, MediaFetcher)
+    try:
+        validate_media_url(message.text or "")
+        media = await fetcher.fetch(
+            message.text or "", allowed_content_types=CARD_PHOTO_CONTENT_TYPES
+        )
+    except MediaError as error:
+        _log.warning(
+            "media fetch refused", code=error.code, host=urlsplit(message.text or "").hostname
+        )
+        await notice_and_alert(manager, media_error_text(error.code))
+        return
+    await _save_subcategory_photo(manager, media.data, media.ext, actor, tenant_id, subcategory_id)
+
+
+async def _save_subcategory_photo(
+    manager: DialogManager,
+    data: bytes,
+    ext: str,
+    actor: int,
+    tenant_id: UUID,
+    subcategory_id: UUID,
+) -> None:
+    """The service saves the object and the key in one contract (review A7)."""
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.set_subcategory_media(
+            actor, tenant_id, subcategory_id, data=data, extension=ext
+        ),
+    )
+    if outcome.ok:
+        await manager.switch_to(CatalogSG.subcategory_card)
+
+
+async def on_subcategory_media_clear(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    try:
+        actor = actor_id(manager)
+        tenant_id = _tenant(manager)
+        subcategory_id = _need_id(manager, "subcategory_id")
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    outcome = await mutate(
+        manager,
+        CatalogService,
+        lambda s: s.clear_subcategory_media(actor, tenant_id, subcategory_id),
+    )
+    if outcome.ok:
+        await manager.switch_to(CatalogSG.subcategory_card)
 
 
 async def placement_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -2743,11 +3056,45 @@ def catalog_dialog() -> Dialog:
                     on_click=on_subcategory_delete,
                     when="can_edit",
                 ),
+                # task-01g: the card photo of the subcategory (products.edit, like rename/delete)
+                SwitchTo(
+                    Format("{btn_media}"),
+                    id="subcat_media",
+                    state=CatalogSG.subcategory_media,
+                    when="can_edit",
+                ),
+                Button(
+                    Format("{btn_media_clear}"),
+                    id="subcat_media_clear",
+                    on_click=on_subcategory_media_clear,
+                    when="can_clear",
+                ),
             ),
             nav_menu_row(_back(CatalogSG.subcategories, "sub_card_back")),
             state=CatalogSG.subcategory_card,
             parse_mode=ParseMode.HTML,
             getter=subcategory_card_getter,
+        ),
+        # task-01g: photo of the subcategory - a Telegram photo or a direct URL (validated)
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            Format("{url_hint}"),
+            # A photo or a direct URL in one input: ``MessageInput`` owns the window's text
+            # events (a ``TextInput`` next to it never fires), so the handler dispatches.
+            MessageInput(
+                on_subcategory_media_input,
+                content_types=[ContentType.PHOTO, ContentType.ANY],
+            ),
+            Button(
+                Format("{btn_media_clear}"),
+                id="subcat_media_clear",
+                on_click=on_subcategory_media_clear,
+                when="can_clear",
+            ),
+            nav_menu_row(_back(CatalogSG.subcategory_card, "subcat_media_back")),
+            state=CatalogSG.subcategory_media,
+            parse_mode=ParseMode.HTML,
+            getter=subcategory_media_getter,
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
@@ -2947,7 +3294,7 @@ def catalog_dialog() -> Dialog:
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            MessageInput(on_product_media, content_types=ContentType.PHOTO),
+            MessageInput(on_product_media, content_types=[ContentType.PHOTO, ContentType.ANY]),
             nav_menu_row(_back(CatalogSG.product_card, "media_back")),
             state=CatalogSG.product_media,
             parse_mode=ParseMode.HTML,
@@ -2967,10 +3314,50 @@ def catalog_dialog() -> Dialog:
                     when="can_add",
                 ),
             ),
+            # task-01g: «📦 Разместить» - several subcategories at once (atomic batch)
+            Row(
+                SwitchTo(
+                    Format("{btn_multi}"),
+                    id="pl_multi",
+                    state=CatalogSG.placement_subcategories,
+                    on_click=on_open_placement_multiselect,
+                    when="can_add",
+                ),
+            ),
             nav_menu_row(_back(CatalogSG.product_card, "pl_back")),
             state=CatalogSG.placements,
             parse_mode=ParseMode.HTML,
             getter=placements_getter,
+        ),
+        # task-01g: multiselect of subcategories (server pages, draft shared by pages)
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            Column(
+                Multiselect(
+                    Format("✅ {item[1]}"),
+                    Format("⬜ {item[1]}"),
+                    id="pl_sub",
+                    item_id_getter=itemgetter(0),
+                    items="items",
+                )
+            ),
+            Row(
+                Button(
+                    Format("{btn_prev}"), id="pl_prev", on_click=on_placement_page, when="can_prev"
+                ),
+                Button(
+                    Format("{btn_next}"), id="pl_next", on_click=on_placement_page, when="can_next"
+                ),
+            ),
+            Row(
+                Button(Format("{btn_all}"), id="pl_all", on_click=on_placement_select_all),
+                Button(Format("{btn_none}"), id="pl_none", on_click=on_placement_select_none),
+            ),
+            Button(Format("{btn_confirm}"), id="pl_confirm", on_click=on_placement_confirm),
+            nav_menu_row(_back(CatalogSG.placements, "pl_multi_back")),
+            state=CatalogSG.placement_subcategories,
+            parse_mode=ParseMode.HTML,
+            getter=placement_subcategories_getter,
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),

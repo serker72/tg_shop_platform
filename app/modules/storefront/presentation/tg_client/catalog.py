@@ -719,6 +719,34 @@ def build_catalog_router(
             back_data=back,
         )
 
+    async def _send_subcategory_photo(
+        callback: CallbackQuery, tenant_id: UUID, result: CatalogPage | None
+    ) -> None:
+        """task-01g (review B1): the card photo of the subcategory precedes its product list;
+        no photo -> the plain list as before. The bytes come from the storage (file_id cached)."""
+        key = getattr(result, "media_key", None) if result is not None else None
+        if not key or storage is None:
+            return
+        message = callback.message
+        if not isinstance(message, Message):
+            return
+        file_id = _FILE_IDS.get((tenant_id, key))
+        try:
+            payload: Any = (
+                file_id
+                if file_id is not None
+                else BufferedInputFile(await storage.get(key), filename=key.rsplit("/", 1)[-1])
+            )
+            bot = callback.bot
+            if bot is None:
+                return
+            sent = await bot.send_photo(message.chat.id, payload)
+            if sent.photo:
+                _FILE_IDS[(tenant_id, key)] = sent.photo[-1].file_id
+        except TelegramAPIError:
+            with suppress(Exception):
+                _FILE_IDS.pop((tenant_id, key), None)
+
     async def open_products(
         callback: CallbackQuery,
         bot_id: UUID,
@@ -754,6 +782,7 @@ def build_catalog_router(
                 )
                 or SF_SECTIONS_CALLBACK
             )
+        await _send_subcategory_photo(callback, tenant_id, result)
         await _show_list(
             callback,
             locale,

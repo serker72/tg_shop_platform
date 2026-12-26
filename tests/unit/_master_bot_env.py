@@ -54,6 +54,7 @@ from app.modules.logging.filter_options import ActivityFilterOptions
 from app.modules.logging.query import ActivityQueryRepository
 from app.modules.system.service import SystemSettingsService
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.domain.media_fetch import MediaFetcher
 from app.shared_kernel.presentation.tg_master.common import CONTAINER_NAME
 
 R4 = pytest.mark.req("R-II.4")
@@ -357,6 +358,7 @@ class Env:
         catalog_service: Any | None = None,
         items_service: Any | None = None,
         storage: Any | None = None,
+        media_fetcher: Any | None = None,
         bot: Any | None = None,
         click_log: Any | None = None,
         default_timezone: str = "UTC",
@@ -366,6 +368,9 @@ class Env:
     ) -> None:
         self.snapshot = snapshot
         self.store: dict[UUID, SimpleNamespace] = {t.id: t for t in tenants or []}
+        # task-01g doubles: object storage (saved/deleted keys) and the URL media downloader
+        self.storage = storage if storage is not None else _RecordingStorage()
+        self.media_fetcher = media_fetcher if media_fetcher is not None else _FakeMediaFetcher()
         self.settings: dict[UUID, SimpleNamespace] = {t.id: self._settings() for t in tenants or []}
         self.users: dict[int, SimpleNamespace] = {u.telegram_user_id: u for u in users or []}
         self.moderated: dict[UUID, list[SimpleNamespace]] = {}
@@ -469,6 +474,7 @@ class Env:
                     )
                 ),
                 StorageService: storage,
+                MediaFetcher: self.media_fetcher,
                 TenantAdminService: self.tenants,
                 TenantLogChannelService: self.log_channels,
                 UserAdminService: self.user_service,
@@ -660,3 +666,38 @@ class Env:
     async def send(self, text: str) -> None:
         self.messages.reset_history()  # type: ignore[no-untyped-call]
         await self.client.send(text)
+
+
+class _RecordingStorage:
+    """In-memory StorageService double: records the saved/deleted object keys."""
+
+    def __init__(self) -> None:
+        self.saved: list[str] = []
+        self.deleted: list[str] = []
+
+    async def save(self, key: str, data: Any, *, content_type: str | None = None, **kw: Any) -> Any:
+        self.saved.append(key)
+        return SimpleNamespace(key=key)
+
+    async def delete(self, key: str, **kw: Any) -> None:
+        self.deleted.append(key)
+
+    async def get(self, key: str) -> bytes:
+        return b""
+
+
+class _FakeMediaFetcher:
+    """MediaFetcher double: ``error`` is raised by ``fetch``; otherwise a JPEG is returned."""
+
+    def __init__(self) -> None:
+        self.error: Any | None = None
+        self.fetched: list[str] = []
+        self.result: Any = SimpleNamespace(
+            data=b"\xff\xd8\xff\xe0" + b"\x00" * 12, content_type="image/jpeg", ext="jpg"
+        )
+
+    async def fetch(self, url: str, **kw: Any) -> Any:
+        self.fetched.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.result

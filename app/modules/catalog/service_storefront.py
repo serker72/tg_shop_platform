@@ -65,12 +65,22 @@ class StoreContext:
     default_language: str
 
 
+def _card_photo(media: Any) -> str | None:
+    """``{"card_photo": key}`` -> the key, ``None`` when not set (task-01g)."""
+    if isinstance(media, dict):
+        key = media.get("card_photo")
+        return key if isinstance(key, str) and key else None
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class CatalogEntry:
-    """Localized list row of a section / category / subcategory."""
+    """Localized list row of a section / category / subcategory (``media_key`` - task-01g
+    photo of a subcategory, ``None`` for sections/categories)."""
 
     id: UUID
     name: str
+    media_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +106,8 @@ class CatalogPage:
     page: int
     pages: int
     total: int
+    #: task-01g (review B1): the card photo of the subcategory whose products are listed.
+    media_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,7 +406,7 @@ class StorefrontService:
         if parent is None:
             return None
         stmt = (
-            select(Subcategory.id, Subcategory.name_i18n)
+            select(Subcategory.id, Subcategory.name_i18n, Subcategory.media)
             .join(CategorySubcategory, CategorySubcategory.subcategory_id == Subcategory.id)
             .join(Category, Category.id == CategorySubcategory.category_id)
             .where(
@@ -415,10 +427,26 @@ class StorefrontService:
         )
         rows, current, pages, total = await self._paginate(stmt, page=page, per_page=per_page)
         entries = tuple(
-            CatalogEntry(id=r.id, name=get_localized(r.name_i18n, lang, ctx.default_language))
+            CatalogEntry(
+                id=r.id,
+                name=get_localized(r.name_i18n, lang, ctx.default_language),
+                media_key=_card_photo(r.media),
+            )
             for r in rows
         )
         return CatalogPage(entries=entries, page=current, pages=pages, total=total)
+
+    async def _subcategory(self, subcategory_id: UUID, tenant_id: UUID) -> Any:
+        """The visible subcategory row (for its card photo, review B1)."""
+        row = await self._session.execute(
+            select(Subcategory).where(
+                Subcategory.id == subcategory_id,
+                Subcategory.tenant_id == tenant_id,
+                Subcategory.is_active.is_(True),
+                Subcategory.is_deleted.is_(False),
+            )
+        )
+        return row.scalar_one_or_none()
 
     async def list_products(
         self,
@@ -479,7 +507,14 @@ class StorefrontService:
             )
             for r in rows
         )
-        return CatalogPage(entries=entries, page=current, pages=pages, total=total)
+        sc = await self._subcategory(subcategory_id, tenant_id)
+        return CatalogPage(
+            entries=entries,
+            page=current,
+            pages=pages,
+            total=total,
+            media_key=_card_photo(sc.media) if sc is not None else None,
+        )
 
     async def get_card(self, tenant_id: UUID, placement_id: UUID, lang: str) -> ProductCard | None:
         """Effective card of a live placement with a purchasable unit; ``None`` hides it.
@@ -532,7 +567,7 @@ class StorefrontService:
                     ProductItem.status == "AVAILABLE",
                 )
             )
-            or 0
+            or 0,
         )
         media = row.media if isinstance(row.media, dict) else {}
         key = media.get("card_photo")

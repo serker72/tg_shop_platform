@@ -6,14 +6,16 @@ so any container can be assembled with a custom settings instance in tests.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, Iterable
-from typing import NewType, Protocol, assert_never, runtime_checkable
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterable
+from typing import Any, NewType, Protocol, assert_never, runtime_checkable
 
+import httpx
 from dishka import Provider, Scope, provide
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import MediaFetchSettings, Settings
+from app.shared_kernel.domain.media_fetch import MediaError, MediaFetcher
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.infrastructure.database import build_engine, build_session_factory
 from app.shared_kernel.infrastructure.redis import build_redis
@@ -155,3 +157,89 @@ class DatabaseProvider(Provider):
         """
         async with factory() as session:
             yield session
+
+
+# --- task-01g: the network client of the validating media downloader ------------------------
+
+
+def make_httpx_fetch_url(client: httpx.AsyncClient) -> Callable[..., Awaitable[Any]]:
+    """Return the ``fetch_url`` callback of ``MediaFetcher`` backed by httpx.
+
+    One hop per call: no automatic redirect following (the fetcher validates every hop's
+    scheme AND resolves/pins its host - SSRF filter + DNS-rebinding defence of review A1/B6).
+    The connection is made to the validated ``ip`` while ``Host`` and TLS ``sni_hostname``
+    keep the hostname; the body is read at most ``max_bytes``.
+    """
+
+    async def fetch_url(
+        url: str, *, request_timeout: float, max_bytes: int, ip: str, host: str
+    ) -> Any:
+        parts = httpx.URL(url)
+        pinned = parts.copy_with(host=ip)  # connect to the validated IP
+        try:
+            request = client.build_request(
+                "GET", pinned, timeout=request_timeout, headers={"Host": parts.netloc.decode()}
+            )
+            response = await client.send(request, stream=True)
+        except httpx.TimeoutException as error:
+            raise TimeoutError(str(error)) from error
+        except httpx.HTTPError as error:
+            raise ConnectionError(str(error)) from error
+        try:
+            if 300 <= response.status_code < 400:
+                return (
+                    response.status_code,
+                    dict(response.headers),
+                    b"",
+                    response.headers.get("location"),
+                )
+            declared = response.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                raise MediaError("media: too large", code="media_too_large")
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise MediaError("media: too large", code="media_too_large")
+                chunks.append(chunk)
+            return response.status_code, dict(response.headers), b"".join(chunks), None
+        finally:
+            await response.aclose()
+
+    return fetch_url
+
+
+class MediaFetcherProvider(Provider):
+    """Builds the ``MediaFetcher`` with the httpx client and the ``MEDIA_*`` limits (review
+    A6/B12: ``trust_env=False``, bounded pool, the client is closed with the provider)."""
+
+    def __init__(self, settings: MediaFetchSettings) -> None:
+        self._settings = settings
+        self._client: httpx.AsyncClient | None = None
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                follow_redirects=False,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+            )
+        return self._client
+
+    @provide(scope=Scope.APP)
+    async def provide_media_fetcher(
+        self,
+    ) -> AsyncIterator[MediaFetcher]:
+        client = await self._get_client()
+        try:
+            yield MediaFetcher(
+                make_httpx_fetch_url(client),
+                timeout=self._settings.timeout,
+                max_bytes=self._settings.max_bytes,
+                max_redirects=self._settings.max_redirects,
+                total_timeout=self._settings.total_timeout,
+            )
+        finally:
+            self._client = None
+            await client.aclose()

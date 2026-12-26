@@ -24,6 +24,7 @@ StorageService (mailings preview pattern); the preview message id lives in dialo
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -32,6 +33,7 @@ from html import escape
 from io import BytesIO
 from operator import attrgetter, itemgetter
 from typing import Any, Final, cast
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import structlog
@@ -59,8 +61,10 @@ from app.core.i18n import gettext as _
 from app.modules.catalog.presentation.tg_master.common import shop_nav_getter
 from app.modules.catalog.presentation.tg_master.states import ItemsSG
 from app.modules.catalog.service_items import MEDIA_MAX_BYTES, CatalogItemsService
+from app.modules.iam.permissions import PRODUCTS_EDIT
 from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid, snapshot_of
 from app.shared_kernel.domain.exceptions import DomainError
+from app.shared_kernel.domain.media_fetch import MediaError, MediaFetcher, validate_media_url
 from app.shared_kernel.domain.storage import StorageError, StorageService
 from app.shared_kernel.presentation.pager import PagerScrollingGroup
 from app.shared_kernel.presentation.tg_master.common import (
@@ -69,6 +73,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     compose_heading,
     denied_text,
     error_text,
+    media_error_text,
     mutate,
     nav_texts,
     notice_and_alert,
@@ -558,9 +563,8 @@ async def _download_album(
         return [], _("Файл слишком большой (до 10 МБ).")
     files: list[tuple[bytes, str]] = []
     for part in parts:
-        buffer = BytesIO()
         try:
-            await bot.download(part.file_id, destination=buffer)
+            data = await _fetch_part_bytes(bot, part)
         except TelegramAPIError as error:
             _log.warning(
                 "catalog_item_download_failed",
@@ -569,7 +573,6 @@ async def _download_album(
                 tenant_id=str(tenant_id),
             )
             return [], _("Не удалось скачать альбом из Telegram. Отправьте его ещё раз.")
-        data = buffer.getvalue()
         if len(data) > MEDIA_MAX_BYTES:
             return [], _("Файл слишком большой (до 10 МБ).")
         files.append((data, part.kind))
@@ -657,7 +660,62 @@ def _reject_log(actor: int, tenant_id: UUID, reason: str, message: Message, **ex
     )
 
 
+async def on_media_url(message: Message, widget: Any, manager: DialogManager) -> None:
+    """Direct URL -> ``MediaFetcher`` (SSRF/scheme/redirects/size/type/magic) -> the single-file
+    upload branch with the bytes already fetched (review A3: no global buffer)."""
+    try:
+        tenant_id = _tenant(manager)
+        if not snapshot_of(manager).decide(PRODUCTS_EDIT, tenant_id).allowed:
+            raise DomainError("products.edit required", code="permission_denied")
+    except DomainError as error:
+        await notice_and_alert(manager, error_text(error.code))
+        return
+    fetcher = await resolve(manager, MediaFetcher)
+    try:
+        validate_media_url(message.text or "")
+        # a unit file obeys the unit limit (10 MiB) - refused BEFORE buffering (review A3/B7)
+        media = await fetcher.fetch(message.text or "", max_bytes=MEDIA_MAX_BYTES)
+    except MediaError as error:
+        _log.warning(
+            "media fetch refused", code=error.code, host=urlsplit(message.text or "").hostname
+        )
+        await notice_and_alert(manager, media_error_text(error.code))
+        return
+    kind = "video" if media.content_type == "video/mp4" else "photo"
+    await _on_single_media(
+        message,
+        manager,
+        kind,
+        file_id=f"url:{message.message_id}",
+        size=len(media.data),
+        data=media.data,
+        delete_source=False,
+    )
+
+
+_URL_LIKE = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def _looks_like_url(text: str) -> bool:
+    """A leading ``http://``/``https://`` marks a media URL (task-01g); anything else is text."""
+    return bool(_URL_LIKE.match(text.strip()))
+
+
+async def _fetch_part_bytes(bot: Any, part: _Part) -> bytes:
+    """Bytes of a Telegram part (downloaded now)."""
+    buffer = BytesIO()
+    await bot.download(part.file_id, destination=buffer)
+    return buffer.getvalue()
+
+
 async def on_media(message: Message, widget: Any, manager: DialogManager) -> None:
+    """A media part OR a direct URL (task-01g п.3.1): the URL is downloaded once here and
+    becomes a regular album part (photo/video by the validated content type)."""
+    if message.text and not (message.photo or message.video):
+        # task-01g: a direct URL is accepted; any other text keeps the former refusal
+        if _looks_like_url(message.text):
+            await on_media_url(message, widget, manager)
+            return
     try:
         actor = actor_id(manager)
         tenant_id = _tenant(manager)
@@ -710,14 +768,34 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
             return
         await _flush_album(manager, bot, key, entry)
         return
+    await _on_single_media(message, manager, kind, file_id, size)
+
+
+async def _on_single_media(
+    message: Message,
+    manager: DialogManager,
+    kind: str,
+    file_id: str,
+    size: int | None,
+    *,
+    data: bytes | None = None,
+    delete_source: bool = True,
+) -> None:
+    """The single (non-album) upload branch: size check, bytes, ``upload_item``."""
+    actor = actor_id(manager)
+    tenant_id = _tenant(manager)
+    bot = manager.middleware_data["bot"]
     if size is not None and size > MEDIA_MAX_BYTES:
         await notice_and_alert(manager, _("Файл слишком большой (до 10 МБ)."))
         _reject_log(actor, tenant_id, "file_size_over_limit", message, size=size)
         manager.show_mode = ShowMode.DELETE_AND_SEND
         return
-    buffer = BytesIO()
     try:
-        await bot.download(file_id, destination=buffer)
+        data = (
+            data
+            if data is not None
+            else await _fetch_part_bytes(bot, _Part(message.message_id, file_id, "", None))
+        )
     except TelegramAPIError as error:
         _log.warning(
             "catalog_item_download_failed",
@@ -729,7 +807,7 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         _reject_log(actor, tenant_id, "download_failed", message, size=size)
         manager.show_mode = ShowMode.DELETE_AND_SEND
         return
-    data = buffer.getvalue()
+    data = data
     if len(data) > MEDIA_MAX_BYTES:
         await notice_and_alert(manager, _("Файл слишком большой (до 10 МБ)."))
         _reject_log(
@@ -737,8 +815,10 @@ async def on_media(message: Message, widget: Any, manager: DialogManager) -> Non
         )
         manager.show_mode = ShowMode.DELETE_AND_SEND
         return
-    with suppress(TelegramAPIError):
-        await message.delete()
+    if delete_source:
+        with suppress(TelegramAPIError):
+            await message.delete()
+    product_id = _product_id(manager)
     outcome = await mutate(
         manager,
         CatalogItemsService,

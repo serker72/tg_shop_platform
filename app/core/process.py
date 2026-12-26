@@ -217,6 +217,7 @@ async def run_service(
     from app.modules.system.ioc import SystemProvider
     from app.shared_kernel.infrastructure.providers import (
         DatabaseProvider,
+        MediaFetcherProvider,
         RedisProvider,
         StorageProvider,
     )
@@ -233,6 +234,7 @@ async def run_service(
         DatabaseProvider(),
         RedisProvider(),
         StorageProvider(),
+        MediaFetcherProvider(settings.media),
         LoggingProvider(),
         MasterBotLogsProvider(),
         ObservabilityProvider(),

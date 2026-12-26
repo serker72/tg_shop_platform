@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 16:47+0300\n"
+"POT-Creation-Date: 2026-12-26 20:24+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -563,6 +563,9 @@ msgstr ""
 msgid "Выберите новый тип или нажмите «Оставить текущее»:"
 msgstr ""
 
+msgid "Выберите подкатегории"
+msgstr ""
+
 msgid "Выберите подкатегорию"
 msgstr ""
 
@@ -585,6 +588,9 @@ msgid "Выберите тип кнопки:"
 msgstr ""
 
 msgid "Выберите тип корректировки:"
+msgstr ""
+
+msgid "Выберите хотя бы одну подкатегорию."
 msgstr ""
 
 msgid "Выберите часовой пояс"
@@ -779,6 +785,9 @@ msgid "Изменение сохранено, но кэш прав обнови�
 msgstr ""
 
 msgid "Изменения вступят в силу после применения"
+msgstr ""
+
+msgid "Или отправьте прямую ссылку (http/https) на фото:"
 msgstr ""
 
 msgid "Инвойс истёк. Создайте новый."
@@ -1150,6 +1159,9 @@ msgstr ""
 msgid "Не удалось скачать файл из Telegram. Повторите ввод."
 msgstr ""
 
+msgid "Не удалось скачать файл по ссылке."
+msgstr ""
+
 msgid "Не удалось создать инвойс, попробуйте позже."
 msgstr ""
 
@@ -1407,6 +1419,9 @@ msgstr ""
 msgid "Нужно фото или видео."
 msgstr ""
 
+msgid "Нужно фото или ссылка."
+msgstr ""
+
 msgid "Нужно фото, видео, GIF или файл."
 msgstr ""
 
@@ -1631,6 +1646,9 @@ msgid "Платёж не найден."
 msgstr ""
 
 msgid "Повтор выполняется (или завис)"
+msgstr ""
+
+msgid "Поддерживаются только изображения (JPEG/PNG/WebP/GIF) и MP4."
 msgstr ""
 
 msgid "Подкатегории"
@@ -2144,6 +2162,9 @@ msgstr ""
 msgid "Роль: {name}"
 msgstr ""
 
+msgid "Сервер не ответил вовремя."
+msgstr ""
+
 msgid "Сервис-бот логов должен быть участником чата."
 msgstr ""
 
@@ -2283,6 +2304,15 @@ msgstr ""
 
 #, python-brace-format
 msgid "Срок: {when}"
+msgstr ""
+
+msgid "Ссылка ведёт на закрытый или недоступный адрес."
+msgstr ""
+
+msgid "Ссылка ведёт на недопустимый адрес (перенаправление)."
+msgstr ""
+
+msgid "Ссылка должна начинаться с http:// или https://."
 msgstr ""
 
 msgid "Статистика"
@@ -2554,7 +2584,13 @@ msgstr ""
 msgid "Файл больше 20 МБ — Bot API не отдаст его. Уменьшите файл."
 msgstr ""
 
+msgid "Файл не соответствует заявленному типу."
+msgstr ""
+
 msgid "Файл слишком большой (до 10 МБ)."
+msgstr ""
+
+msgid "Файл слишком большой (до 20 МБ)."
 msgstr ""
 
 msgid "Файл слишком большой (фото до 10 МБ)."
@@ -2580,6 +2616,9 @@ msgid "Формат: COIN NETWORK ADDRESS LABEL [TAG]"
 msgstr ""
 
 msgid "Формат: частота разброс (в минутах), например 60 10."
+msgstr ""
+
+msgid "Фото подкатегории"
 msgstr ""
 
 msgid "Хранилище недоступно. Повторите предпросмотр."
@@ -3101,6 +3140,9 @@ msgstr ""
 msgid "✅ {title} — {where}"
 msgstr ""
 
+msgid "✅ Выбрать все"
+msgstr ""
+
 msgid "✅ Вывести"
 msgstr ""
 
@@ -3228,6 +3270,9 @@ msgid "⬇️ Ниже"
 msgstr ""
 
 msgid "⬜ Без результата"
+msgstr ""
+
+msgid "⬜ Снять все"
 msgstr ""
 
 msgid "🆔 Store ID"
@@ -3399,6 +3444,9 @@ msgstr ""
 msgid "💸 Списать"
 msgstr ""
 
+msgid "💾 Подтвердить"
+msgstr ""
+
 msgid "💾 Сохранить"
 msgstr ""
 
@@ -3498,6 +3546,9 @@ msgstr ""
 msgid "📦 Позиция: {product}"
 msgstr ""
 
+msgid "📦 Разместить"
+msgstr ""
+
 #, python-brace-format
 msgid "📦 Роль: {title}"
 msgstr ""
@@ -3511,6 +3562,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "📨 Рассылка запущена: {title}"
+msgstr ""
+
+msgid "📷 Фото"
 msgstr ""
 
 msgid "🔁 Re-claim вывода"
@@ -3652,6 +3706,9 @@ msgid "🗄 В архив"
 msgstr ""
 
 msgid "🗑 Удалить"
+msgstr ""
+
+msgid "🗑 Удалить фото"
 msgstr ""
 
 msgid "🗑 Удалённые"

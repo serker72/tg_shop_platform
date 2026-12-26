@@ -70,6 +70,7 @@ from app.shared_kernel.domain.exceptions import (
 from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.domain.tenant import TenantScope
 from app.shared_kernel.infrastructure.base_repository import (
+    MAX_SCOPED_LIMIT,
     BaseRepository,
     ScopedPage,
 )
@@ -726,6 +727,164 @@ class CatalogService:
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         return await self.subcategories.list_for_tenant(self._scope(tenant_id))
 
+    async def list_subcategories_paged(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        query: str | None = None,
+        limit: int | None,
+        offset: int = 0,
+        exclude_product_id: UUID | None = None,
+    ) -> ScopedPage[Subcategory]:
+        """task-01g: server-side page of subcategories (the placement multiselect); the
+        already placed ones of ``exclude_product_id`` are excluded IN SQL, so the pages
+        stay dense (the lesson of task-01f: client paging is not enough under MAX_SCOPED_LIMIT)."""
+        await self._require(actor, tenant_id, PRODUCTS_VIEW)
+        scope = self._scope(tenant_id)
+        if limit is None:
+            page = await self.subcategories.list_for_tenant(scope)
+            if not query and exclude_product_id is None:
+                return page
+            return await self.subcategories.search_for_tenant(
+                scope,
+                query=query,
+                limit=MAX_SCOPED_LIMIT,
+                offset=0,
+                exclude_product_id=exclude_product_id,
+            )
+        return await self.subcategories.search_for_tenant(
+            scope, query=query, limit=limit, offset=offset, exclude_product_id=exclude_product_id
+        )
+
+    # --- task-01g: media of a subcategory (key only, like products.media) --------------------
+
+    async def set_subcategory_media(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        subcategory_id: UUID,
+        *,
+        data: bytes,
+        extension: str,
+    ) -> Subcategory:
+        """Store the card photo of a subcategory (task-01g) - the same path as
+        ``set_product_media``: the object is saved to the storage BEFORE the transaction (the
+        DB never references a missing object), a failed transaction deletes the fresh
+        object, a successful one deletes the previous photo best-effort. Right:
+        ``products.edit`` (server-side)."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        subcategory = await self._entity(
+            self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+        )
+        old_key = (subcategory.media or {}).get("card_photo")
+        key = f"catalog/subcategories/{tenant_id}/{uuid4().hex}.{extension}"
+        await self.storage.save(key, data)
+        try:
+            async with self._transaction():
+                subcategory.media = {"card_photo": key}
+                await self.session.flush()
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "subcategory",
+                    subcategory.id,
+                    {"media": key},
+                )
+        except Exception:
+            with suppress(Exception):
+                await self.storage.delete(key)
+            raise
+        if old_key and old_key != key and old_key.startswith("catalog/"):
+            with suppress(Exception):
+                await self.storage.delete(old_key)
+        return subcategory
+
+    async def clear_subcategory_media(
+        self, actor: int, tenant_id: UUID, subcategory_id: UUID
+    ) -> Subcategory:
+        """Drop the card photo reference; the object is deleted best-effort."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        subcategory = await self._entity(
+            self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+        )
+        old_key = (subcategory.media or {}).get("card_photo")
+        async with self._transaction():
+            subcategory.media = {}
+            await self.session.flush()
+            await self._audit(
+                actor,
+                tenant_id,
+                "product_change",
+                "subcategory",
+                subcategory.id,
+                {"media": None},
+            )
+        if old_key and old_key.startswith("catalog/"):
+            with suppress(Exception):
+                await self.storage.delete(old_key)
+        return subcategory
+
+    async def add_placements(
+        self, actor: int, tenant_id: UUID, product_id: UUID, subcategory_ids: Sequence[UUID]
+    ) -> list[ProductPlacement]:
+        """task-01g: place the product into several subcategories atomically - all or nothing.
+
+        Duplicates and already existing links are skipped (UNIQUE ``product_id,subcategory_id``
+        is never violated); a foreign or missing subcategory raises ``subcategory_not_found``
+        and the whole batch is rolled back. Audit: ONE ``catalog_change`` with ``count``."""
+        await self._require(actor, tenant_id, PRODUCTS_EDIT, write=True)
+        product = await self._entity(self.products, tenant_id, product_id, "product_not_found")
+        wanted = list(dict.fromkeys(subcategory_ids))
+        created: list[ProductPlacement] = []
+        async with self._transaction():
+            existing = set(
+                (
+                    await self.session.execute(
+                        select(ProductPlacement.subcategory_id).where(
+                            ProductPlacement.product_id == product.id,
+                            ProductPlacement.is_deleted.is_(False),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for subcategory_id in wanted:
+                subcategory = await self._entity(
+                    self.subcategories, tenant_id, subcategory_id, "subcategory_not_found"
+                )
+                if subcategory.id in existing:
+                    continue
+                # the same placement factory as ``create_placement`` (sort_order, restore)
+                placement = await self._place(
+                    actor,
+                    tenant_id,
+                    product,
+                    subcategory.id,
+                    overrides={},
+                    description_i18n=None,
+                    log=False,
+                )
+                if placement is not None:
+                    created.append(placement)
+            await self.session.flush()
+            if created:
+                count = len(created)
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product",
+                    product.id,
+                    {"placements_added": count},
+                    log_action="add_placements",
+                )
+        return created
+
+    # --- task-01g: media of a subcategory (key only, like products.media) --------------------
+
     async def list_deleted_subcategories(
         self, actor: int, tenant_id: UUID
     ) -> ScopedPage[Subcategory]:
@@ -1283,6 +1442,7 @@ class CatalogService:
         overrides: dict[str, Any],
         description_i18n: dict[str, str] | None,
         log_bulk: bool = False,
+        log: bool = True,
     ) -> ProductPlacement | None:
         """Create or restore one placement; ``None`` when a live pair already exists.
 
@@ -1305,15 +1465,17 @@ class CatalogService:
                 setattr(existing, field, value)
             existing.description_override_i18n = description_i18n
             await self.session.flush()
-            await self._audit(
-                actor,
-                tenant_id,
-                "product_change",
-                "product_placement",
-                existing.id,
-                {"restored": True, "subcategory_id": str(subcategory_id)},
-                log_action=_LOG_BULK_COPY if log_bulk else None,
-            )
+
+            if log:
+                await self._audit(
+                    actor,
+                    tenant_id,
+                    "product_change",
+                    "product_placement",
+                    existing.id,
+                    {"restored": True, "subcategory_id": str(subcategory_id)},
+                    log_action=_LOG_BULK_COPY if log_bulk else None,
+                )
             return existing
         placement = await self.placements.create(
             ProductPlacement(

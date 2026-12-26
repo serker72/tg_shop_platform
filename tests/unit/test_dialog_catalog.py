@@ -17,7 +17,7 @@ import pytest
 
 from app.modules.catalog.service import PlacementCopyResult
 from app.modules.iam.snapshot import PermissionSnapshot
-from app.shared_kernel.domain.exceptions import EntityNotFoundError, ValidationError
+from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError, ValidationError
 from tests.unit._master_bot_env import Env, _tenant
 
 pytestmark = pytest.mark.req("R-III.1")
@@ -42,6 +42,7 @@ def _row(tenant_id: UUID, **kw: Any) -> SimpleNamespace:
         "is_active": True,
         "is_deleted": False,
         "name_i18n": {"ru": "Имя"},
+        "media": {},
     }
     base.update(kw)
     return SimpleNamespace(**base)
@@ -135,6 +136,65 @@ class FakeCatalog:
         self._check(tenant_id)
         rows = [p for p in self.placements.values() if p.product_id == product_id]
         return SimpleNamespace(rows=rows, truncated=False)
+
+    async def list_subcategories_paged(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        exclude_product_id: UUID | None = None,
+    ) -> SimpleNamespace:
+        """task-01g: server-side page of subcategories; placed ones of a product excluded."""
+        self._check(tenant_id)
+        rows = sorted(self.subcategories.values(), key=lambda s: s.name_i18n["ru"])
+        if exclude_product_id is not None:
+            placed = {sc for p, sc in self.placements.values() if False} if False else set()
+            placed = {
+                pl.subcategory_id
+                for pl in getattr(self, "placement_links", [])
+                if pl.product_id == exclude_product_id
+            }
+            rows = [s for s in rows if s.id not in placed]
+        if limit is None:
+            return SimpleNamespace(rows=rows, truncated=False, limit=0)
+        window = rows[offset : offset + limit]
+        return SimpleNamespace(rows=window, truncated=len(rows) > offset + limit, limit=limit)
+
+    async def set_subcategory_media(
+        self,
+        actor: int,
+        tenant_id: UUID,
+        subcategory_id: UUID,
+        *,
+        data: bytes,
+        extension: str = "jpg",
+    ) -> SimpleNamespace:
+        """task-01g: the service saves the object; the DB keeps the key only."""
+        self._check(tenant_id)
+        key = f"catalog/subcategories/{tenant_id}/{uuid4().hex}.{extension}"
+        self.subcategories[subcategory_id].media = {"card_photo": key}
+        return self.subcategories[subcategory_id]
+
+    async def clear_subcategory_media(
+        self, actor: int, tenant_id: UUID, subcategory_id: UUID
+    ) -> SimpleNamespace:
+        self._check(tenant_id)
+        self.subcategories[subcategory_id].media = {}
+        return self.subcategories[subcategory_id]
+
+    async def add_placements(
+        self, actor: int, tenant_id: UUID, product_id: UUID, subcategory_ids: list[UUID]
+    ) -> list[SimpleNamespace]:
+        self._check(tenant_id)
+        if any(sc not in self.subcategories for sc in subcategory_ids):
+            raise DomainError("Subcategory not found", code="subcategory_not_found")
+        out = []
+        for sc in dict.fromkeys(subcategory_ids):
+            out.append(SimpleNamespace(product_id=product_id, subcategory_id=sc))
+        return out
 
     async def list_categories(
         self, actor: int, tenant_id: UUID, *, section_id: UUID | None = None

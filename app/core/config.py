@@ -152,6 +152,21 @@ class RabbitMQSettings(BaseSettings):
         return value
 
 
+class MediaFetchSettings(BaseSettings):
+    """Direct-URL media download limits of the Master Bot (task-01g, ``MEDIA_*`` env variables)."""
+
+    model_config = _base_config("MEDIA_")
+
+    #: Total timeout of one download (seconds).
+    timeout: float = 10.0
+    #: Maximum size of a downloaded file (bytes).
+    max_bytes: int = 20 * 1024 * 1024
+    #: Maximum number of followed redirects.
+    max_redirects: int = 3
+    #: Total budget of one download, all hops + body (seconds); ``MEDIA_TOTAL_TIMEOUT``.
+    total_timeout: float = 20.0
+
+
 class MinioSettings(BaseSettings):
     """MinIO object storage settings (``MINIO_*`` env variables)."""
 
@@ -657,6 +672,7 @@ class Settings(BaseSettings):
     redis: RedisSettings = Field(default_factory=RedisSettings)
     rabbitmq: RabbitMQSettings = Field(default_factory=RabbitMQSettings)
     minio: MinioSettings = Field(default_factory=MinioSettings)
+    media: MediaFetchSettings = Field(default_factory=MediaFetchSettings)
     encryption: EncryptionSettings = Field(default_factory=EncryptionSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
     logs: LogsSettings = Field(default_factory=LogsSettings)

@@ -351,3 +351,17 @@ async def mutate[S, T](
     if popup:
         await answer_alert(manager, notice, alert=False)
     return Outcome(ok=True, value=result)
+
+
+def media_error_text(code: str | None) -> str:
+    """Human text for a ``MediaError`` code of the URL media download (task-01g)."""
+    return {
+        "media_url_scheme": _("Ссылка должна начинаться с http:// или https://."),
+        "media_url_forbidden": _("Ссылка ведёт на закрытый или недоступный адрес."),
+        "media_url_redirect": _("Ссылка ведёт на недопустимый адрес (перенаправление)."),
+        "media_timeout": _("Сервер не ответил вовремя."),
+        "media_too_large": _("Файл слишком большой (до 20 МБ)."),
+        "media_content_type": _("Поддерживаются только изображения (JPEG/PNG/WebP/GIF) и MP4."),
+        "media_magic": _("Файл не соответствует заявленному типу."),
+        "media_unreachable": _("Не удалось скачать файл по ссылке."),
+    }.get(code or "", _("Не удалось скачать файл по ссылке."))

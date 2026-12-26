@@ -20,6 +20,10 @@ class CatalogSG(StatesGroup):
     subcategories = State()
     subcategory_form = State()
     subcategory_card = State()
+    #: task-01g: the card photo of a subcategory (Telegram photo or a direct URL).
+    subcategory_media = State()
+    #: task-01g: multiselect of subcategories for a new placement (atomic batch).
+    placement_subcategories = State()
     products = State()
     #: task-01b: окно сортировки «↕️ Порядок» списка позиций (batch, черновик в dialog_data).
     products_sort = State()
