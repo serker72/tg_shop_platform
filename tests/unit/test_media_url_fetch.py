@@ -26,6 +26,16 @@ from app.shared_kernel.domain.media_fetch import (
     validate_media_url,
 )
 
+#: Any host resolves to this PUBLIC address unless a test passes its own resolver - the
+#: tests must never depend on the real DNS (a search-domain of the host may resolve an
+#: arbitrary name such as ``x`` to a private address -> the SSRF filter fires before the
+#: scheme check and the expected error code differs).
+_PUBLIC_IP = "93.184.216.34"
+
+
+async def _public_resolver(host: str) -> list[str]:
+    return [_PUBLIC_IP]
+
 
 def _fetcher(result: Any = None, *, error: Exception | None = None, **kw: Any) -> MediaFetcher:
     calls: list[str] = []
@@ -36,6 +46,7 @@ def _fetcher(result: Any = None, *, error: Exception | None = None, **kw: Any) -
             raise error
         return result
 
+    kw.setdefault("resolver", _public_resolver)
     fetcher = MediaFetcher(fetch_url, timeout=5, max_bytes=1024, **kw)
     fetcher.calls = calls  # type: ignore[attr-defined]
     return fetcher

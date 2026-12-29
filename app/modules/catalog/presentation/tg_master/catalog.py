@@ -39,7 +39,7 @@ from aiogram_dialog.widgets.kbd import (
     Select,
     SwitchTo,
 )
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Const, Format
 
 from app.core.i18n import gettext as _
 from app.modules.catalog.presentation.tg_master.common import (
@@ -58,7 +58,7 @@ from app.modules.catalog.service import (
 from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.permissions import PRODUCTS_DELETE, PRODUCTS_EDIT
 from app.modules.iam.presentation.tg_master.common import parse_uuid, snapshot_of
-from app.shared_kernel.domain.exceptions import DomainError, ValidationError
+from app.shared_kernel.domain.exceptions import DomainError, PermissionDeniedError, ValidationError
 from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.domain.media_fetch import (
     CARD_PHOTO_CONTENT_TYPES,
@@ -68,11 +68,22 @@ from app.shared_kernel.domain.media_fetch import (
 )
 from app.shared_kernel.infrastructure.base_repository import MAX_SCOPED_LIMIT
 from app.shared_kernel.presentation.pager import PagerScrollingGroup
+from app.shared_kernel.presentation.tg.pagination import (
+    clamp_page,
+    has_next,
+    has_prev,
+    make_page_handler,
+    page_nav_row,
+    page_slice,
+    records_info,
+    total_pages,
+)
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     answer_alert,
     compose,
     compose_heading,
+    denied_text,
     error_text,
     media_error_text,
     mutate,
@@ -672,14 +683,7 @@ async def category_move_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
         # every Format()/when() key of the window must exist in EVERY branch (KeyError otherwise)
         return {
             **_denied(manager),
-            "search_hint": "",
-            "can_clear": False,
-            "btn_search_clear": "",
-            "page_info": "",
-            "can_prev": False,
-            "can_next": False,
-            "btn_prev": "",
-            "btn_next": "",
+            **_category_move_denied_extra(),
         }
     items = [
         (
@@ -691,16 +695,19 @@ async def category_move_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
     extra: tuple[str, ...] = ()
     if query and not items and page_no == 0:
         extra = (_("Ничего не найдено."),)
-    total_from = page_no * PAGE_HEIGHT + 1
     return {
         "text": compose_heading(manager, _("Выберите раздел"), *extra),
         "items": items,
         "query": query or "",
         "can_clear": bool(query),
-        "can_prev": page_no > 0,
+        # task-01i: shared pagination helpers (ids/keys/texts unchanged; the section
+        # list is server-paged with ``truncated`` only - no total, so the line keeps
+        # the task-01f format «Записи N–M»)
+        "can_prev": has_prev(page_no),
         "can_next": page.truncated,
         "page_info": _("Записи {first}–{last}").format(
-            first=total_from, last=total_from + len(items) - 1
+            first=page_no * PAGE_HEIGHT + 1,
+            last=page_no * PAGE_HEIGHT + len(items),
         ),
         "btn_prev": _("⬅️ Назад"),
         "btn_next": _("➡️ Далее"),
@@ -714,11 +721,24 @@ async def category_move_getter(dialog_manager: DialogManager, **kwargs: Any) -> 
 async def on_category_move_page(
     callback: CallbackQuery, button: Button, manager: DialogManager
 ) -> None:
-    """task-01f: «⬅️ Назад»/「➡️ Далее」 step the server-side page; the query is kept."""
-    delta = -1 if str(callback.data).startswith("cm_prev") else 1
-    page_no = max(0, int(manager.dialog_data.get(CATEGORY_MOVE_PAGE_KEY) or 0) + delta)
-    manager.dialog_data[CATEGORY_MOVE_PAGE_KEY] = page_no
+    """task-01f/01i: «⬅️ Назад»/「➡️ Далее» step the server-side page; the query is kept."""
+    step = -1 if str(callback.data or "").startswith("cm_prev") else 1
+    await make_page_handler(CATEGORY_MOVE_PAGE_KEY, step=step)(callback, button, manager)
     await manager.switch_to(CatalogSG.category_move)
+
+
+def _category_move_denied_extra() -> dict[str, Any]:
+    """Keys of the ``category_move`` window absent from ``_denied()`` (KeyError guard)."""
+    return {
+        "search_hint": "",
+        "can_clear": False,
+        "btn_search_clear": "",
+        "page_info": "",
+        "can_prev": False,
+        "can_next": False,
+        "btn_prev": "",
+        "btn_next": "",
+    }
 
 
 async def on_category_move(
@@ -2431,22 +2451,29 @@ async def on_open_bulk(callback: CallbackQuery, button: Button, manager: DialogM
 
 # --- products sort (task-01b п.2): «↕️ Порядок» --------------------------------------------
 #
-# Variant 1: the sort window lists the positions (ONE ``Select`` per row, paged by
-# ``PAGE_HEIGHT``); a row opens the item card where ``⬆️``/``⬇️`` move it inside the draft
-# (``dialog_data["sort_order_draft"]`` - hex ids, shared by all pages). Nothing is written
-# until «💾 Сохранить» (ONE ``reorder_products`` batch).
+# task-01i: «↕️ Порядок» - ONE window. Every row is ``N · name`` | ⬆️ | ⬇️ (three
+# ``Select`` widgets over the same items); the order is edited in a draft
+# (``dialog_data["sort_order_draft"]`` - hex ids, shared by all pages), the page is
+# switched manually (``dialog_data["sort_page"]``, shared pagination helpers). Nothing
+# is written until «💾 Сохранить» (ONE ``reorder_products`` batch).
 
-#: Draft of the list order (hex ids, shared by all pages of the sort windows).
+#: Draft of the list order (hex ids, shared by all pages of the sort window).
 SORT_DRAFT_KEY = "sort_order_draft"
-#: Hex id of the element whose card is open (``products_sort_item``).
-SORT_ITEM_KEY = "sort_item"
+#: 0-based page of the sort window.
+SORT_PAGE_KEY = "sort_page"
+#: Texts of the row buttons (``Const`` would hide them from gettext; the getter supplies them).
+SORT_UP_TEXT = "⬆️"
+SORT_DOWN_TEXT = "⬇️"
 
 
 async def _sort_products(
     manager: DialogManager,
 ) -> tuple[list[str], dict[str, Any], str, bool]:
     """Ordered draft, the products known to it (``{hex: product}``), the shop language and
-    the truncation flag of the list (``MAX_SCOPED_LIMIT`` - review F6)."""
+    the truncation flag of the list (``MAX_SCOPED_LIMIT`` - review F6).
+
+    The draft is pruned in place to the positions that still exist, so the swap indices
+    and the automatic page switch are computed over the live list (review A3)."""
     service = await _service(manager)
     tenant_id = _tenant(manager)
     lang = await service.shop_language(actor_id(manager), tenant_id)
@@ -2455,108 +2482,212 @@ async def _sort_products(
     draft = manager.dialog_data.get(SORT_DRAFT_KEY)
     if draft is None:
         draft = list(known)
-        manager.dialog_data[SORT_DRAFT_KEY] = draft
+    else:
+        draft[:] = [h for h in draft if h in known]
+    manager.dialog_data[SORT_DRAFT_KEY] = draft
     return draft, known, lang, page.truncated
 
 
-def _sort_position(draft: list[str], hex_id: str) -> tuple[int, int]:
-    """1-based position of ``hex_id`` in the draft and the draft length (0 when absent)."""
-    if hex_id in draft:
-        return draft.index(hex_id) + 1, len(draft)
-    return 0, len(draft)
+async def _known_sort_hexes(manager: DialogManager) -> set[str]:
+    """Hex ids of the positions that still exist (``list_products`` of the current tenant)."""
+    try:
+        service = await _service(manager)
+        page = await service.list_products(actor_id(manager), _tenant(manager))
+    except DomainError:
+        return set()
+    return {p.id.hex for p in page.rows}
+
+
+def _sort_page(manager: DialogManager, total: int) -> int:
+    """Current sort page clamped into the list (every render, after a stale jump)."""
+    page_no = clamp_page(
+        int(manager.dialog_data.get(SORT_PAGE_KEY) or 0), total_pages(total, PAGE_HEIGHT)
+    )
+    manager.dialog_data[SORT_PAGE_KEY] = page_no
+    return page_no
+
+
+def _sort_denied_extra() -> dict[str, Any]:
+    """Keys of the ``products_sort`` window absent from ``_denied()`` - EVERY key the
+    window resolves (``Format``/``when``/``items=``) must be here: aiogram-dialog raises
+    ``KeyError`` on a missing one (review A1)."""
+    return {
+        "items": [],
+        "items_up": [],
+        "items_down": [],
+        "page_info": "",
+        "can_prev": False,
+        "can_next": False,
+        "btn_prev": "",
+        "btn_next": "",
+        "btn_save": "",
+        "can_save": False,
+    }
+
+
+def _can_sort(manager: DialogManager) -> bool:
+    """Right to edit the order (``products.edit``) - both the entry button and the
+    server side of the sort window (review B2)."""
+    return snapshot_of(manager).decide(PRODUCTS_EDIT, _tenant(manager)).allowed
 
 
 async def products_sort_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     try:
+        if not _can_sort(manager):
+            raise PermissionDeniedError()
         draft, known, lang, truncated = await _sort_products(manager)
     except DomainError:
-        return _denied(manager, can_add=False)
+        return {**_denied(manager, can_add=False), **_sort_denied_extra()}
     extra = (_("Показаны первые 100 записей."),) if truncated else ()
     if truncated:
         extra = (*extra, _("Порядок можно сохранить только для полного списка."))
+    live = draft
+    page_no = _sort_page(manager, len(live))
+    rows = page_slice(live, page_no, PAGE_HEIGHT)
+    first_index = page_no * PAGE_HEIGHT
+    # (hex id, row text) - the row buttons are plain ``Const`` texts
+    items: list[tuple[str, str]] = [
+        (h, f"{first_index + offset + 1} · {short(get_localized(known[h].name_i18n, lang, lang))}")
+        for offset, h in enumerate(rows)
+    ]
     return {
         "text": compose_heading(manager, _("Порядок позиций"), *extra),
-        "items": [
-            (h, f"{i} · {short(get_localized(known[h].name_i18n, lang, lang))}")
-            for i, h in enumerate(draft, 1)
-            if h in known
-        ],
+        # the grid stays aligned: all three widgets render the same rows; an edge
+        # button (first row ⬆️ / last row ⬇️) is a no-op in the handler
+        "items": items,
+        "items_up": items,
+        "items_down": items,
         # review F6/F7: no save for a truncated or empty draft
-        "can_save": bool(draft) and not truncated,
+        "can_save": bool(live) and not truncated,
         "btn_save": _("💾 Сохранить"),
+        "page_info": records_info(page_no, len(live), PAGE_HEIGHT, total_is_exact=not truncated),
+        "can_prev": has_prev(page_no),
+        "can_next": has_next(page_no, total_pages(len(live), PAGE_HEIGHT)),
+        "btn_prev": _("⬅️ Назад"),
+        "btn_next": _("➡️ Далее"),
         **nav_texts(),
     }
 
 
 async def on_open_sort(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if not _can_sort(manager):
+        await notice_and_alert(manager, denied_text())
+        return
     manager.dialog_data.pop(SORT_DRAFT_KEY, None)
-    manager.dialog_data.pop(SORT_ITEM_KEY, None)
+    manager.dialog_data[SORT_PAGE_KEY] = 0
     await manager.switch_to(CatalogSG.products_sort)
 
 
-async def products_sort_item_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
-    manager = dialog_manager
-    try:
-        draft, known, lang, _truncated = await _sort_products(manager)
-    except DomainError:
-        return _denied(manager, can_edit=False)
-    hex_id = str(manager.dialog_data.get(SORT_ITEM_KEY) or "")
-    product = known.get(hex_id)
-    if product is None:
-        return {**_denied(manager, can_edit=False), **nav_texts()}
-    position, total = _sort_position(draft, hex_id)
-    name = get_localized(product.name_i18n, lang, lang)
-    lines = [
-        _("Позиция {position} из {total}").format(position=position, total=total),
-        name,
-    ]
-    return {
-        "text": compose_heading(manager, _("Порядок позиций"), *lines),
-        "btn_up": _("⬆️ Выше"),
-        "btn_down": _("⬇️ Ниже"),
-        "can_move": True,
-        **nav_texts(),
-    }
+def _sort_rows_widget() -> Any:
+    """Rows of the sort window: ``N · name`` | ⬆️ | ⬇️ - one keyboard row per position.
+
+    aiogram-dialog renders a ``Select`` as ``<id>:<item_id>``; three ``Select`` widgets
+    over the SAME ``items`` inside one ``Row`` give a grid row per position. The edge
+    buttons (``⬆️`` of the first row, ``⬇️`` of the last) stay for an even grid and are
+    a no-op in :func:`_on_sort_move`. No pager: the window pages manually.
+    """
+    return Row(
+        Select(
+            Format("{item[1]}"),
+            id="prod_sort_item",
+            item_id_getter=itemgetter(0),
+            items="items",
+            on_click=_noop_sort_click,
+        ),
+        Select(
+            Const(SORT_UP_TEXT),
+            id="prod_sort_up",
+            item_id_getter=itemgetter(0),
+            items="items_up",
+            on_click=on_sort_up,
+        ),
+        Select(
+            Const(SORT_DOWN_TEXT),
+            id="prod_sort_down",
+            item_id_getter=itemgetter(0),
+            items="items_down",
+            on_click=on_sort_down,
+        ),
+    )
 
 
-async def on_sort_item_click(
-    callback: CallbackQuery, widget: Any, manager: DialogManager, item: str | None = None
+async def _noop_sort_click(
+    callback: CallbackQuery,
+    widget: Any,
+    manager: DialogManager,
+    item: str | None = None,
 ) -> None:
-    try:
-        hex_id = _item_uuid(_pick_item(item, callback)).hex
-    except DomainError:
-        await notice_and_alert(manager, _("Позиция не найдена."))
-        return
-    manager.dialog_data[SORT_ITEM_KEY] = hex_id
-    await manager.switch_to(CatalogSG.products_sort_item)
+    """The row label: a click on it only acknowledges the callback (review A8)."""
+    with suppress(TelegramAPIError):
+        await callback.answer()
 
 
 async def _on_sort_move(
-    callback: CallbackQuery, widget: Any, manager: DialogManager, *, up: bool
+    callback: CallbackQuery,
+    widget: Any,
+    manager: DialogManager,
+    item: str | None,
+    *,
+    up: bool,
 ) -> None:
+    """Swap the row with its neighbour in the draft; the window follows it across the
+    page boundary (``sort_page``). An unknown hex (forged callback) and the edges of the
+    list change nothing. Nothing is written to the DB."""
+    hex_id = str(item or "")
     draft = list(manager.dialog_data.get(SORT_DRAFT_KEY) or [])
-    hex_id = str(manager.dialog_data.get(SORT_ITEM_KEY) or "")
+    # review A3: positions deleted since the window was opened do not take part in the
+    # swap (they are pruned in place, the indices stay those of the live list)
+    draft[:] = [h for h in draft if h in await _known_sort_hexes(manager)]
     if hex_id not in draft:
         return
     index = draft.index(hex_id)
     target = index - 1 if up else index + 1
-    if 0 <= target < len(draft):
-        draft[index], draft[target] = draft[target], draft[index]
-        manager.dialog_data[SORT_DRAFT_KEY] = draft
-    # The card stays open and shows the (new) position; nothing is written to the DB.
+    if not 0 <= target < len(draft):
+        with suppress(TelegramAPIError):
+            await callback.answer()
+        return
+    draft[index], draft[target] = draft[target], draft[index]
+    manager.dialog_data[SORT_DRAFT_KEY] = draft
+    manager.dialog_data[SORT_PAGE_KEY] = target // PAGE_HEIGHT
     manager.show_mode = ShowMode.EDIT
 
 
-async def on_sort_up(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    await _on_sort_move(callback, button, manager, up=True)
+async def on_sort_up(
+    callback: CallbackQuery,
+    widget: Any,
+    manager: DialogManager,
+    item: str | None = None,
+) -> None:
+    await _on_sort_move(callback, widget, manager, item, up=True)
 
 
-async def on_sort_down(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
-    await _on_sort_move(callback, button, manager, up=False)
+async def on_sort_down(
+    callback: CallbackQuery,
+    widget: Any,
+    manager: DialogManager,
+    item: str | None = None,
+) -> None:
+    await _on_sort_move(callback, widget, manager, item, up=False)
+
+
+async def on_sort_prev(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _sort_prev(callback, button, manager)
+
+
+async def on_sort_next(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _sort_next(callback, button, manager)
+
+
+#: Named page handlers (review A5): built once, not on every click.
+_sort_prev = make_page_handler(SORT_PAGE_KEY, step=-1)
+_sort_next = make_page_handler(SORT_PAGE_KEY, step=1)
 
 
 async def on_sort_save(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    if not _can_sort(manager):
+        await notice_and_alert(manager, denied_text())
+        return
     try:
         tenant_id = _tenant(manager)
         _draft, known, _lang, truncated = await _sort_products(manager)
@@ -2570,6 +2701,7 @@ async def on_sort_save(callback: CallbackQuery, button: Button, manager: DialogM
     draft = [h for h in (manager.dialog_data.get(SORT_DRAFT_KEY) or []) if h in known]
     if not draft:
         manager.dialog_data.pop(SORT_DRAFT_KEY, None)
+        manager.dialog_data.pop(SORT_PAGE_KEY, None)
         await notice_and_alert(manager, _("Позиций пока нет."))
         return
     outcome = await mutate(
@@ -2579,7 +2711,7 @@ async def on_sort_save(callback: CallbackQuery, button: Button, manager: DialogM
     )
     if outcome.ok:
         manager.dialog_data.pop(SORT_DRAFT_KEY, None)
-        manager.dialog_data.pop(SORT_ITEM_KEY, None)
+        manager.dialog_data.pop(SORT_PAGE_KEY, None)
         await manager.switch_to(CatalogSG.products)
 
 
@@ -2989,20 +3121,8 @@ def catalog_dialog() -> Dialog:
             Format("{search_hint}"),
             Format("{page_info}"),
             _static_list_widget("cm_pick", on_category_move),
-            Row(
-                Button(
-                    Format("{btn_prev}"),
-                    id="cm_prev",
-                    on_click=on_category_move_page,
-                    when="can_prev",
-                ),
-                Button(
-                    Format("{btn_next}"),
-                    id="cm_next",
-                    on_click=on_category_move_page,
-                    when="can_next",
-                ),
-            ),
+            # task-01i: shared prev/next row (ids cm_prev/cm_next unchanged)
+            page_nav_row("cm", on_prev=on_category_move_page, on_next=on_category_move_page),
             TextInput(
                 id="cm_search",
                 type_factory=str,
@@ -3153,11 +3273,14 @@ def catalog_dialog() -> Dialog:
             parse_mode=ParseMode.HTML,
             getter=products_getter,
         ),
-        # task-01b п.2: «↕️ Порядок» - the list order is edited in a draft (dialog_data) and
-        # saved with ONE batch call; a row opens the item card (⬆️/⬇️ move it inside the draft).
+        # task-01i: «↕️ Порядок» in ONE window - the list order is edited in a draft
+        # (dialog_data) and saved with ONE batch call; ⬆️/⬇️ sit in the row, the page
+        # is switched manually (shared pagination helpers).
         Window(
             Format("{shop_heading}{product_heading}{text}"),
-            _list_widget("prod_sort_item", on_sort_item_click),
+            Format("{page_info}"),
+            _sort_rows_widget(),
+            page_nav_row("ps", on_prev=on_sort_prev, on_next=on_sort_next),
             Row(
                 Button(
                     Format("{btn_save}"),
@@ -3170,22 +3293,6 @@ def catalog_dialog() -> Dialog:
             state=CatalogSG.products_sort,
             parse_mode=ParseMode.HTML,
             getter=products_sort_getter,
-        ),
-        Window(
-            Format("{shop_heading}{product_heading}{text}"),
-            Row(
-                Button(Format("{btn_up}"), id="prod_sort_up", on_click=on_sort_up, when="can_move"),
-                Button(
-                    Format("{btn_down}"),
-                    id="prod_sort_down",
-                    on_click=on_sort_down,
-                    when="can_move",
-                ),
-            ),
-            nav_menu_row(_back(CatalogSG.products_sort, "prod_sort_item_back")),
-            state=CatalogSG.products_sort_item,
-            parse_mode=ParseMode.HTML,
-            getter=products_sort_item_getter,
         ),
         *_deleted_windows(),
         Window(

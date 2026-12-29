@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 20:24+0300\n"
+"POT-Creation-Date: 2026-12-29 12:09+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -803,6 +803,10 @@ msgstr "Замена по обращению"
 #, python-brace-format
 msgid "Записи {first}–{last}"
 msgstr "Записи {first}–{last}"
+
+#, python-brace-format
+msgid "Записи {first}–{last} из {total}"
+msgstr "Записи {first}–{last} из {total}"
 
 msgid "Заполните api_id и api_hash."
 msgstr "Заполните api_id и api_hash."
@@ -1850,10 +1854,6 @@ msgstr "Позиций пока нет."
 
 msgid "Позиция"
 msgstr "Позиция"
-
-#, python-brace-format
-msgid "Позиция {position} из {total}"
-msgstr "Позиция {position} из {total}"
 
 msgid "Позиция не найдена."
 msgstr "Позиция не найдена."
@@ -3413,12 +3413,6 @@ msgstr "➡️ Далее"
 msgid "⬅️ Назад"
 msgstr "⬅️ Назад"
 
-msgid "⬆️ Выше"
-msgstr "⬆️ Выше"
-
-msgid "⬇️ Ниже"
-msgstr "⬇️ Ниже"
-
 msgid "⬜ Без результата"
 msgstr "⬜ Без результата"
 
@@ -3917,22 +3911,4 @@ msgstr "🧹 Очистить"
 
 msgid "🧹 Сбросить"
 msgstr "🧹 Сбросить"
-
-#~ msgid "Каталог магазина"
-#~ msgstr "Каталог магазина"
-
-#~ msgid "Очередь одобрения"
-#~ msgstr "Очередь одобрения"
-
-#~ msgid "📁 Подкатегории"
-#~ msgstr "📁 Подкатегории"
-
-#~ msgid "📦 Позиции"
-#~ msgstr "📦 Позиции"
-
-#~ msgid "🗂 Разделы"
-#~ msgstr "🗂 Разделы"
-
-#~ msgid "🛍 Каталог"
-#~ msgstr "🛍 Каталог"
 

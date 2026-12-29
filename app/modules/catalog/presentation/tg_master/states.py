@@ -25,10 +25,9 @@ class CatalogSG(StatesGroup):
     #: task-01g: multiselect of subcategories for a new placement (atomic batch).
     placement_subcategories = State()
     products = State()
-    #: task-01b: окно сортировки «↕️ Порядок» списка позиций (batch, черновик в dialog_data).
+    #: task-01i: окно сортировки «↕️ Порядок» списка позиций - одно окно (строки с
+    #: ⬆️/⬇️, ручная пагинация, черновик в dialog_data, один batch на «Сохранить»).
     products_sort = State()
-    #: task-01b: the card of one position of the sort window (⬆️/⬇️ move it in the draft).
-    products_sort_item = State()
     product_name = State()
     product_create_prices = State()
     product_card = State()

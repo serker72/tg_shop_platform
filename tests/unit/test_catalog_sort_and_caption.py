@@ -26,13 +26,17 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
+from app.modules.catalog.presentation.tg_master import catalog as catalog_ui
 from app.modules.catalog.presentation.tg_master.catalog import PAGE_HEIGHT
+from app.shared_kernel.domain.exceptions import DomainError
 from tests.unit._master_bot_env import Env, _tenant
 from tests.unit.test_dialog_catalog import FakeCatalog, _product, _row, _snapshot
 from tests.unit.test_dialog_items import (
@@ -57,6 +61,16 @@ class SortCatalog(FakeCatalog):
     def __init__(self, tenant_id: Any) -> None:
         super().__init__(tenant_id)
         self.reorders: list[list[Any]] = []
+        #: a DomainError raised by ``list_products`` (the denied branch of the sort window)
+        self.error: DomainError | None = None
+        #: the list is capped by ``MAX_SCOPED_LIMIT`` (``truncated=True``)
+        self.truncate_products = False
+
+    async def list_products(self, actor: int, tenant_id: UUID) -> SimpleNamespace:
+        self._check(tenant_id)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(rows=list(self.products.values()), truncated=self.truncate_products)
 
     async def reorder_products(self, actor: int, tenant_id: Any, product_ids: Any) -> None:
         self._check(tenant_id)
@@ -99,7 +113,9 @@ async def _open_sort(env: Env, tenant: Any) -> None:
     await env.press(".*Порядок.*", regex=True)
 
 
-# --- п. 2: сортировка «↕️ Порядок» (вариант 1: строка -> карточка элемента, ⬆️/⬇️ в карточке) --
+# --- п. 1–2: сортировка «↕️ Порядок» в одном окне (task-01i: ⬆️/⬇️ прямо в строке) --
+
+SORT_PAGE_KEY = "sort_page"
 
 
 def _sort_names(env: Env) -> list[str]:
@@ -112,21 +128,25 @@ def _sort_names(env: Env) -> list[str]:
     return names
 
 
-async def _open_item(env: Env, item: Any) -> None:
-    """Open the sort card of ``item`` (its row in the sort window)."""
-    await env.press(f".*· {item.name_i18n['ru']}$", regex=True)
-
-
 async def _move(env: Env, item: Any, *, up: bool) -> None:
-    """Move ``item`` inside the draft from its card (⬆️/⬇️), then back to the list."""
-    await _open_item(env, item)
-    await env.press("⬆️ Выше" if up else "⬇️ Ниже")
-    assert "Позиция" in env.text()
-    await env.press("Назад")
+    """Нажать ⬆️/⬇️ в строке ``item`` прямо в окне сортировки."""
+    needle = f"prod_sort_up:{item.id.hex}" if up else f"prod_sort_down:{item.id.hex}"
+    await env.forge(needle, needle.split(":")[0], needle.split(":")[0])
+
+
+async def test_sort_window_renders_rows_with_up_down_buttons() -> None:
+    """Строки «N · Название» с ⬆️/⬇️ в каждой строке (решение А: у крайних кнопка
+    остаётся, но не меняет draft)."""
+    env, tenant, fake, products = _env_with_products(["A", "B", "C"])
+    await _open_sort(env, tenant)
+    assert _sort_names(env) == ["A", "B", "C"]
+    assert any(b.startswith("⬆️") for b in env.buttons())
+    assert any(b.startswith("⬇️") for b in env.buttons())
+    assert fake.reorders == []
 
 
 async def test_sort_draft_moves_item_down_without_writing_db() -> None:
-    """`⬇️` в карточке меняет порядок в draft; сервис записи не вызывается."""
+    """`⬇️` в строке меняет порядок в draft; сервис записи не вызывается."""
     env, tenant, fake, products = _env_with_products(["A", "B", "C"])
     await _open_sort(env, tenant)
     await _move(env, products[0], up=False)
@@ -135,7 +155,7 @@ async def test_sort_draft_moves_item_down_without_writing_db() -> None:
 
 
 async def test_sort_draft_moves_item_up() -> None:
-    """`⬆️` в карточке поднимает позицию в draft."""
+    """`⬆️` в строке поднимает позицию в draft."""
     env, tenant, fake, products = _env_with_products(["A", "B", "C"])
     await _open_sort(env, tenant)
     await _move(env, products[2], up=True)
@@ -143,29 +163,12 @@ async def test_sort_draft_moves_item_up() -> None:
     assert fake.reorders == []
 
 
-async def test_sort_card_shows_position_and_stays_open_after_move() -> None:
-    """Карточка показывает «Позиция N из M» и остаётся открытой после перемещения."""
-    env, tenant, fake, products = _env_with_products(["A", "B", "C"])
-    await _open_sort(env, tenant)
-    await _open_item(env, products[0])
-    assert "Позиция 1 из 3" in env.text()
-    await env.press("⬇️ Ниже")
-    assert "Позиция 2 из 3" in env.text()
-    assert fake.reorders == []
-
-
 async def test_sort_move_at_the_edge_changes_nothing() -> None:
-    """`⬆️` у первого / `⬇️` у последнего элемента — draft без изменений, без отказа."""
+    """⬆️ у первого / ⬇️ у последнего — no-op: draft без изменений, без вызова сервиса."""
     env, tenant, fake, products = _env_with_products(["A", "B"])
     await _open_sort(env, tenant)
-    await _open_item(env, products[0])
-    await env.press("⬆️ Выше")
-    assert "Позиция 1 из 2" in env.text()
-    await env.press("Назад")
-    await _open_item(env, products[1])
-    await env.press("⬇️ Ниже")
-    assert "Позиция 2 из 2" in env.text()
-    await env.press("Назад")
+    await _move(env, products[0], up=True)
+    await _move(env, products[1], up=False)
     assert _sort_names(env) == ["A", "B"]
     assert fake.reorders == []
 
@@ -188,34 +191,43 @@ async def test_sort_cancel_writes_nothing() -> None:
     assert fake.reorders == []
 
 
+async def test_sort_manual_pagination_and_records_info() -> None:
+    """Ручная пагинация: ps_prev/ps_next, sort_page, «Записи N–M из K»."""
+    names = [f"P{i}" for i in range(PAGE + 2)]
+    env, tenant, fake, products = _env_with_products(names)
+    await _open_sort(env, tenant)
+    assert f"Записи 1–{PAGE} из {PAGE + 2}" in env.text()
+    await env.forge("ps_next", "ps_next", "ps_next")
+    assert f"Записи {PAGE + 1}–{PAGE + 2} из {PAGE + 2}" in env.text()
+    await env.forge("ps_prev", "ps_prev", "ps_prev")
+    assert f"Записи 1–{PAGE} из {PAGE + 2}" in env.text()
+    assert fake.reorders == []
+
+
 async def test_sort_draft_survives_page_switch() -> None:
     """Draft общий для страниц: после перелистывания порядок сохраняется."""
     names = [f"P{i}" for i in range(PAGE + 2)]
     env, tenant, fake, products = _env_with_products(names)
     await _open_sort(env, tenant)
     await _move(env, products[1], up=False)
-    await env.press("2")
-    await env.press("1")
+    await env.forge("ps_next", "ps_next", "ps_next")
+    await env.forge("ps_prev", "ps_prev", "ps_prev")
     assert _sort_names(env)[:3] == ["P0", "P2", "P1"]
     assert fake.reorders == []
 
 
-async def test_sort_move_across_page_boundary() -> None:
-    """`⬆️` у первого элемента страницы 2 переносит его на последнюю позицию страницы 1."""
+async def test_sort_move_across_page_boundary_switches_page() -> None:
+    """`⬇️` у последнего элемента страницы 1 переносит его на страницу 2 (sort_page → 1)."""
     names = [f"P{i}" for i in range(PAGE + 2)]
     env, tenant, fake, products = _env_with_products(names)
     await _open_sort(env, tenant)
-    await env.press("2")
-    first_on_page2 = products[PAGE]
-    await _open_item(env, first_on_page2)
-    await env.press("⬆️ Выше")
-    assert f"Позиция {PAGE} из {PAGE + 2}" in env.text()
-    await env.press("Назад")  # the card returns to the sort list (the same page)
-    await env.press("1")
-    assert _sort_names(env)[PAGE - 1] == first_on_page2.name_i18n["ru"]
+    last_on_page1 = products[PAGE - 1]
+    await _move(env, last_on_page1, up=False)
+    # The element crossed the page boundary: the window follows it to page 2.
+    assert f"Записи {PAGE + 1}–{PAGE + 2} из {PAGE + 2}" in env.text()
+    assert _sort_names(env)[0] == last_on_page1.name_i18n["ru"]
     await env.press(".*Сохранить.*", regex=True)
     assert len(fake.reorders) == 1
-    # ⬆️ swaps the element with its draft neighbour (the last row of page 1).
     expected = list(products)
     expected[PAGE - 1], expected[PAGE] = expected[PAGE], expected[PAGE - 1]
     assert list(fake.reorders[0]) == [p.id for p in expected]
@@ -475,6 +487,139 @@ async def test_forged_approve_outside_the_queue_calls_no_service() -> None:
     assert env.bot.popups and env.bot.popups[-1][0] == "Нет доступа."
     await env.forge("it_fixed", "it_fixed", "it_reject")
     assert unit.id in items.units
+
+
+# --- task-01i Stage E (review A1/A3/A4/B2-B5) ----------------------------------------------
+
+
+def test_sort_denied_branch_carries_every_rendered_key() -> None:
+    """Static guard: every key the sort window renders (Format/when/items=) is present in
+    ``_sort_denied_extra`` (the DomainError branch renders without KeyError)."""
+    import re
+
+    source = Path(catalog_ui.__file__).read_text(encoding="utf-8")
+    end = source.index("state=CatalogSG.products_sort")
+    window = source[source.rfind("Window(", 0, end) : end]
+    keys = (
+        set(re.findall(r'Format\("\{([a-z_]+)\}"\)', window))
+        | set(re.findall(r'when="([a-z_]+)"', window))
+        | set(re.findall(r'items="([a-z_]+)"', window))
+    )
+    extra = catalog_ui._sort_denied_extra()
+    missing = sorted(
+        k for k in keys if k not in extra and k not in ("shop_heading", "product_heading")
+    )
+    assert not missing, missing
+
+
+async def test_sort_window_renders_in_the_denied_branch_without_key_error() -> None:
+    """A DomainError from ``list_products`` renders «Нет доступа.» instead of KeyError."""
+    env, tenant, fake, _ = _env_with_products(["A"])
+    await _open_sort(env, tenant)
+    fake.error = DomainError("boom")
+    await env.forge("prod_sort_up", "prod_sort_up", "prod_sort_up:x")
+    assert "Нет доступа." in env.text()
+    assert fake.reorders == []
+
+
+async def test_sort_deleted_position_does_not_break_swap_or_page() -> None:
+    """Draft [A, X(deleted), B]: ⬇️ on A swaps A and B (X is pruned in place), same page."""
+    env, tenant, fake, products = _env_with_products(["A", "X", "B"])
+    await _open_sort(env, tenant)
+    del fake.products[products[1].id]
+    await _move(env, products[0], up=False)
+    assert _sort_names(env) == ["B", "A"]
+    assert fake.reorders == []
+
+
+async def test_sort_forged_move_of_an_unknown_hex_changes_nothing() -> None:
+    """A forged ``prod_sort_down:<foreign hex>`` leaves the draft untouched."""
+    env, tenant, fake, products = _env_with_products(["A", "B"])
+    await _open_sort(env, tenant)
+    await env.forge(
+        "prod_sort_down", f"prod_sort_down:{products[0].id.hex}", "prod_sort_down:" + "f" * 32
+    )
+    assert _sort_names(env) == ["A", "B"]
+    assert fake.reorders == []
+
+
+async def test_sort_forged_save_without_right_calls_no_service() -> None:
+    """Forged «💾 Сохранить» without ``products.edit`` is refused and writes nothing."""
+    env, tenant, fake, products = _env_with_products(["A", "B"])
+    await _open_products(env, tenant)
+    env.snapshot = replace(env.snapshot, role_permissions={})
+    await env.forge("prod_sort", "prod_back", "prod_sort")
+    assert "Нет доступа." in env.text()
+    # the forged save is sent from the products window (its «Назад» callback is rewritten)
+    await env.forge("prod_back", "prod_back", "prod_sort_save")
+    assert fake.reorders == []
+
+
+async def test_sort_forged_save_when_truncated_is_refused() -> None:
+    """Forged «💾 Сохранить» on a truncated list is refused, no reorder call."""
+    env, tenant, fake, products = _env_with_products(["A", "B"])
+    fake.truncate_products = True
+    await _open_sort(env, tenant)
+    await env.forge("prod_sort_back", "prod_sort_back", "prod_sort_save")
+    assert fake.reorders == []
+
+
+async def test_sort_page_counts_and_has_next() -> None:
+    """Exactly PAGE_HEIGHT rows -> one page (no next); PAGE_HEIGHT+1 -> two pages."""
+    env, tenant, fake, _ = _env_with_products([f"P{i}" for i in range(PAGE)])
+    await _open_sort(env, tenant)
+    assert f"Записи 1–{PAGE} из {PAGE}" in env.text()
+    assert not any("➡️" in b for b in env.buttons())
+    env2, tenant2, fake2, _ = _env_with_products([f"P{i}" for i in range(PAGE + 1)])
+    await _open_sort(env2, tenant2)
+    assert f"Записи 1–{PAGE} из {PAGE + 1}" in env2.text()
+    assert any("➡️" in b for b in env2.buttons())
+
+
+async def test_sort_page_is_clamped_when_the_list_shrinks() -> None:
+    """A stale ``sort_page`` beyond the shrunk list is clamped on render."""
+    env, tenant, fake, products = _env_with_products([f"P{i}" for i in range(PAGE + 2)])
+    await _open_sort(env, tenant)
+    await env.forge("ps_next", "ps_next", "ps_next")
+    for product in products[PAGE:]:
+        del fake.products[product.id]
+    await env.forge("ps_prev", "ps_prev", "ps_prev")  # re-render with a stale page
+    assert "Записи 1–" in env.text()
+
+
+async def test_sort_empty_list_has_no_save_and_empty_page_info() -> None:
+    env, tenant, fake, _ = _env_with_products([])
+    await _open_sort(env, tenant)
+    assert "Записи" not in env.text()
+    assert not any("Сохранить" in b for b in env.buttons())
+    assert fake.reorders == []
+
+
+async def test_sort_truncated_page_info_shows_plus() -> None:
+    """A capped list renders «Записи N–M из K+»."""
+    env, tenant, fake, _ = _env_with_products(["A", "B"])
+    fake.truncate_products = True
+    await _open_sort(env, tenant)
+    assert "из 2+" in env.text()
+
+
+async def test_sort_up_across_boundary_returns_to_previous_page() -> None:
+    """⬆️ on the first row of page 2 moves it to page 1 and the window follows."""
+    env, tenant, fake, products = _env_with_products([f"P{i}" for i in range(PAGE + 2)])
+    await _open_sort(env, tenant)
+    await env.forge("ps_next", "ps_next", "ps_next")
+    first_on_page2 = products[PAGE]
+    await _move(env, first_on_page2, up=True)
+    assert f"Записи 1–{PAGE} из {PAGE + 2}" in env.text()
+    assert _sort_names(env)[PAGE - 1] == "P" + str(PAGE)
+
+
+async def test_sort_long_name_is_shortened() -> None:
+    env, tenant, fake, _ = _env_with_products(
+        ["Очень длинное название позиции которое не должно ломать строку окна сортировки"]
+    )
+    await _open_sort(env, tenant)
+    assert any("·" in b for b in env.buttons())
 
 
 async def test_sort_entry_needs_products_edit() -> None:

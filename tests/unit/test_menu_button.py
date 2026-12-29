@@ -139,7 +139,6 @@ _C_STATES: dict[str, set[Any]] = {
             state
             for state in (
                 getattr(CatalogSG, "products_sort", None),
-                getattr(CatalogSG, "products_sort_item", None),
                 getattr(CatalogSG, "subcategory_media", None),
                 getattr(CatalogSG, "placement_subcategories", None),
             )
@@ -360,21 +359,22 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_148_windows() -> None:
+def test_matrix_total_is_147_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes.
 
     task-01b: −1 ``CatalogSG.main`` (промежуточный «Каталог» удалён), +1 ``TenantsSG.manage``
     («⚙️ Управление»), +1 ``CatalogSG.products_sort`` («↕️ Порядок»), +1 ``ItemsSG.sold``
     («Проданные», task-01b), +1 ``CatalogSG.products_sort_item`` (карточка элемента
-       сортировки, вариант 1), +2 ``CatalogSG.subcategory_media`` и
-    ``CatalogSG.placement_subcategories`` (task-01g) → 148."""
+       сортировки, вариант 1, удалена в task-01i → −1), +2
+    ``CatalogSG.subcategory_media`` и ``CatalogSG.placement_subcategories`` (task-01g)
+    → 147."""
     total = 0
     for name, factory in _FACTORIES.items():
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 148
+    assert total == 147
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

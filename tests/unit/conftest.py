@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from aiogram_dialog.api.entities import stack
 
@@ -32,3 +34,32 @@ def _clear_mailing_preview_ids() -> None:
     from app.modules.mailings.presentation.tg_master import mailings
 
     mailings._PREVIEW_IDS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _clear_catalog_items_registries() -> Iterator[None]:
+    """The catalog ``items`` module keeps several process-global registries (album
+    buffers, closed groups, unsupported-part verdicts, per-chat previews). They survive
+    a test (the same ``chat_id`` is used everywhere), so a preview/album left by one
+    test leaked into the next one's /start reset or preview path and made the
+    ``test_dialog_items`` card tests order/load dependent. Isolate them per test."""
+    from app.modules.catalog.presentation.tg_master import items as ui
+
+    ui._ALBUMS.clear()
+    ui._ALBUM_CLOSED.clear()
+    ui._ALBUM_FLUSHING.clear()
+    for verdict in ui._ALBUM_UNSUPPORTED.values():
+        if not verdict.done():
+            verdict.cancel()
+    ui._ALBUM_UNSUPPORTED.clear()
+    ui._PREVIEWS.clear()
+    yield
+    # and again after the test: nothing it left behind may leak into the next one
+    ui._ALBUMS.clear()
+    ui._ALBUM_CLOSED.clear()
+    ui._ALBUM_FLUSHING.clear()
+    for verdict in ui._ALBUM_UNSUPPORTED.values():
+        if not verdict.done():
+            verdict.cancel()
+    ui._ALBUM_UNSUPPORTED.clear()
+    ui._PREVIEWS.clear()

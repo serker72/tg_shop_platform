@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-26 20:24+0300\n"
+"POT-Creation-Date: 2026-12-29 12:09+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -750,6 +750,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Записи {first}–{last}"
+msgstr ""
+
+#, python-brace-format
+msgid "Записи {first}–{last} из {total}"
 msgstr ""
 
 msgid "Заполните api_id и api_hash."
@@ -1731,10 +1735,6 @@ msgid "Позиций пока нет."
 msgstr ""
 
 msgid "Позиция"
-msgstr ""
-
-#, python-brace-format
-msgid "Позиция {position} из {total}"
 msgstr ""
 
 msgid "Позиция не найдена."
@@ -3261,12 +3261,6 @@ msgid "➡️ Далее"
 msgstr ""
 
 msgid "⬅️ Назад"
-msgstr ""
-
-msgid "⬆️ Выше"
-msgstr ""
-
-msgid "⬇️ Ниже"
 msgstr ""
 
 msgid "⬜ Без результата"
