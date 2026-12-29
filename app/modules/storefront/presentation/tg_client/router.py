@@ -21,6 +21,7 @@ import structlog
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
 from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, User
 from aiogram.utils.i18n import I18n
@@ -46,6 +47,7 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     PROFILE_LANG_CALLBACK,
     PROFILE_LANG_SET_PREFIX,
     PROFILE_TZ_CALLBACK,
+    SEARCH_QUERY_KEY,
     TZ_CALLBACK_PREFIX,
     greeting_keyboard,
     profile_keyboard,
@@ -361,10 +363,15 @@ def build_client_router(
         bot_id: UUID,
         tenant_id: UUID,
         client_language_context: LanguageContext | None = None,
+        state: FSMContext | None = None,
     ) -> None:
         user = message.from_user
         if user is None or message.chat.type != "private":
             return
+        # task-01h (review A5): /start drops the search input state and the active filter
+        if state is not None:
+            await state.set_state(None)
+            await state.update_data({SEARCH_QUERY_KEY: None})
         await flow(
             bot=bot,
             user=user,

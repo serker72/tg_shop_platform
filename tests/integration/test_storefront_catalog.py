@@ -348,7 +348,11 @@ async def test_inactive_deleted_and_unpublished_are_hidden(
 
     await _feed(dispatcher, bot, _command_update(), tenant_id)
     sends = _only(bot, SendMessage)
-    assert _button_texts(sends[0].reply_markup) == ["Книги", "В меню"]  # F12: «В меню» row
+    assert _button_texts(sends[0].reply_markup) == [
+        "Книги",
+        "В меню",
+        "🔎 Поиск",
+    ]  # F12 + task-01h search
 
     data = f"{SF_SUBCATEGORY_PREFIX}{seed.subcategory.id.hex}:1"
     await _feed(dispatcher, bot, _callback_update(data), tenant_id)

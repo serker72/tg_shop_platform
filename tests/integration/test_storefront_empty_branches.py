@@ -253,7 +253,7 @@ async def test_sold_out_product_hides_the_whole_branch(
     dispatcher = _dispatcher(session_factory)
 
     screens = await _navigate(dispatcher, tenant_id, empty)
-    assert screens["sections"] == ["Раздел живой", "В меню"]
+    assert screens["sections"] == ["Раздел живой", "В меню", "🔎 Поиск"]
     assert "Подкат пустой" not in screens["subcategories"]
     assert "Товар пустой" not in screens["products"]
     bot = _bot()
@@ -262,7 +262,7 @@ async def test_sold_out_product_hides_the_whole_branch(
     assert "Кат живой" not in _listed_texts(bot)  # other sections are not leaked here
 
     screens = await _navigate(dispatcher, tenant_id, live)
-    assert screens["sections"] == ["Раздел живой", "В меню"]
+    assert screens["sections"] == ["Раздел живой", "В меню", "🔎 Поиск"]
     assert screens["categories"] == ["Кат живой", "Назад"]
     assert screens["subcategories"] == ["Подкат живой", "Назад"]
     assert screens["products"] == ["Товар живой", "Назад"]
@@ -277,7 +277,7 @@ async def test_unlimited_without_units_is_hidden_until_a_unit_is_uploaded(
     dispatcher = _dispatcher(session_factory)
 
     screens = await _navigate(dispatcher, tenant_id, branch)
-    assert screens["sections"] == ["В меню"]  # the only branch is hidden
+    assert screens["sections"] == ["В меню", "🔎 Поиск"]  # the only branch is hidden
     assert "Товар unl" not in screens["products"]
     bot = _bot()
     await _feed(dispatcher, bot, f"{SF_PRODUCT_PREFIX}{branch.placement.id.hex}", tenant_id)
@@ -290,7 +290,7 @@ async def test_unlimited_without_units_is_hidden_until_a_unit_is_uploaded(
     await _item(session, tenant_id, branch.product.id)
     await session.flush()
     screens = await _navigate(dispatcher, tenant_id, branch)
-    assert screens["sections"] == ["Раздел unl", "В меню"]
+    assert screens["sections"] == ["Раздел unl", "В меню", "🔎 Поиск"]
     assert screens["categories"] == ["Кат unl", "Назад"]
     assert screens["subcategories"] == ["Подкат unl", "Назад"]
     assert screens["products"] == ["Товар unl", "Назад"]
@@ -323,7 +323,7 @@ async def test_unavailable_unit_hides_product(
 
     bot = _bot()
     await _feed(dispatcher, bot, SF_SECTIONS_CALLBACK, tenant_id)
-    assert _listed_texts(bot) == ["Раздел живой", "В меню"]
+    assert _listed_texts(bot) == ["Раздел живой", "В меню", "🔎 Поиск"]
     bot = _bot()
     await _feed(dispatcher, bot, f"{SF_SECTION_PREFIX}{live.section.id.hex}:1", tenant_id)
     assert _listed_texts(bot) == ["Кат живой", "Назад"]
@@ -339,12 +339,12 @@ async def test_branch_reappears_and_disappears_with_units(
 
     async def hidden() -> None:
         screens = await _navigate(dispatcher, tenant_id, branch)
-        assert screens["sections"] == ["В меню"]  # the only branch is hidden
+        assert screens["sections"] == ["В меню", "🔎 Поиск"]  # the only branch is hidden
         assert "Товар динамо" not in screens["products"]
 
     async def visible() -> None:
         screens = await _navigate(dispatcher, tenant_id, branch)
-        assert screens["sections"] == ["Раздел динамо", "В меню"]
+        assert screens["sections"] == ["Раздел динамо", "В меню", "🔎 Поиск"]
         assert screens["categories"] == ["Кат динамо", "Назад"]
         assert screens["subcategories"] == ["Подкат динамо", "Назад"]
         assert screens["products"] == ["Товар динамо", "Назад"]
@@ -451,7 +451,7 @@ async def test_pagination_counts_only_visible_entries(
 
     bot = _bot()
     await _feed(dispatcher, bot, SF_SECTIONS_CALLBACK, tenant_id)
-    assert _listed_texts(bot) == ["Раздел видимый", "В меню"]  # no pager on one page
+    assert _listed_texts(bot) == ["Раздел видимый", "В меню", "🔎 Поиск"]  # no pager on one page
     bot = _bot()
     await _feed(
         dispatcher, bot, f"{SF_SUBCATEGORY_PREFIX}{visible.subcategory.id.hex}:1", tenant_id

@@ -167,6 +167,13 @@ class Product(BusinessEntity, Base):
     __tablename__ = "products"
     __table_args__ = (
         CheckConstraint("price_rub >= 0", name="price_rub_non_negative"),
+        # task-01h: GIN trigram index for the storefront text search (the IMMUTABLE helper
+        # ``catalog_search_text`` and the extension are created by the migration)
+        Index(
+            "ix_products_search_text_gin",
+            text("catalog_search_text(name_i18n, description_i18n) gin_trgm_ops"),
+            postgresql_using="gin",
+        ),
         CheckConstraint("price_usd >= 0", name="price_usd_non_negative"),
         CheckConstraint("price_eur >= 0", name="price_eur_non_negative"),
     )

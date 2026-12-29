@@ -88,6 +88,12 @@ SF_BUY_QTY_PREFIX: Final = "sf:buyq:"
 SF_BUY_OK_PREFIX: Final = "sf:buyok:"
 #: Callback data of the «Пополнить баланс» stub - task-09 point.
 SF_TOPUP_CALLBACK: Final = "sf:topup"
+
+# task-01h: the catalog search («🔎 Поиск» -> FSM input -> results page -> «Очистить поиск»)
+SF_SEARCH_CALLBACK: Final = "sf:search"
+SF_SEARCH_CLEAR_CALLBACK: Final = "sf:search:clear"
+#: FSM-data key of the active search filter (the raw stripped line; ``None`` = no filter).
+SEARCH_QUERY_KEY: Final = "catalog_query_text"
 #: Callback-data prefix of «Пополнить баланс» on a product card
 #: (``sf:topup:p:<placement_hex>``, 43 bytes): B2 - «Назад» of the top-up window
 #: returns to that card (``sf:p:<placement_hex>``).
@@ -162,3 +168,12 @@ def profile_language_keyboard(languages: Sequence[tuple[str, str]]) -> InlineKey
     ]
     rows.append([InlineKeyboardButton(text=_("Назад"), callback_data=PROFILE_CALLBACK)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def search_clear_keyboard() -> InlineKeyboardMarkup:
+    """task-01h: «Очистить поиск» row shown in the list header while a filter is active."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=_("Очистить поиск"), callback_data=SF_SEARCH_CLEAR_CALLBACK)]
+        ]
+    )

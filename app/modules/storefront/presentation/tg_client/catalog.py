@@ -31,6 +31,8 @@ import structlog
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
@@ -62,6 +64,7 @@ from app.modules.orders.models import Order
 from app.modules.orders.service import PURCHASE_MAX_QUANTITY, PurchaseResult, PurchaseService
 from app.modules.storefront.presentation.tg_client.keyboards import (
     PROFILE_BACK_CALLBACK,
+    SEARCH_QUERY_KEY,
     SF_BUY_OK_PREFIX,
     SF_BUY_PREFIX,
     SF_BUY_QTY_PREFIX,
@@ -71,12 +74,15 @@ from app.modules.storefront.presentation.tg_client.keyboards import (
     SF_MAILING_PRODUCT_PREFIX,
     SF_MAILING_SUBCATEGORY_PREFIX,
     SF_PRODUCT_PREFIX,
+    SF_SEARCH_CALLBACK,
+    SF_SEARCH_CLEAR_CALLBACK,
     SF_SECTION_PREFIX,
     SF_SECTIONS_CALLBACK,
     SF_SECTIONS_PAGE_PREFIX,
     SF_SUBCATEGORY_PREFIX,
     SF_TOPUP_CALLBACK,
     SF_TOPUP_FROM_PRODUCT_PREFIX,
+    search_clear_keyboard,
 )
 from app.modules.storefront.presentation.tg_client.middlewares import LanguageContext
 from app.modules.storefront.presentation.tg_client.router import (
@@ -84,6 +90,11 @@ from app.modules.storefront.presentation.tg_client.router import (
     _answer,
     _edit_screen,
     _locale_ctx,
+)
+from app.modules.storefront.presentation.tg_client.search import (
+    MAX_SEARCH_QUERY_LEN,
+    CatalogQuery,
+    parse_catalog_query,
 )
 from app.shared_kernel.domain.exceptions import DomainError, EntityNotFoundError
 from app.shared_kernel.domain.storage import StorageError, StorageService
@@ -266,7 +277,9 @@ def _list_markup(
     pager_prefix: str,
     back_data: str | None = None,
     item_suffix: str = ":1",
+    extra_rows: list[list[InlineKeyboardButton]] | None = None,
 ) -> InlineKeyboardMarkup:
+    """task-01h: ``extra_rows`` appends rows below the pager (search button, filter reset)."""
     rows = [
         [
             InlineKeyboardButton(
@@ -286,6 +299,8 @@ def _list_markup(
         # menu (the existing ``profile:back`` screen); the click-log middleware
         # records the press like any other callback.
         rows.append([InlineKeyboardButton(text=_("В меню"), callback_data=PROFILE_BACK_CALLBACK)])
+    if extra_rows:
+        rows.extend(extra_rows)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -439,6 +454,56 @@ def _is_mailing_entry_screen(message: Message) -> bool:
     return False
 
 
+class StorefrontSearchSG(StatesGroup):
+    """task-01h: the client types the search query as a plain message."""
+
+    input = State()
+
+
+async def _active_query(state: FSMContext | None) -> CatalogQuery | None:
+    if state is None:
+        return None
+    data = await state.get_data()
+    raw = data.get(SEARCH_QUERY_KEY)
+    return parse_catalog_query(str(raw)) if raw else None
+
+
+async def _query_text(state: FSMContext | None) -> str | None:
+    """The active search text for the list header (``None`` without a filter)."""
+    if state is None:
+        return None
+    raw = (await state.get_data()).get(SEARCH_QUERY_KEY)
+    return str(raw) if raw else None
+
+
+SEARCH_SLOT_TTL_SECONDS = 2
+
+
+async def _take_search_slot(redis: Redis | None, bot_id: UUID, telegram_user_id: int) -> bool:
+    """task-01h (review B6): 1 search per 2 s per client - SET NX EX like the captcha
+    regenerate slot; without Redis (tests / no infra) the limit is skipped."""
+    if redis is None:
+        return True
+    try:
+        return bool(
+            await redis.set(
+                f"sf:search:slot:{bot_id}:{telegram_user_id}",
+                "1",
+                nx=True,
+                ex=SEARCH_SLOT_TTL_SECONDS,
+            )
+        )
+    except RedisError as error:
+        _log.warning("client_bot_search_slot_failed", error=type(error).__name__)
+        return True
+
+
+async def _clear_query(state: FSMContext | None) -> None:
+    if state is None:
+        return
+    await state.update_data({SEARCH_QUERY_KEY: None})
+
+
 def build_catalog_router(
     session_factory: SessionFactory,
     i18n: I18n | None,
@@ -460,12 +525,25 @@ def build_catalog_router(
         pager_prefix: str,
         back_data: str | None = None,
         item_suffix: str = ":1",
+        query_text: str | None = None,
+        extra_rows: list[list[InlineKeyboardButton]] | None = None,
     ) -> None:
         with _locale_ctx(i18n, locale):
             if result is None:
                 await _answer(callback, _("Недоступно."))
                 return
             await _answer(callback)
+            # task-01h: an active filter is shown in the header and can be reset in place
+            if query_text:
+                title = f"{title}\n🔎 {query_text}"
+                extra_rows = [
+                    *(extra_rows or []),
+                    [
+                        InlineKeyboardButton(
+                            text=_("Очистить поиск"), callback_data=SF_SEARCH_CLEAR_CALLBACK
+                        )
+                    ],
+                ]
             await _render(
                 callback,
                 _list_text(title, result),
@@ -475,6 +553,7 @@ def build_catalog_router(
                     pager_prefix=pager_prefix,
                     back_data=back_data,
                     item_suffix=item_suffix,
+                    extra_rows=extra_rows,
                 ),
             )
 
@@ -519,9 +598,13 @@ def build_catalog_router(
                     await message.delete()
             await message.answer(_list_text(title, result), reply_markup=markup)
 
-    async def _sections(tenant_id: UUID, locale: str, page: int) -> CatalogPage | None:
+    async def _sections(
+        tenant_id: UUID, locale: str, page: int, query: CatalogQuery | None = None
+    ) -> CatalogPage | None:
         async with session_factory() as session:
-            return await StorefrontService(session).list_sections(tenant_id, locale, page=page)
+            return await StorefrontService(session).list_sections(
+                tenant_id, locale, page=page, query=query
+            )
 
     async def _nav_update(
         bot_id: UUID,
@@ -570,6 +653,7 @@ def build_catalog_router(
         tenant_id: UUID,
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
+        state: FSMContext | None = None,
     ) -> None:
         if message.chat.type != "private":
             return
@@ -577,7 +661,12 @@ def build_catalog_router(
         locale = _resolve_locale(
             client_locale, client_language_context, user.language_code if user else None
         )
-        result = await _sections(tenant_id, locale, 1)
+        # review A5: /catalog drops the input state but KEEPS the active filter (the
+        # client may return to the filtered tree from the profile); the filter is
+        # dropped by /start and by «Очистить поиск»
+        if state is not None:
+            await state.set_state(None)
+        result = await _sections(tenant_id, locale, 1, await _active_query(state))
         if result is not None and user is not None:
             await _nav_update(
                 bot_id,
@@ -590,10 +679,24 @@ def build_catalog_router(
             if result is None:
                 await message.answer(_("Магазин закрыт."))
                 return
+            query_text = await _query_text(state)
+            title = _("Каталог") if not query_text else f"{_('Каталог')}\n🔎 {query_text}"
+            extra = [[InlineKeyboardButton(text=_("🔎 Поиск"), callback_data=SF_SEARCH_CALLBACK)]]
+            if query_text:
+                extra.append(
+                    [
+                        InlineKeyboardButton(
+                            text=_("Очистить поиск"), callback_data=SF_SEARCH_CLEAR_CALLBACK
+                        )
+                    ]
+                )
             await message.answer(
-                _list_text(_("Каталог"), result),
+                _list_text(title, result),
                 reply_markup=_list_markup(
-                    result, item_prefix=SF_SECTION_PREFIX, pager_prefix=SF_SECTIONS_PAGE_PREFIX
+                    result,
+                    item_prefix=SF_SECTION_PREFIX,
+                    pager_prefix=SF_SECTIONS_PAGE_PREFIX,
+                    extra_rows=extra,
                 ),
             )
 
@@ -601,6 +704,7 @@ def build_catalog_router(
         callback: CallbackQuery,
         bot_id: UUID,
         tenant_id: UUID,
+        state: FSMContext | None = None,
         event_chat: Chat | None = None,
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
@@ -611,7 +715,8 @@ def build_catalog_router(
             client_locale, client_language_context, callback.from_user.language_code
         )
         page = _parse_page((callback.data or "").removeprefix(SF_SECTIONS_PAGE_PREFIX))
-        result = await _sections(tenant_id, locale, page)
+        query = await _active_query(state)
+        result = await _sections(tenant_id, locale, page, query)
         if result is not None:
             await _nav_update(
                 bot_id,
@@ -620,6 +725,7 @@ def build_catalog_router(
                 level="sections",
                 current=f"{SF_SECTIONS_PAGE_PREFIX}{result.page}",
             )
+        query_text = (await state.get_data()).get(SEARCH_QUERY_KEY) if state is not None else None
         await _show_list(
             callback,
             locale,
@@ -627,12 +733,17 @@ def build_catalog_router(
             title=_("Каталог"),
             item_prefix=SF_SECTION_PREFIX,
             pager_prefix=SF_SECTIONS_PAGE_PREFIX,
+            query_text=str(query_text) if query_text else None,
+            extra_rows=[
+                [InlineKeyboardButton(text=_("🔎 Поиск"), callback_data=SF_SEARCH_CALLBACK)]
+            ],
         )
 
     async def open_categories(
         callback: CallbackQuery,
         bot_id: UUID,
         tenant_id: UUID,
+        state: FSMContext | None = None,
         event_chat: Chat | None = None,
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
@@ -648,7 +759,7 @@ def build_catalog_router(
             section_id, page = parsed
             async with session_factory() as session:
                 result = await StorefrontService(session).list_categories(
-                    tenant_id, section_id, locale, page=page
+                    tenant_id, section_id, locale, page=page, query=await _active_query(state)
                 )
         back = SF_SECTIONS_CALLBACK
         if result is not None and parsed is not None:
@@ -670,6 +781,7 @@ def build_catalog_router(
             result,
             title=_("Категории"),
             item_prefix=SF_CATEGORY_PREFIX,
+            query_text=await _query_text(state),
             pager_prefix=f"{SF_SECTION_PREFIX}{parsed[0].hex}:" if parsed else SF_SECTION_PREFIX,
             back_data=back,
         )
@@ -678,6 +790,7 @@ def build_catalog_router(
         callback: CallbackQuery,
         bot_id: UUID,
         tenant_id: UUID,
+        state: FSMContext | None = None,
         event_chat: Chat | None = None,
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
@@ -693,7 +806,7 @@ def build_catalog_router(
             category_id, page = parsed
             async with session_factory() as session:
                 result = await StorefrontService(session).list_subcategories(
-                    tenant_id, category_id, locale, page=page
+                    tenant_id, category_id, locale, page=page, query=await _active_query(state)
                 )
         back = SF_SECTIONS_CALLBACK
         if result is not None and parsed is not None:
@@ -715,6 +828,7 @@ def build_catalog_router(
             result,
             title=_("Подкатегории"),
             item_prefix=SF_SUBCATEGORY_PREFIX,
+            query_text=await _query_text(state),
             pager_prefix=f"{SF_CATEGORY_PREFIX}{parsed[0].hex}:" if parsed else SF_CATEGORY_PREFIX,
             back_data=back,
         )
@@ -751,6 +865,7 @@ def build_catalog_router(
         callback: CallbackQuery,
         bot_id: UUID,
         tenant_id: UUID,
+        state: FSMContext | None = None,
         event_chat: Chat | None = None,
         client_locale: str | None = None,
         client_language_context: LanguageContext | None = None,
@@ -766,7 +881,7 @@ def build_catalog_router(
             subcategory_id, page = parsed
             async with session_factory() as session:
                 result = await StorefrontService(session).list_products(
-                    tenant_id, subcategory_id, locale, page=page
+                    tenant_id, subcategory_id, locale, page=page, query=await _active_query(state)
                 )
         back = SF_SECTIONS_CALLBACK
         if result is not None and parsed is not None:
@@ -789,6 +904,7 @@ def build_catalog_router(
             result,
             title=_("Позиции"),
             item_prefix=SF_PRODUCT_PREFIX,
+            query_text=await _query_text(state),
             pager_prefix=(
                 f"{SF_SUBCATEGORY_PREFIX}{parsed[0].hex}:" if parsed else SF_SUBCATEGORY_PREFIX
             ),
@@ -1535,6 +1651,151 @@ def build_catalog_router(
         finally:
             _IN_FLIGHT.discard(key)
 
+    async def search_open(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+        state: FSMContext | None = None,
+    ) -> None:
+        """«🔎 Поиск»: ask for the query and remember the input state. A pending manual
+        top-up amount wait (``sf:topup:txid``) is not interrupted (review B13)."""
+        locale = _resolve_locale(
+            client_locale, client_language_context, callback.from_user.language_code
+        )
+        if state is not None:
+            current = await state.get_state()
+            if current is not None and str(getattr(current, "state", current)).startswith("Topup"):
+                await _answer(callback, _("Сначала завершите пополнение или отмените его."))
+                return
+            await state.set_state(None)
+            await state.update_data({SEARCH_QUERY_KEY: None})
+            await state.set_state(StorefrontSearchSG.input)
+        with _locale_ctx(i18n, locale):
+            await _answer(callback)
+            if callback.message is not None:
+                await callback.message.answer(_("Введите название или цену (например, 100-500):"))
+
+    async def search_input(
+        message: Message,
+        bot_id: UUID,
+        tenant_id: UUID,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+        state: FSMContext | None = None,
+    ) -> None:
+        """The typed query: rate-limited, length-checked, parsed, stored as the filter
+        and applied to the whole catalog tree (the filtered root is shown)."""
+        if state is None or await state.get_state() != StorefrontSearchSG.input:
+            return
+        if not await _take_search_slot(
+            redis, bot_id, message.from_user.id if message.from_user else 0
+        ):
+            with _locale_ctx(i18n, _resolve_locale(client_locale, client_language_context, None)):
+                await message.answer(_("Слишком много запросов, подождите пару секунд."))
+            return
+        raw = (message.text or "").strip()
+        if len(raw) > MAX_SEARCH_QUERY_LEN:
+            with _locale_ctx(i18n, _resolve_locale(client_locale, client_language_context, None)):
+                await message.answer(_("Слишком длинный запрос."))
+            return
+        locale = _resolve_locale(
+            client_locale,
+            client_language_context,
+            message.from_user.language_code if message.from_user else None,
+        )
+        query = parse_catalog_query(raw)
+        if not query.text and not query.has_price:
+            with _locale_ctx(i18n, locale):
+                await message.answer(_("Введите название или цену (например, 100-500):"))
+            return
+        # review B8: leave the input state BEFORE writing the filter (no race with a
+        # concurrent update that could still see the input state)
+        await state.set_state(None)
+        await state.update_data({SEARCH_QUERY_KEY: raw})
+        _log.info(
+            "client_bot_catalog_search",
+            text_len=len(query.text),
+            has_price=query.has_price,
+        )
+        async with session_factory() as session:
+            result = await StorefrontService(session).list_sections(
+                tenant_id, locale, page=1, query=query
+            )
+        with _locale_ctx(i18n, locale):
+            if result is None:
+                await message.answer(_("Недоступно."))
+                return
+            if not result.entries:
+                await message.answer(_("Ничего не найдено."), reply_markup=search_clear_keyboard())
+                return
+            header = (
+                raw if len(raw) <= MAX_SEARCH_QUERY_LEN else raw[: MAX_SEARCH_QUERY_LEN - 1] + "…"
+            )
+            await message.answer(
+                _list_text(f"{_('Каталог')}\n🔎 {header}", result),
+                reply_markup=_list_markup(
+                    result,
+                    item_prefix=SF_SECTION_PREFIX,
+                    pager_prefix=SF_SECTIONS_PAGE_PREFIX,
+                    extra_rows=[
+                        [
+                            InlineKeyboardButton(
+                                text=_("🔎 Поиск"), callback_data=SF_SEARCH_CALLBACK
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                text=_("Очистить поиск"), callback_data=SF_SEARCH_CLEAR_CALLBACK
+                            )
+                        ],
+                    ],
+                ),
+            )
+        await _nav_update(
+            bot_id,
+            tenant_id,
+            message.from_user.id if message.from_user else 0,
+            level="sections",
+            current=f"{SF_SECTIONS_PAGE_PREFIX}1",
+        )
+
+    async def search_clear(
+        callback: CallbackQuery,
+        bot_id: UUID,
+        tenant_id: UUID,
+        client_locale: str | None = None,
+        client_language_context: LanguageContext | None = None,
+        state: FSMContext | None = None,
+    ) -> None:
+        """``sf:search:clear``: drop the filter and show the plain catalog; a forged clear
+        without a filter is a no-op (the service is not called)."""
+        query = await _active_query(state)
+        if query is None:
+            await _answer(callback)
+            return
+        if state is not None:
+            await state.set_state(None)
+        await _clear_query(state)
+        await open_sections(
+            callback,
+            bot_id,
+            tenant_id,
+            state,
+            callback.message.chat if callback.message else None,
+            client_locale,
+            client_language_context,
+        )
+
+    router.callback_query.register(search_open, F.data == SF_SEARCH_CALLBACK)
+    router.callback_query.register(search_clear, F.data == SF_SEARCH_CLEAR_CALLBACK)
+    # review A5: only plain text (never a command) reaches the search input state
+    router.message.register(
+        search_input,
+        StorefrontSearchSG.input,
+        F.text & ~F.text.startswith("/"),
+    )
     router.message.register(catalog_command, Command("catalog"))
     router.callback_query.register(open_sections, F.data == SF_SECTIONS_CALLBACK)
 

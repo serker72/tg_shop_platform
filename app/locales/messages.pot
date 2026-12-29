@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-29 12:09+0300\n"
+"POT-Creation-Date: 2026-12-29 17:24+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -409,6 +409,9 @@ msgstr ""
 msgid ""
 "Введите максимум ботов на прокси (только цифры, ≥ 1). Действует также "
 "глобальный лимит PROXY_MAX_BOTS_PER_IP={limit}."
+msgstr ""
+
+msgid "Введите название или цену (например, 100-500):"
 msgstr ""
 
 msgid "Введите название категории"
@@ -1585,6 +1588,9 @@ msgstr ""
 msgid "Очередь пуста."
 msgstr ""
 
+msgid "Очистить поиск"
+msgstr ""
+
 msgid "Ошибка (требует сверки)"
 msgstr ""
 
@@ -2216,6 +2222,12 @@ msgstr ""
 msgid "Следующий запуск: {at}"
 msgstr ""
 
+msgid "Слишком длинный запрос."
+msgstr ""
+
+msgid "Слишком много запросов, подождите пару секунд."
+msgstr ""
+
 #, python-brace-format
 msgid "Слишком много неверных ответов. Попробуйте снова через {seconds} сек."
 msgstr ""
@@ -2234,6 +2246,9 @@ msgid "Сначала {action}."
 msgstr ""
 
 msgid "Сначала выберите раздел."
+msgstr ""
+
+msgid "Сначала завершите пополнение или отмените его."
 msgstr ""
 
 msgid "Сначала задайте chat_id."

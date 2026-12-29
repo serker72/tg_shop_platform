@@ -38,7 +38,9 @@ from app.modules.catalog.models import (
     Subcategory,
 )
 from app.modules.iam.models import Language, Tenant, TenantSettings
+from app.shared_kernel.domain.catalog_query import CatalogQuery
 from app.shared_kernel.domain.localization import get_localized
+from app.shared_kernel.domain.media_fetch import escape_like
 from app.shared_kernel.domain.tenant import TenantScope
 
 __all__ = [
@@ -180,12 +182,41 @@ def _priced(placement: Any, product: Any, currency: str) -> Any:
     ).is_not(None)
 
 
-def _visible_placements(tenant_id: UUID, currency: str) -> Any:
+def _search_conditions(query: CatalogQuery, currency: str) -> list[Any]:
+    """task-01h: the storefront search predicate (the ONE source for the search and the
+    filtered catalog tree). Text: case-insensitive substring over the VALUES of the
+    localized name/description (``catalog_search_text`` - an IMMUTABLE helper covered by the
+    GIN trigram index of migration ``20260103_1200_storefront_search_trgm``; a JSON key such
+    as ``"ru"`` never matches). Price: inclusive range in ``currency`` = placement override,
+    else the product base price. The criteria are ANDed."""
+    conditions: list[Any] = []
+    if query.text:
+        pattern = f"%{escape_like(query.text)}%"
+        conditions.append(
+            func.catalog_search_text(Product.name_i18n, Product.description_i18n).ilike(
+                pattern, escape="\\"
+            )
+        )
+    if query.has_price:
+        suffix = currency.lower()
+        price = func.coalesce(
+            getattr(ProductPlacement, f"price_override_{suffix}"),
+            getattr(Product, f"price_{suffix}"),
+        )
+        if query.price_min is not None:
+            conditions.append(price >= query.price_min)
+        if query.price_max is not None:
+            conditions.append(price <= query.price_max)
+    return conditions
+
+
+def _visible_placements(tenant_id: UUID, currency: str, query: CatalogQuery | None = None) -> Any:
     """SELECT of the placements visible in the storefront: live chain placement ->
-    product -> subcategory plus the availability predicate. Callers tie the placement to
-    its ancestor (an ``EXISTS`` over this select hides empty ancestors).
-    """
-    return (
+    product -> subcategory plus the availability predicate (and, with ``query``, the
+    task-01h search filter). Callers tie the placement to its ancestor (an ``EXISTS``
+    over this select hides empty ancestors - a branch without a matching product is
+    hidden under an active filter)."""
+    stmt = (
         select(ProductPlacement.id)
         .join(Product, Product.id == ProductPlacement.product_id)
         .join(Subcategory, Subcategory.id == ProductPlacement.subcategory_id)
@@ -197,11 +228,16 @@ def _visible_placements(tenant_id: UUID, currency: str) -> Any:
             _priced(ProductPlacement, Product, currency),
         )
     )
+    if query is not None:
+        stmt = stmt.where(*_search_conditions(query, currency))
+    return stmt
 
 
-def _has_visible_placement(tenant_id: UUID, currency: str, ancestor: Any, link: Any) -> Any:
+def _has_visible_placement(
+    tenant_id: UUID, currency: str, ancestor: Any, link: Any, query: CatalogQuery | None = None
+) -> Any:
     """``EXISTS`` of a visible placement under ``ancestor`` (correlated to it)."""
-    return exists(_visible_placements(tenant_id, currency).where(link).correlate(ancestor))
+    return exists(_visible_placements(tenant_id, currency, query).where(link).correlate(ancestor))
 
 
 class StorefrontService:
@@ -263,7 +299,13 @@ class StorefrontService:
         return rows, current, pages, total
 
     async def list_sections(
-        self, tenant_id: UUID, lang: str, *, page: int = 1, per_page: int = PER_PAGE
+        self,
+        tenant_id: UUID,
+        lang: str,
+        *,
+        page: int = 1,
+        per_page: int = PER_PAGE,
+        query: CatalogQuery | None = None,
     ) -> CatalogPage | None:
         ctx = await self.context(tenant_id)
         if ctx is None:
@@ -293,6 +335,7 @@ class StorefrontService:
                         # the inner FROM and the predicate stops depending on the outer row
                         .correlate(ProductPlacement, Section)
                     ),
+                    query=query,
                 ),
             )
             .order_by(Section.sort_order, Section.created_at, Section.id)
@@ -312,6 +355,7 @@ class StorefrontService:
         *,
         page: int = 1,
         per_page: int = PER_PAGE,
+        query: CatalogQuery | None = None,
     ) -> CatalogPage | None:
         ctx = await self.context(tenant_id)
         if ctx is None:
@@ -336,6 +380,7 @@ class StorefrontService:
                 )
                 .correlate(ProductPlacement, Section)
             ),
+            query=query,
         )
         parent = await self._session.scalar(
             select(Section.id).where(
@@ -363,6 +408,7 @@ class StorefrontService:
                             CategorySubcategory.category_id == Category.id,
                         )
                     ).correlate(ProductPlacement, Category),
+                    query=query,
                 ),
             )
             .order_by(Category.sort_order, Category.created_at, Category.id)
@@ -382,6 +428,7 @@ class StorefrontService:
         *,
         page: int = 1,
         per_page: int = PER_PAGE,
+        query: CatalogQuery | None = None,
     ) -> CatalogPage | None:
         ctx = await self.context(tenant_id)
         if ctx is None:
@@ -397,6 +444,7 @@ class StorefrontService:
                     CategorySubcategory.category_id == Category.id,
                 )
             ).correlate(ProductPlacement, Category),
+            query=query,
         )
         parent = await self._session.scalar(
             select(Category.id).where(
@@ -456,12 +504,17 @@ class StorefrontService:
         *,
         page: int = 1,
         per_page: int = PER_PAGE,
+        query: CatalogQuery | None = None,
     ) -> CatalogPage | None:
         ctx = await self.context(tenant_id)
         if ctx is None:
             return None
         visible_subcategory = _has_visible_placement(
-            tenant_id, ctx.currency, Subcategory, ProductPlacement.subcategory_id == Subcategory.id
+            tenant_id,
+            ctx.currency,
+            Subcategory,
+            ProductPlacement.subcategory_id == Subcategory.id,
+            query=query,
         )
         parent = await self._session.scalar(
             select(Subcategory.id).where(
@@ -494,6 +547,8 @@ class StorefrontService:
                 # fix-wave III task 3: a product without a purchasable unit is hidden.
                 _has_units(tenant_id),
                 _priced(ProductPlacement, Product, ctx.currency),
+                # task-01h: only the positions matching the active search filter
+                *(_search_conditions(query, ctx.currency) if query is not None else []),
             )
             .order_by(ProductPlacement.sort_order, ProductPlacement.created_at, ProductPlacement.id)
         )
