@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-29 17:24+0300\n"
+"POT-Creation-Date: 2026-12-29 19:19+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: ru\n"
@@ -783,6 +783,9 @@ msgstr "Зависшая блокировка сброшена. Повторит
 
 msgid "Загрузка / пополнение товаров"
 msgstr "Загрузка / пополнение товаров"
+
+msgid "Загрузки и одобрения товара"
+msgstr "Загрузки и одобрения товара"
 
 msgid "Задание устарело. Нажмите /start, чтобы получить новое задание."
 msgstr "Задание устарело. Нажмите /start, чтобы получить новое задание."
@@ -2982,6 +2985,9 @@ msgstr "есть"
 msgid "завершена"
 msgstr "завершена"
 
+msgid "закрепление"
+msgstr "закрепление"
+
 msgid "запрещено"
 msgstr "запрещено"
 
@@ -3134,9 +3140,6 @@ msgstr "удалён"
 
 msgid "удалён — прав нет"
 msgstr "удалён — прав нет"
-
-msgid "фиксированная цена"
-msgstr "фиксированная цена"
 
 #, python-brace-format
 msgid "• {field}: {before} → {after}"
@@ -3618,6 +3621,10 @@ msgstr "📁 Подкатегория"
 msgid "📁 Файловые логи"
 msgstr "📁 Файловые логи"
 
+#, python-brace-format
+msgid "📂 Раздел: {path}"
+msgstr "📂 Раздел: {path}"
+
 msgid "📅 Конец"
 msgstr "📅 Конец"
 
@@ -3652,6 +3659,12 @@ msgstr "📋 Поток: {title}"
 msgid "📌 Закрепить"
 msgstr "📌 Закрепить"
 
+msgid "📌 Закрепление"
+msgstr "📌 Закрепление"
+
+msgid "📌 Открепление"
+msgstr "📌 Открепление"
+
 msgid "📍 Размещения"
 msgstr "📍 Размещения"
 
@@ -3664,6 +3677,10 @@ msgstr "📜 Логи"
 
 msgid "📝 Описание"
 msgstr "📝 Описание"
+
+#, python-brace-format
+msgid "📝 Описание: {description}"
+msgstr "📝 Описание: {description}"
 
 #, python-brace-format
 msgid "📝 Причина: {reason}"
@@ -3926,4 +3943,7 @@ msgstr "🧹 Очистить"
 
 msgid "🧹 Сбросить"
 msgstr "🧹 Сбросить"
+
+#~ msgid "фиксированная цена"
+#~ msgstr "фиксированная цена"
 

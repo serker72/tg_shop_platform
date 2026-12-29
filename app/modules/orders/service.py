@@ -13,6 +13,7 @@ best-effort after commit (S5: a logging failure never breaks the purchase).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -28,7 +29,14 @@ from app.modules.billing.currency_lock import tenant_currency_stmt
 from app.modules.billing.models import ledger_reference
 from app.modules.billing.service import BalanceService
 from app.modules.bot_manager.models import Customer
-from app.modules.catalog.models import ProductItem
+from app.modules.catalog.models import (
+    Category,
+    CategorySubcategory,
+    ProductItem,
+    ProductPlacement,
+    Section,
+    Subcategory,
+)
 from app.modules.catalog.service_storefront import StorefrontService
 from app.modules.iam.models import TenantSettings
 from app.modules.logging.events import ActivityEvent, AuditEvent
@@ -105,6 +113,15 @@ def ensure_sufficient(amount: Decimal, total: Decimal) -> None:
         raise DomainError("Insufficient funds", code="insufficient_funds")
 
 
+def _localized(value: Any, lang: str | None = None) -> str:
+    """``name_i18n`` (JSONB {lang: title}) -> the title in the tenant default language
+    (``lang``), else the Russian one, else any first one."""
+    if isinstance(value, dict):
+        wanted = (lang or "").strip() or "ru"
+        return str(value.get(wanted) or value.get("ru") or next(iter(value.values()), "")).strip()
+    return str(value or "").strip()
+
+
 class PurchaseService:
     """Customer-facing purchase; no IAM permissions (the buyer is a Customer)."""
 
@@ -140,6 +157,61 @@ class PurchaseService:
             raise DomainError("Customer not found", code="customer_not_found")
         return customer
 
+    async def _purchase_details(
+        self,
+        *,
+        tenant_id: UUID,
+        placement_id: UUID,
+        items: tuple[Any, ...],
+        lang: str | None = None,
+    ) -> dict[str, Any]:
+        """task-01c (remarks 8/9): the details of the delivered goods shared by the tenant
+        log and the PG audit row: the full path ``раздел → категория → подкатегория``, the
+        description / text of the delivered units and the MinIO keys of their media."""
+        rows = (
+            await self._session.execute(
+                # A subcategory may sit in several categories (task-01g M2M): the path
+                # follows the first category link of the placement's subcategory.
+                select(Section, Category, Subcategory)
+                .join(ProductPlacement, ProductPlacement.subcategory_id == Subcategory.id)
+                .join(CategorySubcategory, CategorySubcategory.subcategory_id == Subcategory.id)
+                .join(Category, Category.id == CategorySubcategory.category_id)
+                .join(Section, Section.id == Category.section_id)
+                .where(ProductPlacement.id == placement_id, ProductPlacement.tenant_id == tenant_id)
+                .order_by(Category.sort_order, Category.id)
+                .limit(1)
+            )
+        ).all()
+        path = ""
+        if rows:
+            section, category, subcategory = rows[0]
+            path = " → ".join(
+                part
+                for part in (
+                    _localized(section.name_i18n, lang),
+                    _localized(category.name_i18n, lang),
+                    _localized(subcategory.name_i18n, lang),
+                )
+                if part
+            )
+        descriptions = [
+            str(getattr(item, "description", "") or "").strip()
+            for item in items
+            if str(getattr(item, "description", "") or "").strip()
+        ]
+        media_keys: list[str] = []
+        for item in items:
+            media = getattr(item, "media", None)
+            files = media.get("files") if isinstance(media, dict) else None
+            for entry in files or []:
+                if isinstance(entry, dict) and entry.get("key"):
+                    media_keys.append(str(entry["key"]))
+        return {
+            "category_path": path,
+            "item_description": "\n".join(dict.fromkeys(descriptions)),
+            "item_media_keys": media_keys,
+        }
+
     async def _publish_purchase_log(
         self,
         *,
@@ -152,6 +224,7 @@ class PurchaseService:
         total: Decimal,
         balance_after: Decimal,
         default_language: str,
+        details: Mapping[str, Any] | None = None,
     ) -> None:
         """Append ``purchase`` to ``tenant.logs`` INSIDE the purchase transaction.
 
@@ -195,6 +268,8 @@ class PurchaseService:
                 "currency": order.currency,
                 "balance_after": str(balance_after),
                 "purchase_number": purchase_number,
+                # task-01c (remark 8): path / description / media of the delivered goods
+                **(details or {}),
             },
             idempotency_key=tenant_log_idempotency_key(TenantLogEventType.PURCHASE, order.id),
         )
@@ -312,6 +387,14 @@ class PurchaseService:
                 )
             await self._session.flush()
             # Tenant log event (same transaction, before the commit; ``clients`` stream).
+            # task-01c (Stage E, B): the details are computed ONCE per purchase and shared
+            # by the tenant log and the PG audit row (one SELECT with the path joins).
+            details = await self._purchase_details(
+                tenant_id=tenant_id,
+                placement_id=placement_id,
+                items=items,
+                lang=ctx.default_language,
+            )
             await self._publish_purchase_log(
                 tenant_id=tenant_id,
                 order=order,
@@ -322,6 +405,7 @@ class PurchaseService:
                 total=total,
                 balance_after=balance.amount,
                 default_language=ctx.default_language,
+                details=details,
             )
             # 4. Financial audit inside the transaction (errors roll everything back).
             remainder = balance.amount
@@ -340,6 +424,30 @@ class PurchaseService:
                         "currency": currency,
                         "balance_after": str(remainder),
                         "reference": reference,
+                    },
+                    result="success",
+                ),
+            )
+            # task-01c (remark 9): the full purchase details go to the PG audit as well -
+            # the row is the source of truth when the TG log group is deleted / unavailable.
+            await self._audit.record(
+                self._session,
+                AuditEvent(
+                    actor_type="user",
+                    actor_id=telegram_user_id,
+                    telegram_bot_id=telegram_bot_id or None,
+                    action="purchase",
+                    tenant_id=tenant_id,
+                    entity_type="order",
+                    entity_id=order.id,
+                    payload={
+                        "customer_id": str(customer.id),
+                        "product_id": str(card.product_id),
+                        "product_title": card.name,
+                        "quantity": order.quantity,
+                        "amount": str(total),
+                        "currency": currency,
+                        **details,
                     },
                     result="success",
                 ),

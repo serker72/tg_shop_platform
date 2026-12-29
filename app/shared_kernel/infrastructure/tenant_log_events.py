@@ -7,7 +7,7 @@ consumer renders. Nothing here imports ``app.modules.*`` - the enabled-channel g
 Queue :data:`TENANT_LOG_QUEUE` (durable, DLQ :data:`TENANT_LOG_DLQ_QUEUE`), relayed by
 ``RELAY_QUEUES``. Envelope (outbox payload, JSON)::
 
-    {"v": 1, "tenant_id": "<uuid>", "stream": "clients|catalog|ops", "type": "<event>",
+    {"v": 1, "tenant_id": "<uuid>", "stream": "clients|catalog|ops|stock", "type": "<event>",
      "occurred_at": "<ISO-8601 UTC>", "payload": {...}}
 
 ``payload`` fields per :class:`TenantLogEventType` (names fixed by the execution plan):
@@ -16,8 +16,10 @@ Queue :data:`TENANT_LOG_QUEUE` (durable, DLQ :data:`TENANT_LOG_DLQ_QUEUE`), rela
   quantity, amount, currency, balance_after, purchase_number}; ``topup`` {payment_id, provider,
   customer_id, customer_display, amount, currency, balance_after, txid?}
 * ``catalog``: ``catalog_change`` {action, entity_type, entity_id, entity_title, details,
-  actor_display}; ``stock_upload`` {product_id, product_title, items_count, media_keys (<=10),
-  actor_display}; ``stock_item_change`` {action, item_id, product_title, actor_display, details}
+  actor_display}
+* ``stock`` (task-01c, the 4th stream): ``stock_upload`` {product_id, product_title,
+  items_count, media_keys (<=10), actor_display}; ``stock_item_change`` {action, item_id,
+  product_title, actor_display, details}
 * ``ops``: ``settings_change`` {changes, actor_display, shop_name?}; ``role_change``
   {action, entity_type,
   entity_title, details, actor_display}; ``staff_change`` {action, staff_display, details,
@@ -32,6 +34,7 @@ their members later. Delivery is at-least-once WITHOUT de-duplication (user deci
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -80,6 +83,7 @@ class LogStream(StrEnum):
     CLIENTS = "clients"
     CATALOG = "catalog"
     OPS = "ops"
+    STOCK = "stock"  # task-01c: uploads + approvals / rejects / pins of units (4th group)
 
 
 class TenantLogEventType(StrEnum):
@@ -103,8 +107,8 @@ EVENT_STREAMS: Final[Mapping[TenantLogEventType, LogStream]] = {
     TenantLogEventType.PURCHASE: LogStream.CLIENTS,
     TenantLogEventType.TOPUP: LogStream.CLIENTS,
     TenantLogEventType.CATALOG_CHANGE: LogStream.CATALOG,
-    TenantLogEventType.STOCK_UPLOAD: LogStream.CATALOG,
-    TenantLogEventType.STOCK_ITEM_CHANGE: LogStream.CATALOG,
+    TenantLogEventType.STOCK_UPLOAD: LogStream.STOCK,
+    TenantLogEventType.STOCK_ITEM_CHANGE: LogStream.STOCK,
     TenantLogEventType.SETTINGS_CHANGE: LogStream.OPS,
     TenantLogEventType.ROLE_CHANGE: LogStream.OPS,
     TenantLogEventType.STAFF_CHANGE: LogStream.OPS,
@@ -161,14 +165,21 @@ def unique_log_key(event_type: TenantLogEventType | str) -> str:
 def log_display(
     *, username: str | None = None, name: str | None = None, telegram_id: int | None = None
 ) -> str:
-    """Human title of a Telegram person: ``@username`` > name > ``id <telegram_id>``."""
-    user = (username or "").strip().lstrip("@")
-    if user:
-        return f"@{user}"
-    title = (name or "").strip()
+    """Human title of a Telegram person (task-01c, remark 8): the name, ``@username``
+    when present, and the copyable ``<code>telegram_id</code>`` - always all known parts.
+    Rendered with ``parse_mode=HTML`` by the tenant log consumer."""
+    # The tenant log is sent with parse_mode=HTML (task-01c): the name and the username
+    # are user data and are escaped here, the ``<code>`` tags are the markup itself.
+    parts: list[str] = []
+    title = html.escape((name or "").strip())
     if title:
-        return title
-    return f"id {telegram_id}" if telegram_id is not None else ""
+        parts.append(title)
+    user = html.escape((username or "").strip().lstrip("@"))
+    if user:
+        parts.append(f"@{user}")
+    if telegram_id is not None:
+        parts.append(f"<code>{telegram_id}</code>")
+    return " ".join(parts)
 
 
 def build_envelope(

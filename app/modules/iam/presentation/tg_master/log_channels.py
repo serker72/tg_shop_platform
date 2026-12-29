@@ -165,6 +165,7 @@ def _stream_title(stream: str) -> str:
         "clients": _("Клиенты"),
         "catalog": _("Каталог"),
         "ops": _("Операции"),
+        "stock": _("Загрузки и одобрения товара"),
     }.get(stream, stream)
 
 

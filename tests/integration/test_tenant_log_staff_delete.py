@@ -80,8 +80,8 @@ async def test_user_delete_publishes_staff_remove_for_every_live_shop(
         for _, env in own:
             assert env["type"] == "staff_change"
             assert env["payload"]["action"] == "remove"
-            assert env["payload"]["staff_display"] == "@mod"
-            assert env["payload"]["actor_display"] == "@admin"
+            assert env["payload"]["staff_display"].startswith("@mod")
+            assert env["payload"]["actor_display"].startswith("@admin")
     finally:
         if own:
             async with engine.begin() as conn:

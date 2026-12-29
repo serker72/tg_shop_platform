@@ -230,7 +230,7 @@ class TenantLogChannel(BaseEntity, Base):
     """Where one log stream of a shop is delivered (milestone III, tenant-log-streams).
 
     * At most one row per ``(tenant_id, stream)``; ``stream`` is one of :data:`LOG_STREAMS`
-      (``clients`` / ``catalog`` / ``ops``).
+      (``clients`` / ``catalog`` / ``ops`` / ``stock``).
     * ``chat_id`` is a Telegram chat id (``-100…`` supergroup/channel allowed);
       ``message_thread_id`` is a forum topic (``NULL`` = the chat's general topic) and must
       be positive when set (CHECK ``thread_positive``).

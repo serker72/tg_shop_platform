@@ -757,7 +757,7 @@ async def test_purchase_log_events_carry_running_purchase_numbers(
             str(second.order.id),
         ]
         assert envelopes[1]["payload"]["amount"] == str(second.order.total_amount)
-        assert envelopes[1]["payload"]["customer_display"] == f"id {BUYER}"
+        assert envelopes[1]["payload"]["customer_display"] == f"<code>{BUYER}</code>"
     finally:
         if rows:
             async with clean_db.begin() as conn:

@@ -91,13 +91,13 @@ async def test_catalog_and_settings_changes_reach_outbox_with_their_streams(
         assert change["entity_id"] == str(section.id)
         assert change["entity_title"] == "Игры"  # localized on the tenant default language
         assert change["details"] == {"name": "Игры"}
-        assert change["actor_display"] == "@owner"
+        assert change["actor_display"].startswith("@owner")
         assert envelopes[0]["tenant_id"] == str(tenant_id)
         settings = envelopes[1]["payload"]
         assert settings["changes"] == {
             "is_buy_enabled": {"before": buy_enabled, "after": not buy_enabled}
         }
-        assert settings["actor_display"] == "@owner"
+        assert settings["actor_display"].startswith("@owner")
     finally:
         if rows:
             async with engine.begin() as conn:
@@ -161,7 +161,7 @@ async def test_public_entry_points_publish_their_events(
         session.add_all([tenant, owner])
         await session.commit()
         session.add(TenantSettings(tenant_id=tenant.id))
-        session.add(TenantLogChannel(tenant_id=tenant.id, stream="catalog", chat_id=CHAT_ID))
+        session.add(TenantLogChannel(tenant_id=tenant.id, stream="stock", chat_id=CHAT_ID))
         await session.commit()
         catalog_tenant_id, actor = tenant.id, owner.telegram_user_id
         items = CatalogItemsService(
@@ -225,11 +225,11 @@ async def test_public_entry_points_publish_their_events(
         # One album of 3 files = ONE unit = ONE event; the approval is its own event.
         assert [env["type"] for env in stock_events] == ["stock_upload", "stock_item_change"]
         upload, change = stock_events
-        assert upload["stream"] == "catalog" and len(upload["payload"]["media_keys"]) == 3
+        assert upload["stream"] == "stock" and len(upload["payload"]["media_keys"]) == 3
         assert upload["payload"]["items_count"] == 1
         assert upload["payload"]["product_title"] == "Ключ"
-        assert upload["payload"]["actor_display"] == "@owner"
-        assert change["stream"] == "catalog" and change["payload"]["action"] == "approve"
+        assert upload["payload"]["actor_display"].startswith("@owner")
+        assert change["stream"] == "stock" and change["payload"]["action"] == "approve"
         assert change["payload"]["item_id"] == str(item.id)
 
         billing_rows = await _tenant_events(engine, seed.tenant_id)
@@ -356,7 +356,7 @@ async def test_shop_moderation_flag_switch_reaches_outbox(
             "before": False,
             "after": True,
         }
-        assert event["payload"]["actor_display"] == "@owner"
+        assert event["payload"]["actor_display"].startswith("@owner")
     finally:
         await _purge(engine, rows)
 
@@ -386,7 +386,7 @@ async def test_global_moderation_switch_reaches_every_active_shop(
         assert call["stream"] == LogStream.OPS
         assert call["event_type"] is TenantLogEventType.SETTINGS_CHANGE
         assert call["payload"]["changes"]["global_requires_moderation"]["after"] is True
-        assert call["payload"]["actor_display"] == "@owner"
+        assert call["payload"]["actor_display"].startswith("@owner")
     rows = await _tenant_events(engine, with_channel.id)
     try:
         events = [

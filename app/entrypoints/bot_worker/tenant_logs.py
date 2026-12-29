@@ -493,7 +493,7 @@ def _stock_actions(gettext: Callable[[str], str]) -> dict[str, str]:
     return {
         "approve": gettext("одобрение"),
         "reject": gettext("отклонение"),
-        "set_fixed": gettext("фиксированная цена"),
+        "set_fixed": gettext("закрепление"),
         "update_description": gettext("изменение описания"),
         "archive": gettext("архивирование"),
     }
@@ -557,6 +557,27 @@ def render_event(
                 balance=_value(payload.get("balance_after"), gettext), currency=currency
             ),
         ]
+        # task-01c (remark 8): the full path, the description / text and the media of the
+        # delivered goods. Old payloads without the keys render exactly as before.
+        if payload.get("category_path"):
+            lines.append(
+                gettext("📂 Раздел: {path}").format(
+                    path=_value(payload.get("category_path"), gettext)
+                )
+            )
+        if payload.get("item_description"):
+            lines.append(
+                gettext("📝 Описание: {description}").format(
+                    description=_value(payload.get("item_description"), gettext)
+                )
+            )
+        media_keys = payload.get("item_media_keys") or []
+        if media_keys:
+            lines.append(
+                gettext("📎 Медиа: {count}").format(
+                    count=len(media_keys) if isinstance(media_keys, list) else 1
+                )
+            )
     elif event_type is TenantLogEventType.TOPUP:
         currency = payload.get("currency") or ""
         lines += [
@@ -706,12 +727,14 @@ def render_event(
         ]
         lines += _actor_line(payload, gettext)
     elif event_type is TenantLogEventType.STOCK_ITEM_CHANGE:
+        action = str(payload.get("action", ""))
+        action_label = _action_label(action, _stock_actions(gettext), gettext)
+        if action == "set_fixed":
+            # task-01c (remark 19): the pin is a first-class event of the 4th stream.
+            pinned = (payload.get("details") or {}).get("is_fixed")
+            action_label = gettext("📌 Закрепление") if pinned else gettext("📌 Открепление")
         lines += [
-            gettext("🏷 Сток: {action}").format(
-                action=_action_label(
-                    str(payload.get("action", "")), _stock_actions(gettext), gettext
-                )
-            ),
+            gettext("🏷 Сток: {action}").format(action=action_label),
             gettext("📦 Позиция: {product}").format(
                 product=_value(payload.get("product_title"), gettext)
             ),
@@ -750,6 +773,7 @@ def stream_title(stream: LogStream, gettext: Callable[[str], str]) -> str:
         LogStream.CLIENTS: gettext("Клиенты"),
         LogStream.CATALOG: gettext("Каталог"),
         LogStream.OPS: gettext("Операции"),
+        LogStream.STOCK: gettext("Загрузки и одобрения товара"),
     }[stream]
 
 
@@ -1045,12 +1069,22 @@ def register_tenant_log_consumer(
         first = plan.media[0]
         if len(plan.media) == 1:
             sender = getattr(bot, _MEDIA_SENDERS[first.kind])
-            return sender(chat_id, first.file, caption=caption, message_thread_id=thread_id)
+            return sender(
+                chat_id,
+                first.file,
+                caption=caption,
+                message_thread_id=thread_id,
+                parse_mode="HTML",
+            )
         inputs = [
             (
-                InputMediaPhoto(media=item.file, caption=caption if index == 0 else None)
+                InputMediaPhoto(
+                    media=item.file, caption=caption if index == 0 else None, parse_mode="HTML"
+                )
                 if item.kind == "photo"
-                else InputMediaVideo(media=item.file, caption=caption if index == 0 else None)
+                else InputMediaVideo(
+                    media=item.file, caption=caption if index == 0 else None, parse_mode="HTML"
+                )
             )
             for index, item in enumerate(plan.media)
         ]
@@ -1114,7 +1148,11 @@ def register_tenant_log_consumer(
                             await send_with_retry(
                                 chat_id,
                                 partial(
-                                    bot.send_message, chat_id, part, message_thread_id=thread_id
+                                    bot.send_message,
+                                    chat_id,
+                                    part,
+                                    message_thread_id=thread_id,
+                                    parse_mode="HTML",
                                 ),
                                 tokens=1,
                             )

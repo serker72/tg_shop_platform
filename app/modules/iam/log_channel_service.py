@@ -84,7 +84,10 @@ _log = structlog.get_logger(__name__)
 
 
 def validate_log_stream(stream: str) -> str:
-    """One of :data:`~app.modules.iam.models.LOG_STREAMS` (``clients`` / ``catalog`` / ``ops``)."""
+    """One of :data:`~app.modules.iam.models.LOG_STREAMS`.
+
+    ``clients`` / ``catalog`` / ``ops`` / ``stock`` (the 4th stream, task-01c).
+    """
     if stream not in LOG_STREAMS:
         raise ValidationError(f"Unknown log stream {stream!r}", code=INVALID_LOG_STREAM)
     return stream

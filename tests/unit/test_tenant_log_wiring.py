@@ -158,9 +158,9 @@ _PERMISSIONS: Any = _ns(require=_noop, check=_noop)
 
 
 def test_log_display_prefers_username_then_name_then_id() -> None:
-    assert log_display(username="@alice", telegram_id=1) == "@alice"
-    assert log_display(username="  ", name="Bob", telegram_id=1) == "Bob"
-    assert log_display(username=None, name=None, telegram_id=555) == "id 555"
+    assert log_display(username="@alice", telegram_id=1) == "@alice <code>1</code>"
+    assert log_display(username="  ", name="Bob", telegram_id=1) == "Bob <code>1</code>"
+    assert log_display(username=None, name=None, telegram_id=555) == "<code>555</code>"
     assert log_display() == ""
 
 
@@ -199,7 +199,7 @@ async def test_purchase_source_payload_key_and_count_including_current() -> None
     assert call["payload"] == {
         "order_id": str(order_id),
         "customer_id": str(customer_id),
-        "customer_display": "id 555",
+        "customer_display": "<code>555</code>",
         "product_id": str(product_id),
         "product_title": "Key",
         "quantity": 2,
@@ -208,6 +208,9 @@ async def test_purchase_source_payload_key_and_count_including_current() -> None
         "balance_after": "15.00",
         "purchase_number": 7,
     }
+    # task-01c (remark 8): the path / description / media of the delivered goods are passed
+    # ready (``details=``) - the publisher called without them keeps the base payload.
+    assert "category_path" not in call["payload"]
     # The count statement targets the orders of the tenant + customer.
     count_stmt = str(session.statements[0])
     assert (
@@ -255,7 +258,7 @@ async def test_topup_source_payload_provider_and_optional_txid() -> None:
         "payment_id": str(payment_id),
         "provider": "btcpay",
         "customer_id": str(customer_id),
-        "customer_display": "@alice",
+        "customer_display": "@alice <code>555</code>",
         "amount": "10",
         "currency": "USD",
         "balance_after": "12.00",
@@ -296,7 +299,7 @@ async def test_balance_adjustment_source_payload_and_reference_key() -> None:
     assert call["idempotency_key"] == f"balance_adjustment:{reference}"
     assert call["payload"] == {
         "customer_id": str(customer_id),
-        "customer_display": "@carol",
+        "customer_display": "@carol <code>7</code>",
         "amount": "-2.50",
         "currency": "USD",
         "reason": "correction",
@@ -371,8 +374,8 @@ async def test_staff_change_from_user_create_audit() -> None:
     assert call["tenant_id"] == TENANT  # global action -> the shop the staff is assigned to
     assert call["idempotency_key"].startswith("staff_change:")
     assert call["payload"]["action"] == "add"
-    assert call["payload"]["staff_display"] == "@boss"
-    assert call["payload"]["actor_display"] == "@boss"
+    assert call["payload"]["staff_display"] == "@boss <code>4242</code>"
+    assert call["payload"]["actor_display"] == "@boss <code>4242</code>"
     assert "timezone" not in call["payload"]["details"]
     assert call["payload"]["details"]["telegram_user_id"] == 777
 
@@ -420,7 +423,7 @@ async def test_settings_change_payload_changed_fields_only() -> None:
     assert call["idempotency_key"].startswith("settings_change:")
     assert call["payload"] == {
         "changes": {"is_buy_enabled": {"before": False, "after": True}},
-        "actor_display": "@boss",
+        "actor_display": "@boss <code>4242</code>",
     }
 
 
@@ -447,7 +450,7 @@ async def test_role_change_payload_title_and_compact_details() -> None:
         "entity_type": "role",
         "entity_title": "Manager",
         "details": {"granted": ["products.edit"], "revoked": []},
-        "actor_display": "@boss",
+        "actor_display": "@boss <code>4242</code>",
     }
     assert _role_log_details("rename", {"name": "Old"}, {"name": "New"}) == {"name": "New"}
     assert _role_log_details("delete", {"is_deleted": False}, {"is_deleted": True}) == {
@@ -489,7 +492,7 @@ async def test_catalog_change_verb_from_audit_payload_and_localized_title() -> N
         "entity_id": str(section_id),
         "entity_title": "Игры",  # tenant default language
         "details": {"deleted": True},
-        "actor_display": "@manager",
+        "actor_display": "@manager <code>4242</code>",
     }
 
     # Explicit verb where the payload is ambiguous ({"name"} = create OR rename).
@@ -557,7 +560,7 @@ async def test_catalog_batch_is_one_event_with_the_number_of_entities() -> None:
     assert call["payload"]["details"]["is_active"] is False
     assert "bulk" not in call["payload"]["details"]
     assert len(call["payload"]["details"]["entity_ids"]) == 3
-    assert call["payload"]["actor_display"] == f"id {ACTOR}"
+    assert call["payload"]["actor_display"] == f"<code>{ACTOR}</code>"
     # Nothing changed (or nothing pending) -> no event; the pending list is drained.
     await service.publish_batch_log(ACTOR, TENANT, "bulk_set_active", changed=0)
     assert len(rec.calls) == 1 and service._pending_log == []
@@ -575,7 +578,7 @@ async def test_stock_upload_is_one_event_per_upload_call_with_limited_media_keys
     keys = [f"catalog/items/{TENANT}/{item_id}/{i}.jpg" for i in range(12)]
     await service._publish_stock_upload(ACTOR, TENANT, product, keys)
     call = rec.last
-    assert call["stream"] is LogStream.CATALOG
+    assert call["stream"] is LogStream.STOCK
     assert call["event_type"] is TenantLogEventType.STOCK_UPLOAD
     assert call["idempotency_key"].startswith("stock_upload:")
     assert (
@@ -585,7 +588,7 @@ async def test_stock_upload_is_one_event_per_upload_call_with_limited_media_keys
             "product_title": "Ключ",
             "items_count": 1,  # an album = ONE call = ONE unit with several media files
             "media_keys": keys[:10],
-            "actor_display": "@manager",
+            "actor_display": "@manager <code>4242</code>",
         }
     )
     # A separate single photo is a separate unit and a separate event (unique keys).
@@ -613,14 +616,14 @@ async def test_stock_item_change_payload(method: str, details: dict[str, Any]) -
     item = _ns(id=item_id, product_id=product_id)
     await service._publish_stock_change(ACTOR, TENANT, method, item, details)
     call = rec.last
-    assert call["stream"] is LogStream.CATALOG
+    assert call["stream"] is LogStream.STOCK
     assert call["event_type"] is TenantLogEventType.STOCK_ITEM_CHANGE
     assert call["idempotency_key"].startswith("stock_item_change:")
     assert call["payload"] == {
         "action": method,
         "item_id": str(item_id),
         "product_title": "Ключ",
-        "actor_display": f"id {ACTOR}",
+        "actor_display": f"<code>{ACTOR}</code>",
         "details": details,
     }
 
@@ -697,7 +700,7 @@ async def test_mailing_started_payload_key_and_audience_count() -> None:
         "mailing_id": str(mailing_id),
         "title": "Акция!",
         "audience_count": 0,
-        "actor_display": "@manager",
+        "actor_display": "@manager <code>4242</code>",
     }
     # Only the first line, clipped to 80 chars; the audience is whatever ``launch`` froze.
     mailing = _mailing(mailing_id, text="я" * 100 + "\nхвост")
@@ -710,7 +713,7 @@ async def test_mailing_started_payload_key_and_audience_count() -> None:
         ACTOR, _mailing(mailing_id, text=" \n")
     )
     assert rec.last["payload"]["title"] == ""
-    assert rec.last["payload"]["actor_display"] == f"id {ACTOR}"
+    assert rec.last["payload"]["actor_display"] == f"<code>{ACTOR}</code>"
     # No publisher -> nothing is published.
     await _mailing_service(None, session)._publish_started(ACTOR, mailing)
     assert len(rec.calls) == 3

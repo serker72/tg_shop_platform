@@ -180,7 +180,11 @@ class CatalogItemsService(CatalogService):
                     "product_change",
                     "product_item",
                     item.id,
-                    {"media_type": media_type, "is_published": published},
+                    {
+                        "media_type": media_type,
+                        "is_published": published,
+                        **await self._unit_audit_details(tenant_id, item),
+                    },
                 )
                 # Tenant log: ONE stock_upload per upload call (= one user batch), same tx.
                 await self._publish_stock_upload(actor, tenant_id, product, keys)
@@ -275,7 +279,12 @@ class CatalogItemsService(CatalogService):
             item.is_published = True
             await self.session.flush()
             await self._audit(
-                actor, tenant_id, "product_change", "product_item", item.id, {"approved": True}
+                actor,
+                tenant_id,
+                "product_change",
+                "product_item",
+                item.id,
+                {"approved": True, **await self._unit_audit_details(tenant_id, item)},
             )
             await self._publish_stock_change(actor, tenant_id, "approve", item, {})
             return item
@@ -288,7 +297,12 @@ class CatalogItemsService(CatalogService):
         async with self._transaction():
             await self.items.soft_delete(item)
             await self._audit(
-                actor, tenant_id, "product_change", "product_item", item.id, {"rejected": True}
+                actor,
+                tenant_id,
+                "product_change",
+                "product_item",
+                item.id,
+                {"rejected": True, **await self._unit_audit_details(tenant_id, item)},
             )
             await self._publish_stock_change(actor, tenant_id, "reject", item, {"rejected": True})
 
@@ -304,7 +318,15 @@ class CatalogItemsService(CatalogService):
             item.is_fixed = flag
             await self.session.flush()
             await self._audit(
-                actor, tenant_id, "product_change", "product_item", item.id, {"is_fixed": flag}
+                actor,
+                tenant_id,
+                "product_change",
+                "product_item",
+                item.id,
+                {
+                    "is_fixed": flag,
+                    **await self._unit_audit_details(tenant_id, item, with_description=False),
+                },
             )
             await self._publish_stock_change(
                 actor, tenant_id, "set_fixed", item, {"is_fixed": flag}
@@ -348,6 +370,34 @@ class CatalogItemsService(CatalogService):
 
     # --- tenant log sources (milestone III, stream ``catalog``) ---------------------------
 
+    async def _unit_audit_details(
+        self, tenant_id: UUID, item: Any, *, with_description: bool = True
+    ) -> dict[str, Any]:
+        """task-01c (decision 2A): the details of a unit operation written to the PG audit
+        next to the minimal payload - the localized product title (tenant default language,
+        the same source as the tenant log), the description / text of the unit and the MinIO
+        keys of its media (the files themselves stay in the storage)."""
+        details: dict[str, Any] = {
+            "product_title": "",
+            "item_media_keys": [],
+        }
+        if with_description:
+            details["item_description"] = str(getattr(item, "description", "") or "")
+        try:
+            details["item_media_keys"] = [
+                str(entry["key"])
+                for entry in (getattr(item, "media", None) or {}).get("files", [])
+                if isinstance(entry, dict) and entry.get("key")
+            ]
+            product_id = getattr(item, "product_id", None)
+            if product_id is not None:
+                details["product_title"] = await self.log_entity_title(
+                    tenant_id, "product", product_id
+                )
+        except Exception:  # noqa: BLE001 - the audit details are best-effort, same tx
+            _log.warning("unit_audit_details_unavailable", tenant_id=str(tenant_id))
+        return details
+
     async def _publish_stock_upload(
         self, actor: int, tenant_id: UUID, product: Product, keys: Sequence[str]
     ) -> None:
@@ -362,7 +412,7 @@ class CatalogItemsService(CatalogService):
         await self._tenant_log.publish(
             self.session,
             tenant_id=tenant_id,
-            stream=LogStream.CATALOG,
+            stream=LogStream.STOCK,
             event_type=TenantLogEventType.STOCK_UPLOAD,
             payload={
                 "product_id": str(product.id),
@@ -384,7 +434,7 @@ class CatalogItemsService(CatalogService):
         await self._tenant_log.publish(
             self.session,
             tenant_id=tenant_id,
-            stream=LogStream.CATALOG,
+            stream=LogStream.STOCK,
             event_type=TenantLogEventType.STOCK_ITEM_CHANGE,
             payload={
                 "action": action,

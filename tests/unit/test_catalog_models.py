@@ -165,6 +165,8 @@ def test_indexes() -> None:
         "ix_category_subcategories_tenant_id": (["tenant_id"], False),
     }
     assert _indexes(PRODUCTS) == {
+        # task-01h: functional trigram index of the storefront search (expression, no columns)
+        "ix_products_search_text_gin": ([], False),
         "ix_products_is_deleted": (["is_deleted"], False),
         "ix_products_tenant_id": (["tenant_id"], False),
     }

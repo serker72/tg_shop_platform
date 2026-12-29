@@ -270,7 +270,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
         await h.handle(_envelope(), _message())
     args, kwargs = h.bot.send_message.await_args
     assert args[0] == -1001
-    assert kwargs == {"message_thread_id": 7}
+    assert kwargs == {"message_thread_id": 7, "parse_mode": "HTML"}
     text = args[1]
     for expected in (
         "Покупка #3",
@@ -394,7 +394,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
         ),
         (
             TenantLogEventType.STOCK_UPLOAD,
-            LogStream.CATALOG,
+            LogStream.STOCK,
             {
                 "product_title": "Ключ",
                 "items_count": 1,
@@ -405,7 +405,7 @@ async def test_purchase_is_rendered_in_tenant_timezone_and_sent_to_topic(
         ),
         (
             TenantLogEventType.STOCK_ITEM_CHANGE,
-            LogStream.CATALOG,
+            LogStream.STOCK,
             {
                 "action": "reject",
                 "item_id": "i",
@@ -845,12 +845,12 @@ async def test_stock_upload_album_with_caption_and_thread_id(
         "media_keys": ["catalog/items/t/0.jpg", "catalog/items/t/1.mp4", "catalog/items/t/2.png"],
         "actor_display": "@staff",
     }
-    await h.handle(
-        _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), _message()
-    )
+    await h.handle(_envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.STOCK, payload), _message())
     args, kwargs = h.bot.send_media_group.await_args
+    # parse_mode lives on every InputMedia* of the group (task-01c Stage E, HTML text)
     assert args[0] == -1001 and kwargs == {"message_thread_id": 7}
     inputs = args[1]
+    assert all(getattr(item, "parse_mode", None) == "HTML" for item in inputs)
     assert [type(i) for i in inputs] == [InputMediaPhoto, InputMediaVideo, InputMediaPhoto]
     assert inputs[0].caption is not None and inputs[0].caption.startswith("📥 Загрузка стока")
     assert "📎 Медиа: 3" in inputs[0].caption and inputs[1].caption is None
@@ -869,9 +869,7 @@ async def test_stock_upload_media_is_capped_at_ten(monkeypatch: pytest.MonkeyPat
         "items_count": 1,
         "media_keys": [f"k/{i}.jpg" for i in range(12)],
     }
-    await h.handle(
-        _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), _message()
-    )
+    await h.handle(_envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.STOCK, payload), _message())
     assert storage.get.await_count == 10
     assert len(h.bot.send_media_group.await_args_list[0].args[1]) == 10
     assert h.bot.send_media_group.await_args_list[0].kwargs == {"message_thread_id": None}
@@ -885,15 +883,13 @@ async def test_long_text_goes_in_parts_before_single_photo_without_caption(
     h = _register(monkeypatch, storage=storage)
     h.channels[TENANT] = _channel()
     payload = {"product_title": "Ключ " * 1000, "items_count": 1, "media_keys": ["k/a.jpg"]}
-    await h.handle(
-        _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), _message()
-    )
+    await h.handle(_envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.STOCK, payload), _message())
     parts = [c.args[1] for c in h.bot.send_message.await_args_list]
     assert len(parts) >= 2 and all(utf16_len(p) <= TEXT_MAX_CHARS for p in parts)
     assert "Ключ" in "".join(parts).replace("\n", "")
     args, kwargs = h.bot.send_photo.await_args
     assert args[0] == -1001 and isinstance(args[1], BufferedInputFile)
-    assert kwargs == {"caption": None, "message_thread_id": 7}
+    assert kwargs == {"caption": None, "message_thread_id": 7, "parse_mode": "HTML"}
 
 
 # --- DI through TestRabbitBroker -----------------------------------------------------------
@@ -1008,7 +1004,7 @@ async def test_media_is_loaded_inside_the_stream_lock(monkeypatch: pytest.Monkey
             "items_count": 1,
             "media_keys": [f"{prefix}/1.jpg", f"{prefix}/2.jpg"],
         }
-        return _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload)
+        return _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.STOCK, payload)
 
     await asyncio.gather(h.handle(body("first"), _message()), h.handle(body("second"), _message()))
     assert snapshots == [
@@ -1250,7 +1246,7 @@ async def test_missing_stock_media_is_sent_as_text_without_media(
     message = SimpleNamespace(headers={"traceparent": "00-abc-def-01"}, message_id="amqp-1")
     with capture_logs() as logs:
         await h.handle(
-            _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.CATALOG, payload), message
+            _envelope(TenantLogEventType.STOCK_UPLOAD, LogStream.STOCK, payload), message
         )
     warnings = [e for e in logs if e["event"] == "tenant_log_media_missing"]
     assert len(warnings) == 1
@@ -1259,7 +1255,7 @@ async def test_missing_stock_media_is_sent_as_text_without_media(
         warnings[0]["tenant_id"],
         warnings[0]["stream"],
         warnings[0]["type"],
-    ) == ("k/1.jpg", str(TENANT), "catalog", "stock_upload")
+    ) == ("k/1.jpg", str(TENANT), "stock", "stock_upload")
     assert (warnings[0]["message_id"], warnings[0]["traceparent"]) == ("amqp-1", "00-abc-def-01")
     h.bot.send_message.assert_awaited_once()
     assert "📥 Загрузка стока" in h.bot.send_message.await_args.args[1]

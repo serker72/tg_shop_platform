@@ -162,7 +162,7 @@ async def test_publisher_skips_without_enabled_channel(
         session.add(
             TenantLogChannel(
                 tenant_id=tenant.id,
-                stream=LogStream.CATALOG.value,
+                stream=LogStream.STOCK.value,
                 chat_id=CHAT_ID,
                 is_enabled=False,
             )
@@ -183,7 +183,7 @@ async def test_publisher_skips_without_enabled_channel(
             await publisher.publish(
                 session,
                 tenant_id=tenant.id,
-                stream=LogStream.CATALOG,
+                stream=LogStream.STOCK,
                 event_type=TenantLogEventType.STOCK_UPLOAD,
                 payload={"product_id": "p"},
                 idempotency_key=key_catalog,

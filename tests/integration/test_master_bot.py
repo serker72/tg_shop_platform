@@ -365,6 +365,7 @@ async def test_dialog_log_channels_real_db(
             "⚪ Клиенты — не настроен",
             "⚪ Каталог — не настроен",
             "⚪ Операции — не настроен",
+            "⚪ Загрузки и одобрения товара — не настроен",
         ]
 
         await log_channels_on_chat_id(AsyncMock(), None, manager, -1001234567890)

@@ -103,7 +103,7 @@ async def test_shop_moderation_flag_change_publishes_one_ops_event(enabled: bool
     assert call["idempotency_key"].startswith("settings_change:")
     payload = call["payload"]
     assert payload["changes"] == {"requires_moderation": {"before": not enabled, "after": enabled}}
-    assert payload["actor_display"] == "@owner"
+    assert payload["actor_display"] == f"@owner <code>{ACTOR}</code>"
     assert payload["shop_name"] == "Шляпа"
 
 
@@ -112,7 +112,7 @@ async def test_shop_moderation_flag_without_username_logs_telegram_id() -> None:
     service, tenant = _admin(rec, current=False)
     service._session = FakeSession(execute=(None, ACTOR))  # type: ignore[assignment]
     await service.set_requires_moderation(ACTOR, tenant.id, True)
-    assert rec.last["payload"]["actor_display"] == f"id {ACTOR}"
+    assert rec.last["payload"]["actor_display"] == f"<code>{ACTOR}</code>"
 
 
 async def test_shop_moderation_flag_noop_publishes_nothing() -> None:
@@ -227,7 +227,8 @@ async def test_global_moderation_switch_publishes_one_event_per_active_shop(
         assert call["idempotency_key"].startswith("settings_change:")
         assert call["payload"]["changes"]["global_requires_moderation"]["after"] is enabled
         assert "before" in call["payload"]["changes"]["global_requires_moderation"]
-        assert call["payload"]["actor_display"] in ("@owner", f"id {ACTOR}")
+        expected = (f"@owner <code>{ACTOR}</code>", f"<code>{ACTOR}</code>")
+        assert call["payload"]["actor_display"] in expected
     assert len({call["idempotency_key"] for call in rec.calls}) == 2
 
 

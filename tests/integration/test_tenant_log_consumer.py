@@ -335,13 +335,13 @@ async def test_album_charges_one_rate_token_per_media_on_real_redis(
     async with AsyncSession(engine, expire_on_commit=False) as session:
         tenant = await _new_tenant(session)
         session.add(
-            TenantLogChannel(tenant_id=tenant.id, stream=LogStream.CATALOG.value, chat_id=chat_id)
+            TenantLogChannel(tenant_id=tenant.id, stream=LogStream.STOCK.value, chat_id=chat_id)
         )
         await session.commit()
         tenant_id = tenant.id
     body = build_envelope(
         tenant_id=tenant_id,
-        stream=LogStream.CATALOG,
+        stream=LogStream.STOCK,
         event_type=TenantLogEventType.STOCK_UPLOAD,
         payload={
             "product_title": "Ключ",

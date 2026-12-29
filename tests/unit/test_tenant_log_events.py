@@ -81,14 +81,14 @@ async def test_publish_appends_envelope_to_tenant_logs(
     ok = await publisher.publish(
         session,
         tenant_id=tenant_id,
-        stream="catalog",
+        stream="stock",
         event_type=TenantLogEventType.STOCK_UPLOAD,
         payload=payload,
         idempotency_key="stock_upload:p-1",
     )
 
     assert ok is True
-    gate.assert_awaited_once_with(session, tenant_id, LogStream.CATALOG)
+    gate.assert_awaited_once_with(session, tenant_id, LogStream.STOCK)
     append.assert_awaited_once()
     call = append.await_args
     assert call is not None
@@ -99,7 +99,7 @@ async def test_publish_appends_envelope_to_tenant_logs(
     assert kwargs["payload"] == {
         "v": 1,
         "tenant_id": str(tenant_id),
-        "stream": "catalog",
+        "stream": "stock",
         "type": "stock_upload",
         "occurred_at": "2026-12-30T12:00:00+00:00",
         "payload": payload,
@@ -153,11 +153,13 @@ def test_contract_constants_and_routing() -> None:
     assert TENANT_LOG_DLQ_QUEUE == "tenant.logs.dlq"
     assert set(EVENT_STREAMS) == set(TenantLogEventType)
     assert {stream_of("purchase"), stream_of("topup")} == {LogStream.CLIENTS}
-    assert {stream_of("catalog_change"), stream_of("stock_upload")} == {LogStream.CATALOG}
-    assert stream_of("stock_item_change") is LogStream.CATALOG
+    # task-01c: uploads / approvals / pins go to the 4th stream, catalog keeps catalog_change only
+    assert stream_of("catalog_change") is LogStream.CATALOG
+    assert {stream_of("stock_upload"), stream_of("stock_item_change")} == {LogStream.STOCK}
     assert stream_of("mailing_finished") is LogStream.OPS
     assert stream_of("balance_adjustment") is LogStream.OPS
-    assert [member.value for member in LogStream] == ["clients", "catalog", "ops"]
+    # task-01c: the 4th stream (uploads + approvals / rejects / pins)
+    assert [member.value for member in LogStream] == ["clients", "catalog", "ops", "stock"]
 
 
 def test_idempotency_key_and_envelope() -> None:

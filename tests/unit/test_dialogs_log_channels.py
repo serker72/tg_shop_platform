@@ -51,6 +51,8 @@ pytestmark = pytest.mark.req("R-III.7")
 CLIENTS = "✅ Клиенты — -1001234567890, топик #7"
 CATALOG = "⛔ Каталог — -1001234567890"
 OPS = "⚪ Операции — не настроен"
+#: task-01c: the 4th stream (uploads + approvals) is listed after the three.
+STOCK = "⚪ Загрузки и одобрения товара — не настроен"
 #: The clients stream without a topic.
 PLAIN = "✅ Клиенты — -1001234567890"
 
@@ -226,7 +228,7 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
 # --- list / stream windows --------------------------------------------------------------
 
 
-async def test_list_shows_three_streams_with_states_and_back_returns_to_card() -> None:
+async def test_list_shows_four_streams_with_states_and_back_returns_to_card() -> None:
     shop = _tenant("Shop A", "shop-a")
     env, _, _ = _env(
         _manager([shop]),
@@ -239,6 +241,7 @@ async def test_list_shows_three_streams_with_states_and_back_returns_to_card() -
         CLIENTS,
         CATALOG,
         OPS,
+        STOCK,
     ]
     await env.press("Назад")
     assert env.text().startswith("<b>Магазин: Shop A</b>")
