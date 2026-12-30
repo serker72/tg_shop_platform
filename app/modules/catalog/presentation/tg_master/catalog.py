@@ -34,6 +34,7 @@ from aiogram_dialog.widgets.kbd import (
     Cancel,
     Column,
     Group,
+    ListGroup,
     Multiselect,
     Row,
     Select,
@@ -2580,35 +2581,25 @@ async def on_open_sort(callback: CallbackQuery, button: Button, manager: DialogM
 
 
 def _sort_rows_widget() -> Any:
-    """Rows of the sort window: ``N · name`` | ⬆️ | ⬇️ - one keyboard row per position.
-
-    aiogram-dialog renders a ``Select`` as ``<id>:<item_id>``; three ``Select`` widgets
-    over the SAME ``items`` inside one ``Row`` give a grid row per position. The edge
-    buttons (``⬆️`` of the first row, ``⬇️`` of the last) stay for an even grid and are
-    a no-op in :func:`_on_sort_move`. No pager: the window pages manually.
-    """
-    return Row(
-        Select(
+    return ListGroup(
+        Button(
             Format("{item[1]}"),
-            id="prod_sort_item",
-            item_id_getter=itemgetter(0),
-            items="items",
+            id="ps_i",
             on_click=_noop_sort_click,
         ),
-        Select(
+        Button(
             Const(SORT_UP_TEXT),
-            id="prod_sort_up",
-            item_id_getter=itemgetter(0),
-            items="items_up",
+            id="ps_u",
             on_click=on_sort_up,
         ),
-        Select(
+        Button(
             Const(SORT_DOWN_TEXT),
-            id="prod_sort_down",
-            item_id_getter=itemgetter(0),
-            items="items_down",
+            id="ps_d",
             on_click=on_sort_down,
         ),
+        id="ps_g",
+        items="items",
+        item_id_getter=itemgetter(0),
     )
 
 

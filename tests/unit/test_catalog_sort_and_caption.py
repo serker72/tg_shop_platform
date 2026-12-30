@@ -130,7 +130,7 @@ def _sort_names(env: Env) -> list[str]:
 
 async def _move(env: Env, item: Any, *, up: bool) -> None:
     """Нажать ⬆️/⬇️ в строке ``item`` прямо в окне сортировки."""
-    needle = f"prod_sort_up:{item.id.hex}" if up else f"prod_sort_down:{item.id.hex}"
+    needle = f"ps_u:{item.id.hex}" if up else f"ps_d:{item.id.hex}"
     await env.forge(needle, needle.split(":")[0], needle.split(":")[0])
 
 
@@ -517,7 +517,7 @@ async def test_sort_window_renders_in_the_denied_branch_without_key_error() -> N
     env, tenant, fake, _ = _env_with_products(["A"])
     await _open_sort(env, tenant)
     fake.error = DomainError("boom")
-    await env.forge("prod_sort_up", "prod_sort_up", "prod_sort_up:x")
+    await env.forge("ps_u", "ps_u", "ps_u:x")
     assert "Нет доступа." in env.text()
     assert fake.reorders == []
 
