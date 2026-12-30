@@ -724,7 +724,8 @@ async def test_zombie_batch_is_limited(
                 customer_id=seed.customer_id,
                 provider="btcpay",
                 external_id=f"pending:{uuid4()}",
-                amount=Decimal("10.00"),
+                # distinct amounts: one active btcpay invoice per (tenant, customer, amount)
+                amount=Decimal("10.00") + i,
                 fee_percent=Decimal("0"),
                 currency="RUB",
                 status="PENDING",

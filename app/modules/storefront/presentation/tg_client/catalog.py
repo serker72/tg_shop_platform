@@ -1862,6 +1862,12 @@ def build_catalog_router(
             currency = await settings_session.scalar(
                 select(TenantSettings.currency).where(TenantSettings.tenant_id == tenant_id)
             )
+            # task-01d: quick top-up presets of the shop (default [50, 100, 200]).
+            presets = await settings_session.scalar(
+                select(TenantSettings.quick_topup_amounts).where(
+                    TenantSettings.tenant_id == tenant_id
+                )
+            )
         # fix-1 TP7: only supported providers get a button; list_enabled
         # semantics stay unchanged. task-01b fix-1 (variant A): binance is
         # hidden when the platform fiat rate for the shop currency is unset.
@@ -1904,23 +1910,29 @@ def build_catalog_router(
         await _render(
             callback,
             _("Выберите сумму пополнения:"),
-            _topup_amount_markup(provider, multi=False, back_data=back_data),
+            _topup_amount_markup(provider, multi=False, back_data=back_data, amounts=presets),
         )
 
     def _topup_amount_markup(
-        provider: str, *, multi: bool, back_data: str | None = None
+        provider: str,
+        *,
+        multi: bool,
+        back_data: str | None = None,
+        amounts: Any = None,
     ) -> InlineKeyboardMarkup:
         """Amount presets + manual input; callbacks carry the chosen provider."""
+        from app.modules.iam.models import DEFAULT_QUICK_TOPUP_AMOUNTS
         from app.modules.storefront.presentation.tg_client.keyboards import (
             PROFILE_CALLBACK as _PROFILE,
         )
 
+        presets = list(amounts) if amounts else list(DEFAULT_QUICK_TOPUP_AMOUNTS)
         rows = [
             [
                 InlineKeyboardButton(
                     text=str(amount), callback_data=f"sf:topupamt:{provider}:{amount}"
                 )
-                for amount in (100, 500, 1000)
+                for amount in presets
             ],
             [
                 InlineKeyboardButton(
@@ -1963,6 +1975,12 @@ def build_catalog_router(
                 if provider == "binance"
                 else None
             )
+            # task-01d: quick top-up presets of the shop (default [50, 100, 200]).
+            presets = await gate_session.scalar(
+                select(TenantSettings.quick_topup_amounts).where(
+                    TenantSettings.tenant_id == tenant_id
+                )
+            )
         if gate_ctx is None or settings is None or not settings.is_enabled:
             await callback.answer(_("Недоступно."))
             return
@@ -1978,7 +1996,7 @@ def build_catalog_router(
         await _render(
             callback,
             _("Выберите сумму пополнения:"),
-            _topup_amount_markup(provider, multi=True, back_data=back_data),
+            _topup_amount_markup(provider, multi=True, back_data=back_data, amounts=presets),
         )
 
     async def _topup_customer(session: Any, tenant_id: Any, telegram_user_id: int) -> Any:
@@ -2198,6 +2216,10 @@ def build_catalog_router(
                     await progress.delete()
 
     async def topup_amount(callback: CallbackQuery, **data: Any) -> None:
+        from decimal import InvalidOperation
+
+        from app.modules.billing.topup import TOPUP_MAX_AMOUNT, TOPUP_MIN_AMOUNT
+
         tenant_id = data.get("tenant_id")
         bot_id = data.get("bot_id")
         raw = (callback.data or "").removeprefix("sf:topupamt:")
@@ -2206,11 +2228,17 @@ def build_catalog_router(
         provider, _sep, amount_raw = raw.rpartition(":")
         if not provider:
             provider, amount_raw = "btcpay", raw
+        try:
+            amount = Decimal(amount_raw)
+        except InvalidOperation:
+            await callback.answer()
+            return
         if (
             tenant_id is None
             or callback.message is None
             or provider not in _TOPUP_PROVIDERS
-            or not amount_raw.isdigit()
+            or not amount.is_finite()
+            or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT
         ):
             await callback.answer()
             return
@@ -2221,7 +2249,7 @@ def build_catalog_router(
         await _do_topup(
             tenant_id,
             callback.from_user.id,
-            Decimal(amount_raw),
+            amount,
             callback.message,
             bot_id=bot_id,
             provider=provider,

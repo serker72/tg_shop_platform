@@ -216,6 +216,7 @@ TENANT_SETTINGS_FIELDS: Final[Mapping[str, str]] = {
     "currency": "currency",
     "support_chat_id": "chat",
     "news_chat_id": "chat",
+    "quick_topup_amounts": "amounts",
 }
 
 #: Unique constraint -> domain code (names from the IAM revisions' naming convention).
@@ -381,6 +382,37 @@ def validate_tenant_settings(changes: Mapping[str, Any]) -> dict[str, Any]:
             ok = isinstance(value, str) and value in SHOP_CURRENCIES
             if not ok:
                 raise ValidationError(f"Unknown currency {value!r}", code=INVALID_CURRENCY)
+        elif kind == "amounts":
+            # task-01d: quick top-up presets - 1..5 positive numbers (up to 2 decimals)
+            # inside the top-up bounds (1..100000), deduplicated and sorted ascending.
+            from decimal import Decimal, InvalidOperation
+
+            if isinstance(value, (list, tuple)) and 1 <= len(value) <= 5:
+                normalized: list[int | float] = []
+                ok = True
+                for item in value:
+                    if isinstance(item, bool) or not isinstance(item, (int, float)):
+                        ok = False
+                        break
+                    try:
+                        number = Decimal(str(item))
+                        if (
+                            not number.is_finite()
+                            or not Decimal("1") <= number <= Decimal("100000")
+                            or number != number.quantize(Decimal("0.01"))
+                        ):
+                            ok = False
+                            break
+                    except InvalidOperation:
+                        ok = False
+                        break
+                    normalized.append(
+                        int(number) if number == number.to_integral_value() else float(number)
+                    )
+                if ok:
+                    value = sorted(dict.fromkeys(normalized))
+            else:
+                ok = False
         else:
             ok = value is None or (isinstance(value, str) and bool(value))
         if not ok:

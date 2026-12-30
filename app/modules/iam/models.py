@@ -154,6 +154,14 @@ class Language(BusinessEntity, Base):
     )
 
 
+#: task-01d: default quick top-up presets of the client bot.
+DEFAULT_QUICK_TOPUP_AMOUNTS: tuple[int, ...] = (50, 100, 200)
+
+
+def _default_quick_topup_amounts() -> list[int]:
+    return list(DEFAULT_QUICK_TOPUP_AMOUNTS)
+
+
 class TenantSettings(BaseEntity, Base):
     """Per-tenant settings, exactly one row per tenant (no soft delete).
 
@@ -223,6 +231,13 @@ class TenantSettings(BaseEntity, Base):
     )
     extra: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    #: task-01d: quick top-up presets of the client bot (JSONB array of positive numbers).
+    quick_topup_amounts: Mapped[list[Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=_default_quick_topup_amounts,
+        server_default=text("'[50, 100, 200]'::jsonb"),
     )
 
 

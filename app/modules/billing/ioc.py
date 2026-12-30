@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.adjustments import AdjustmentService
 from app.modules.billing.binance_ops import BinanceOpsService
+from app.modules.billing.buyers import BuyersService
 from app.modules.billing.service import BalanceService
 from app.modules.billing.topup import BinancePlatformService, PaymentSettingsService
 from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
@@ -27,6 +28,10 @@ class BillingProvider(Provider):
     @provide(scope=Scope.REQUEST)
     def provide_binance_platform_service(self, session: AsyncSession) -> BinancePlatformService:
         return BinancePlatformService(session)
+
+    @provide(scope=Scope.REQUEST)
+    def provide_buyers_service(self, session: AsyncSession) -> BuyersService:
+        return BuyersService(session)
 
     @provide(scope=Scope.REQUEST)
     def provide_binance_ops_service(self, session: AsyncSession) -> BinanceOpsService:

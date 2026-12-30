@@ -110,6 +110,7 @@ _CLEAR = "-"
 _CARD_MAIN: Final = (
     "t_bots",
     "t_btcpay",
+    "t_buyers",
     "t_mailings",
     "t_mailing_buttons",
     # task-01b: the catalog lists open directly from the card (no intermediate «Каталог»).

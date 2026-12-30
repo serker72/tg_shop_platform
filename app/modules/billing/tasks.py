@@ -22,6 +22,7 @@ from app.modules.billing.models import Payment, TenantPaymentSettings
 from app.modules.billing.providers.base import ProviderRejectedError
 from app.modules.billing.topup import (
     BINANCE_QUOTE_TTL_MINUTES,
+    PENDING_TTL_HOURS,
     BinancePlatformService,
     BinanceTopupService,
     TopupService,
@@ -37,8 +38,6 @@ if TYPE_CHECKING:
 
 INVOICE_POLL_TASK: Final = "billing.invoice_poll"
 POLL_BATCH_LIMIT: Final = 100
-#: invoice expiration (60 min) + 24h grace; older PENDING rows fail locally.
-PENDING_TTL_HOURS: Final = 25
 #: consecutive ProviderRejectedError responses before a PENDING row fails.
 REJECTED_STREAK_LIMIT: Final = 5
 #: W4: EXPIRED rows are re-polled for PaidLate only within this window measured

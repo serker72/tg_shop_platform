@@ -13,6 +13,8 @@ class BillingSG(StatesGroup):
     key_input = State()
     secret_input = State()
     fee_input = State()
+    #: task-01d: quick top-up presets of the shop (client bot).
+    quick_amounts = State()
 
 
 class BinancePlatformSG(StatesGroup):

@@ -187,6 +187,15 @@ class Payment(BusinessEntity, Base):
             unique=True,
             postgresql_where=text("provider = 'binance' AND status = 'PENDING'"),
         ),
+        # task-01d: one ACTIVE btcpay invoice per (tenant, customer, amount).
+        Index(
+            "uq_payments_btcpay_pending",
+            "tenant_id",
+            "customer_id",
+            "amount",
+            unique=True,
+            postgresql_where=text("status = 'PENDING' AND provider = 'btcpay'"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(

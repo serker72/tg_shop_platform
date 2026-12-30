@@ -18,6 +18,7 @@ from uuid import uuid4
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import DeleteMessage
+from aiogram_dialog.widgets.kbd import Start
 
 from app.entrypoints.master_bot.menu import MainMenu, build_main_menu_dialog
 from app.modules.billing.presentation.tg_master import billing_dialog
@@ -187,6 +188,10 @@ _C_STATES: dict[str, set[Any]] = {
         BillingSG.key_input,
         BillingSG.secret_input,
         BillingSG.fee_input,
+        # task-01d: настройка сумм быстрого пополнения внутри «Оплаты»
+        # (E2, A9/B8: мёртвые BillingSG.ops / BillingSG.binance удалены — Start-кнопки ведут
+        # напрямую в BinanceOpsSG.menu и BinancePlatformSG.menu).
+        *((state,) if (state := getattr(BillingSG, "quick_amounts", None)) is not None else ()),
     },
     "binance_platform": {
         BinancePlatformSG.menu,
@@ -303,6 +308,22 @@ _A_STATES: dict[str, set[Any]] = {
     },
 }
 
+# task-01d: the «👥 Покупатели» dialog (stage B).
+from app.modules.billing.presentation.tg_master.buyers import (  # noqa: E402
+    BuyersSG,
+    buyers_dialog,
+)
+
+_C_STATES["buyers"] = {
+    state
+    for state in (
+        getattr(BuyersSG, "list", None),
+        getattr(BuyersSG, "search", None),
+    )
+    if state is not None
+}
+
+
 _FACTORIES = {
     "tenants": tenants_dialog,
     "staff": staff_dialog,
@@ -324,6 +345,8 @@ _FACTORIES = {
     "userbot": userbot_dialog,
     "userbot_platform": userbot_platform_dialog,
 }
+
+_FACTORIES["buyers"] = buyers_dialog
 
 
 def _children(widget: Any) -> list[Any]:
@@ -359,7 +382,68 @@ def test_main_menu_has_no_menu_button() -> None:
     assert not any(_has_menu_button(w) for w in dialog.windows.values())
 
 
-def test_matrix_total_is_147_windows() -> None:
+def _all_widgets(widget: Any, seen: set[int] | None = None) -> list[Any]:
+    seen = seen if seen is not None else set()
+    if id(widget) in seen:
+        return []
+    seen.add(id(widget))
+    out = [widget]
+    for child in _children(widget):
+        out.extend(_all_widgets(child, seen))
+    return out
+
+
+def _all_widget_ids(window: Any) -> set[str]:
+    return {
+        widget.widget_id
+        for widget in _all_widgets(window)
+        if isinstance(getattr(widget, "widget_id", None), str)
+    }
+
+
+def test_billing_dialog_exposes_ops_and_binance_windows() -> None:
+    """task-01d (E2, A9/B8): «Операции» and «Бинанс» are Start buttons from «💳 Оплата»
+    to BinanceOpsSG.menu and BinancePlatformSG.menu (superuser-only); dead proxy windows removed."""
+    dialog: Any = billing_dialog()
+    menu_ids = _all_widget_ids(dialog.windows[BillingSG.menu])
+    assert getattr(BillingSG, "ops", None) is None
+    assert getattr(BillingSG, "binance", None) is None
+    starts = [
+        widget
+        for widget in _all_widgets(dialog.windows[BillingSG.menu])
+        if isinstance(widget, Start)
+    ]
+    target_states = {
+        getattr(widget, "state", None)
+        or getattr(getattr(widget, "start_data", None), "state", None)
+        for widget in starts
+    }
+    assert BinanceOpsSG.menu in target_states
+    assert BinancePlatformSG.menu in target_states
+    assert {"b_ops", "b_binance"} <= menu_ids
+
+
+def test_platform_binance_menu_keeps_adjustment_button() -> None:
+    dialog: Any = binance_platform_dialog()
+    assert "bp_adj" in _all_widget_ids(dialog.windows[BinancePlatformSG.menu])
+
+
+def test_main_menu_ops_section_is_kept() -> None:
+    from app.entrypoints.master_bot import menu as menu_module
+
+    assert "ops" in menu_module._SUPERUSER_SECTIONS
+    assert menu_module._SECTION_DIALOGS["ops"] is BinanceOpsSG.menu
+
+
+def test_buyers_section_is_wired() -> None:
+    """task-01d: the «👥 Покупатели» dialog factory and its states exist."""
+    assert buyers_dialog is not None and BuyersSG is not None
+    dialog: Any = buyers_dialog()
+    assert BuyersSG.list in dialog.windows
+    assert BuyersSG.search in dialog.windows
+
+
+def test_matrix_total_is_150_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes.
 
@@ -368,13 +452,15 @@ def test_matrix_total_is_147_windows() -> None:
     («Проданные», task-01b), +1 ``CatalogSG.products_sort_item`` (карточка элемента
        сортировки, вариант 1, удалена в task-01i → −1), +2
     ``CatalogSG.subcategory_media`` и ``CatalogSG.placement_subcategories`` (task-01g)
-    → 147."""
+    → 147.
+    task-01d (E2, A9/B8): +1 окно «Оплаты» (``quick_amounts``; мёртвые ``ops`` и ``binance``
+    удалены) + 2 окна «Покупателей» (``BuyersSG.list``, ``BuyersSG.search``) → 150."""
     total = 0
     for name, factory in _FACTORIES.items():
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 147
+    assert total == 150
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

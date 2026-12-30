@@ -25,10 +25,11 @@ pays an order and never delivers goods.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Final
 from uuid import UUID, uuid4
 
 import httpx
@@ -65,6 +66,7 @@ from app.modules.billing.providers.cryptobot import CryptoBotProvider, is_allowe
 from app.modules.billing.publisher import BillingEventsPublisher
 from app.modules.billing.service import BalanceService
 from app.modules.catalog.service_storefront import StorefrontService
+from app.modules.iam.models import DEFAULT_QUICK_TOPUP_AMOUNTS, TenantSettings
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.events import AuditEvent
 from app.modules.logging.ports import AuditLogger
@@ -81,6 +83,12 @@ _log = structlog.get_logger(__name__)
 
 TOPUP_MIN_AMOUNT = Decimal("1.00")
 TOPUP_MAX_AMOUNT = Decimal("100000.00")
+#: invoice expiration (60 min) + 24h grace; shared by polling and dedup (B5).
+PENDING_TTL_HOURS: Final = 25
+#: Short retry budget when a concurrent creator won uq_payments_btcpay_pending
+#: and has not yet committed tx2 (checkout_url).
+_CONCURRENT_RETRY_ATTEMPTS: Final = 5
+_CONCURRENT_RETRY_DELAY_SECONDS: Final = 0.05
 #: WW7: the "waiting for a manual amount" state expires after 5 minutes.
 TOPUP_INPUT_TTL_SECONDS = 300
 #: task-01b: the quote/requisites live 60 minutes (spec proposal, fixed): the
@@ -138,6 +146,13 @@ class PaymentSettingsService:
                 TenantPaymentSettings.provider == provider,
             )
         )
+
+    async def get_quick_topup_amounts(self, tenant_id: UUID) -> list[int | float]:
+        """Current quick top-up presets of the shop (falls back to default triplet)."""
+        raw = await self._session.scalar(
+            select(TenantSettings.quick_topup_amounts).where(TenantSettings.tenant_id == tenant_id)
+        )
+        return list(raw) if raw else list(DEFAULT_QUICK_TOPUP_AMOUNTS)
 
     async def list_enabled(self, tenant_id: UUID) -> Sequence[TenantPaymentSettings]:
         """Enabled gateways of the tenant (client gateway-choice step, task-01a)."""
@@ -221,6 +236,8 @@ class TopupService:
             or not TOPUP_MIN_AMOUNT <= amount <= TOPUP_MAX_AMOUNT
         ):
             raise ValidationError("Top-up amount out of range", code="invalid_amount")
+        # task-01d: Numeric(12,2) - compare/insert the same rounded value.
+        amount = amount.quantize(Decimal("0.01"))
         # D10: server-side storefront gate (tenant active + store open).
         if await StorefrontService(self._session).context(tenant_id) is None:
             raise DomainError("Store is closed", code="store_closed")
@@ -232,6 +249,13 @@ class TopupService:
         )
         if currency is None:
             raise DomainError("Store settings not found", code="store_closed")
+        # task-01d: an ACTIVE btcpay invoice of the same tenant/customer/amount is
+        # reused as is: no second Payment row, no second provider invoice. Only btcpay
+        # has the partial UNIQUE index (other providers are untouched).
+        if provider == "btcpay":
+            active = await self._active_invoice(tenant_id, customer_id, amount, provider)
+            if active is not None:
+                return active
         fee = compute_fee(amount, settings.fee_percent)
         payment_id = uuid4()
         payment = Payment(
@@ -246,7 +270,26 @@ class TopupService:
             status="PENDING",
         )
         self._session.add(payment)
-        await self._session.commit()  # short tx 1: PENDING row, no HTTP inside
+        try:
+            await self._session.commit()  # short tx 1: PENDING row, no HTTP inside
+        except IntegrityError as exc:
+            # task-01d (B5): a concurrent create won the partial UNIQUE
+            # ``uq_payments_btcpay_pending``: reuse its active invoice (no HTTP).
+            # If the winner has not yet committed tx2 (checkout_url is still NULL),
+            # wait briefly with bounded retries instead of returning None/raw error.
+            await self._session.rollback()
+            if provider == "btcpay":
+                for attempt in range(_CONCURRENT_RETRY_ATTEMPTS):
+                    active = await self._active_invoice(tenant_id, customer_id, amount, provider)
+                    if active is not None:
+                        return active
+                    if attempt + 1 < _CONCURRENT_RETRY_ATTEMPTS:
+                        await asyncio.sleep(_CONCURRENT_RETRY_DELAY_SECONDS)
+                raise DomainError(
+                    "Active top-up invoice is still being created, please retry",
+                    code="topup_in_progress",
+                ) from exc
+            raise
         try:
             invoice = await build_provider(settings).create_invoice(
                 amount + fee, currency, payment_id=str(payment.id)
@@ -262,6 +305,34 @@ class TopupService:
         payment.checkout_url = invoice.checkout_url
         await self._session.commit()  # short tx 2: real invoice id
         return payment
+
+    async def _active_invoice(
+        self, tenant_id: UUID, customer_id: UUID, amount: Decimal, provider: str
+    ) -> Payment | None:
+        """task-01d: the fresh PENDING invoice of this buyer and amount (if any).
+
+        Only a real, non-expired invoice is reusable:
+        - ``pending:<id>`` zombie rows (provider call failed or still in flight,
+          no ``checkout_url``) are excluded;
+        - rows older than ``PENDING_TTL_HOURS`` are excluded (waiting for poller).
+
+        Fee policy (B5-minor): if ``fee_percent`` changed after the active invoice
+        was issued, we intentionally reuse the existing invoice as-is because the
+        provider already fixed the payable total for that ``(tenant_id, customer_id, amount)``.
+        """
+        cutoff = datetime.now(UTC) - timedelta(hours=PENDING_TTL_HOURS)
+        return await self._session.scalar(
+            select(Payment).where(
+                Payment.tenant_id == tenant_id,
+                Payment.customer_id == customer_id,
+                Payment.amount == amount,
+                Payment.provider == provider,
+                Payment.status == "PENDING",
+                Payment.checkout_url.is_not(None),
+                Payment.external_id.notlike("pending:%"),
+                Payment.created_at >= cutoff,
+            )
+        )
 
     async def get_payment(
         self, tenant_id: UUID, payment_id: UUID, customer_id: UUID | None = None

@@ -25,10 +25,12 @@ from app.shared_kernel.presentation.tg_master.tenant_card import (
 )
 
 #: Registered card actions in the operator order (task-01b: the catalog lists replace
-#: ``open_catalog``; ``t_manage`` replaces ``t_log_channels`` on the card).
+#: ``open_catalog``; ``t_manage`` replaces ``t_log_channels`` on the card;
+#: task-01d/E2: ``t_buyers`` is a standalone entry guarded by ``accounting.view``).
 CARD_IDS = [
     "t_bots",
     "t_btcpay",
+    "t_buyers",
     "t_mailings",
     "t_mailing_buttons",
     "open_sections",
@@ -94,6 +96,7 @@ def test_visibility_follows_permission_and_live_state() -> None:
     live = card_action_visibility(_snapshot({"bots.manage"}), tenant_id, live=True)
     assert live["can_bots"] is True and live["btn_t_bots"] == "🤖 Боты"
     assert live["can_accounting"] is False
+    assert live["can_accounting_view"] is False
     assert live["can_mailings"] is False and live["can_catalog"] is False
     # task-01b: «Лог-каналы» moved into «⚙️ Управление» (no card action of its own any more).
     assert live["btn_t_manage"] == "⚙️ Управление"
