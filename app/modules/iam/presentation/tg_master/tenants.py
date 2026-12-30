@@ -112,7 +112,6 @@ _CARD_MAIN: Final = (
     "t_btcpay",
     "t_buyers",
     "t_mailings",
-    "t_mailing_buttons",
     # task-01b: the catalog lists open directly from the card (no intermediate «Каталог»).
     "open_sections",
     "open_categories",
@@ -280,6 +279,39 @@ async def deleted_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
     }
 
 
+_CV_BACK_KEY: Final = "cv_back"
+
+
+def _tenant_value_lines(
+    tenant: Any,
+    settings: Any,
+    *,
+    can_settings: bool = False,
+    global_on: bool = False,
+) -> list[str]:
+    lines: list[str] = []
+    if can_settings:
+        shop_on = bool(getattr(tenant, "requires_moderation", False))
+        lines.append(
+            _("Модерация: {state}").format(state=_("включена") if shop_on else _("выключена"))
+        )
+        tz = getattr(tenant, "timezone", None) or "UTC"
+        lines.append(_("Часовой пояс: {timezone}").format(timezone=tz))
+    if settings is not None:
+        language = getattr(settings, _LANGUAGE_FIELD, None)
+        lines.append(f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}")
+        if can_settings:
+            currency = getattr(settings, _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
+            lines.append(f"{_setting_label(_CURRENCY_FIELD)}: {currency}")
+        for key in _fields("bool"):
+            lines.append(f"{_setting_label(key)}: {yes_no(bool(getattr(settings, key)))}")
+        for key in _fields("chat"):
+            lines.append(f"{_setting_label(key)}: {getattr(settings, key) or '—'}")
+    if can_settings and global_on:
+        lines.append(_("Модерация принудительно включена глобально"))
+    return lines
+
+
 async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "can_manage": False,
@@ -291,11 +323,12 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "btn_settings": _("⚙️ Настройки"),
         "btn_log_channels": _("📋 Лог-каналы"),
         "btn_timezone": _("Часовой пояс"),
+        "btn_current_values": _("📋 Текущие значения"),
     }
     found = await _current(dialog_manager)
     if found is None:
         return _not_found(dialog_manager, **data)
-    tenant, settings = found
+    tenant, _settings = found
     lines = [
         _("Магазин: {name}").format(name=tenant.name),
         _("Slug: {slug}").format(slug=tenant.slug),
@@ -303,17 +336,6 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
             status=status_text(is_active=tenant.is_active, is_deleted=tenant.is_deleted)
         ),
     ]
-    if not tenant.is_deleted and _can_shop(dialog_manager, tenant.id, SHOP_SETTINGS):
-        lines.append(
-            _("Часовой пояс: {timezone}").format(timezone=getattr(tenant, "timezone", "UTC"))
-        )
-    if settings is not None:
-        for key in _fields("bool"):
-            lines.append(f"{_setting_label(key)}: {yes_no(bool(getattr(settings, key)))}")
-        language = getattr(settings, _LANGUAGE_FIELD, None)
-        lines.append(f"{_setting_label(_LANGUAGE_FIELD)}: {language or _('глобальный')}")
-        for key in _fields("chat"):
-            lines.append(f"{_setting_label(key)}: {getattr(settings, key) or '—'}")
     snapshot = snapshot_of(dialog_manager)
     tenant_id = tenant.id
     live = not tenant.is_deleted
@@ -362,7 +384,10 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
             btn_language="",
             btn_currency="",
             btn_timezone="",
+            btn_current_values="",
             can_timezone=False,
+            can_shop_moderation=False,
+            can_show_cur=False,
         )
     settings = found[1]
     flags = [
@@ -373,17 +398,8 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         (key, f"{_setting_label(key)}: {getattr(settings, key, None) or '—'}")
         for key in _fields("chat")
     ]
-    language = getattr(settings, _LANGUAGE_FIELD, None)
-    # NOT NULL in the DB; the default only guards test doubles / legacy rows.
-    currency = getattr(settings, _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
     manage = _can_shop(dialog_manager, found[0].id, SHOP_SETTINGS)
     shop_on = bool(getattr(found[0], "requires_moderation", False))
-    global_on = False
-    try:
-        system = await resolve(dialog_manager, SystemSettingsService)
-        global_on = bool(getattr(await system.get(), "global_requires_moderation", False))
-    except DomainError:
-        global_on = False
     # F11: units uploaded under moderation stay «🕓» after it is switched off - the queue
     # size is shown here (``stock.manage`` only: the queue's own gate; a refusal hides it).
     pending: int | None = None
@@ -392,15 +408,7 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         pending = await items.count_pending(actor_id(dialog_manager), found[0].id)
     except DomainError:
         pending = None
-    lines = [
-        _("Настройки магазина"),
-        _("Модерация: {state}").format(state=_("включена") if shop_on else _("выключена")),
-        _("Язык по умолчанию: {language}").format(language=language or _("глобальный")),
-        _("Валюта: {currency}").format(currency=currency),
-        _("Часовой пояс: {timezone}").format(timezone=getattr(found[0], "timezone", "UTC")),
-    ]
-    if global_on:
-        lines.append(_("Модерация принудительно включена глобально"))
+    lines = [_("Настройки магазина")]
     if pending:
         lines.append(_("Ожидает одобрения: {count}").format(count=pending))
     return {
@@ -410,13 +418,64 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         "btn_language": _("🌐 Язык"),
         "btn_currency": _("💱 Валюта"),
         "btn_timezone": _("🕐 Часовой пояс") if manage else "",
+        "btn_current_values": _("📋 Текущие значения"),
         "can_timezone": manage,
         "can_shop_moderation": manage,
+        "can_show_cur": True,
         "btn_shop_moderation": (
             _("⚙️ Выключить модерацию") if shop_on else _("⚙️ Включить модерацию")
         ),
         **nav_texts(),
     }
+
+
+async def current_values_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    found = await _current(dialog_manager)
+    if found is None:
+        return _not_found(dialog_manager)
+    tenant, settings = found
+    can_settings = (not tenant.is_deleted) and _can_shop(dialog_manager, tenant.id, SHOP_SETTINGS)
+    global_on = False
+    if can_settings:
+        try:
+            system = await resolve(dialog_manager, SystemSettingsService)
+            global_on = bool(getattr(await system.get(), "global_requires_moderation", False))
+        except DomainError:
+            global_on = False
+    lines = _tenant_value_lines(tenant, settings, can_settings=can_settings, global_on=global_on)
+    return {
+        "text": compose_heading(dialog_manager, _("Текущие значения"), *lines),
+        **nav_texts(),
+    }
+
+
+async def on_card_current_values(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    manager.dialog_data[_CV_BACK_KEY] = "card"
+    await manager.switch_to(TenantsSG.current_values)
+
+
+async def on_settings_current_values(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    manager.dialog_data[_CV_BACK_KEY] = "settings"
+    await manager.switch_to(TenantsSG.current_values)
+
+
+async def on_current_values_back(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    target = TenantsSG.card
+    if manager.dialog_data.get(_CV_BACK_KEY) == "settings":
+        found = await _current(manager)
+        if (
+            found is not None
+            and not found[0].is_deleted
+            and _can_shop(manager, found[0].id, SHOP_SETTINGS)
+        ):
+            target = TenantsSG.settings
+    await manager.switch_to(target)
 
 
 async def language_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -951,11 +1010,16 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
-            # task-01d + test_tenants_card_grid: 11 card buttons -> rows of three (3+3+3+2),
-            # keeping the compact-grid invariant (no single-button row) and the CARD_IDS order.
+            # task-01e + test_tenants_card_grid: 11 card buttons (9 main + t_manage + t_cur_values)
+            # -> rows of three (3+3+3+2), keeping the compact-grid invariant.
             Group(
                 *card_action_buttons(ids=_CARD_MAIN).buttons,
                 *card_action_buttons(ids=_CARD_LOWER).buttons,
+                Button(
+                    Format("{btn_current_values}"),
+                    id="t_cur_values",
+                    on_click=on_card_current_values,
+                ),
                 width=3,
             ),
             nav_menu_row(_back(TenantsSG.list, "t_card_back")),
@@ -1073,7 +1137,13 @@ def tenants_dialog() -> Dialog:
                 _timezone_nav(
                     "{btn_timezone}", "t_timezone", TenantsSG.timezone_presets, when="can_timezone"
                 ),
-                width=2,
+                Button(
+                    Format("{btn_current_values}"),
+                    id="t_set_cur",
+                    on_click=on_settings_current_values,
+                    when="can_show_cur",
+                ),
+                width=3,
             ),
             Column(
                 _select("t_chat", "chats", on_chat_field),
@@ -1083,6 +1153,15 @@ def tenants_dialog() -> Dialog:
             ),  # review F10: back to «⚙️ Управление»
             state=TenantsSG.settings,
             getter=settings_getter,
+        ),
+        Window(
+            Format("{text}"),
+            nav_menu_row(
+                Button(Format("{btn_back}"), id="t_cv_back", on_click=on_current_values_back)
+            ),
+            state=TenantsSG.current_values,
+            parse_mode=ParseMode.HTML,
+            getter=current_values_getter,
         ),
         Window(
             text,

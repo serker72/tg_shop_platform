@@ -39,10 +39,13 @@ from app.core.i18n import gettext as _
 from app.modules.iam.presentation.tg_master.common import load_tenant
 from app.modules.mailings.models import (
     BUTTON_TYPE_LINK,
+    MAILING_STATUS_COMPLETED,
     MAILING_STATUS_DRAFT,
+    MAILING_STATUS_FAILED,
     MAILING_STATUS_QUEUED,
+    MAILING_STATUS_RUNNING,
 )
-from app.modules.mailings.presentation.tg_master.states import MailingsSG
+from app.modules.mailings.presentation.tg_master.states import MailingButtonsSG, MailingsSG
 from app.modules.mailings.service import (
     MEDIA_MAX_BYTES,
     PHOTO_MAX_BYTES,
@@ -55,6 +58,7 @@ from app.shared_kernel.domain.storage import StorageService
 from app.shared_kernel.presentation.pager import pager_row, pager_state
 from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
+    answer_alert,
     compose,
     compose_heading,
     notice_and_alert,
@@ -72,6 +76,126 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
 )
 
 PAGE_SIZE = 8
+_LIST_MODE_KEY: Final = "list_mode"
+_CREATE_FROM_KEY: Final = "create_from"
+_DRAFT_STATUSES: Final = (MAILING_STATUS_DRAFT,)
+_HISTORY_STATUSES: Final = (
+    MAILING_STATUS_QUEUED,
+    MAILING_STATUS_RUNNING,
+    MAILING_STATUS_COMPLETED,
+    MAILING_STATUS_FAILED,
+)
+
+
+def _list_statuses(manager: DialogManager) -> tuple[str, ...] | None:
+    mode = manager.dialog_data.get(_LIST_MODE_KEY)
+    if mode in {"templates", "send_template"}:
+        return _DRAFT_STATUSES
+    if mode == "history":
+        return _HISTORY_STATUSES
+    return None
+
+
+def _list_heading(manager: DialogManager) -> str:
+    mode = manager.dialog_data.get(_LIST_MODE_KEY)
+    if mode == "send_template":
+        return _("Выберите шаблон")
+    if mode == "templates":
+        return _("Шаблоны рассылок")
+    if mode == "history":
+        return _("История рассылок")
+    return _("Рассылки")
+
+
+async def _fetch_list_page(
+    service: MailingService,
+    actor: int,
+    tenant_id: UUID,
+    *,
+    limit: int,
+    offset: int,
+    statuses: tuple[str, ...] | None,
+) -> tuple[list[Any], int]:
+    if statuses is None:
+        return await service.list_mailings(actor, tenant_id, limit=limit, offset=offset)
+    return await service.list_mailings(
+        actor, tenant_id, limit=limit, offset=offset, statuses=statuses
+    )
+
+
+async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    can_mutate = False
+    can_open = False
+    try:
+        service = await _service(dialog_manager)
+        await service.list_mailings(
+            actor_id(dialog_manager), _tenant(dialog_manager), limit=1, offset=0
+        )
+        can_mutate = True
+        can_open = True
+        text = compose_heading(dialog_manager, _("Рассылки"))
+    except DomainError as error:
+        text = escape(compose(dialog_manager, _error(error)))
+    return {
+        **nav_wizard_texts(),
+        "text": text,
+        "can_mutate": can_mutate,
+        "can_open": can_open,
+        "btn_buttons": _("🔘 Кнопки"),
+        "btn_templates": _("📄 Шаблоны"),
+        "btn_history": _("📜 История"),
+        "btn_send": _("📤 Отправить"),
+        "back_root": _("⬅️ Назад"),
+    }
+
+
+async def send_menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
+    return {
+        **nav_wizard_texts(),
+        "text": compose_heading(dialog_manager, _("Отправить рассылку")),
+        "btn_from_template": _("📄 Из шаблона"),
+        "btn_new_text": _("✏️ Новый текст"),
+        "back": _("⬅️ Назад"),
+    }
+
+
+async def open_buttons(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    try:
+        tenant_id = _tenant(manager)
+    except DomainError as error:
+        await answer_alert(manager, _error(error))
+        return
+    await manager.start(MailingButtonsSG.list, data={START_DATA_TENANT_KEY: str(tenant_id)})
+
+
+def _open_list_mode(mode: str) -> Any:
+    async def handler(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+        manager.dialog_data[_LIST_MODE_KEY] = mode
+        manager.dialog_data["page"] = 0
+        await manager.switch_to(MailingsSG.list)
+
+    return handler
+
+
+async def open_send_menu(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await manager.switch_to(MailingsSG.send_menu)
+
+
+async def enter_create_from_send_menu(
+    callback: CallbackQuery, button: Button, manager: DialogManager
+) -> None:
+    await _enter_create(manager, origin="send_menu")
+
+
+async def list_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    target = (
+        MailingsSG.send_menu
+        if manager.dialog_data.get(_LIST_MODE_KEY) == "send_template"
+        else MailingsSG.menu
+    )
+    await manager.switch_to(target)
+
+
 #: start_data key carrying the shop tenant id into the mailing dialogs (W5-fix A3:
 #: single source for both readers here/buttons.py and the integration harness).
 START_DATA_TENANT_KEY: Final = "tenant_id"
@@ -220,6 +344,7 @@ async def _cleanup_wizard(manager: DialogManager) -> None:
         "draft_mailing_id",
         "edit_mailing",
         "media_hygiene",
+        _CREATE_FROM_KEY,
     ):
         manager.dialog_data.pop(key, None)
 
@@ -269,18 +394,29 @@ register_reset_cleanup(cleanup_chat_previews)
 async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
     manager = dialog_manager
     page = max(0, int(manager.dialog_data.get("page", 0)))
+    statuses = _list_statuses(manager)
     try:
         service = await _service(manager)
-        items, total = await service.list_mailings(
-            actor_id(manager), _tenant(manager), limit=PAGE_SIZE, offset=page * PAGE_SIZE
+        items, total = await _fetch_list_page(
+            service,
+            actor_id(manager),
+            _tenant(manager),
+            limit=PAGE_SIZE,
+            offset=page * PAGE_SIZE,
+            statuses=statuses,
         )
         pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
         if page > pages - 1:
             # Concurrent deletes / forged «pages»: clamp BEFORE presenting and re-fetch
             # the real last page, so the window is never an empty «N/N» offset slice.
             page = pages - 1
-            items, total = await service.list_mailings(
-                actor_id(manager), _tenant(manager), limit=PAGE_SIZE, offset=page * PAGE_SIZE
+            items, total = await _fetch_list_page(
+                service,
+                actor_id(manager),
+                _tenant(manager),
+                limit=PAGE_SIZE,
+                offset=page * PAGE_SIZE,
+                statuses=statuses,
             )
             pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(page, pages - 1)
@@ -290,13 +426,15 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             "text": escape(compose(manager, _error(error))),
             "items": [],
             "can_mutate": False,
+            "can_add": False,
             **pager_state(0, 0),
         }
     manager.dialog_data["page"] = page
     manager.dialog_data["pages"] = pages
+    mode = manager.dialog_data.get(_LIST_MODE_KEY)
     return {
         "text": compose_heading(
-            manager, _("Рассылки"), *(() if items else (_("Рассылок пока нет."),))
+            manager, _list_heading(manager), *(() if items else (_("Рассылок пока нет."),))
         ),
         "items": [
             (
@@ -307,6 +445,7 @@ async def list_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
             for m in items
         ],
         "can_mutate": True,
+        "can_add": mode not in {"history", "send_template"},
         **pager_state(page + 1, pages),
     }
 
@@ -398,6 +537,9 @@ async def launch_saved(callback: CallbackQuery, button: Button, manager: DialogM
     except DomainError as error:
         await callback.answer(_error(error), show_alert=True)
         return
+    manager.dialog_data.pop(_CREATE_FROM_KEY, None)
+    manager.dialog_data[_LIST_MODE_KEY] = "history"
+    manager.dialog_data["page"] = 0
     await notice_and_alert(manager, _queued_notice(mailing.status), alert=False)
     await manager.switch_to(MailingsSG.list)
 
@@ -448,7 +590,7 @@ def _queued_notice(status: str) -> str:
 # --- creation ------------------------------------------------------------------------------
 
 
-async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+async def _enter_create(manager: DialogManager, *, origin: str | None = None) -> None:
     for key in (
         "draft_text",
         "bot_id",
@@ -456,10 +598,17 @@ async def enter_create(callback: CallbackQuery, button: Button, manager: DialogM
         "draft_mailing_id",
         "edit_mailing",
         "media_hygiene",
+        _CREATE_FROM_KEY,
     ):
         manager.dialog_data.pop(key, None)
+    if origin is not None:
+        manager.dialog_data[_CREATE_FROM_KEY] = origin
     _drop_media(manager)
     await manager.switch_to(MailingsSG.create_text)
+
+
+async def enter_create(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    await _enter_create(manager)
 
 
 async def create_back(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
@@ -473,9 +622,10 @@ async def create_back(callback: CallbackQuery, button: Button, manager: DialogMa
         MailingsSG.create_buttons: MailingsSG.create_media,
         MailingsSG.create_bot: MailingsSG.create_buttons,
     }.get(manager.current_context().state)
-    if prev is None:  # create_text: first step «Назад» = list + draft cleanup
+    if prev is None:  # create_text: first step «Назад» = caller screen + draft cleanup
+        origin = manager.dialog_data.pop(_CREATE_FROM_KEY, None)
         await _cleanup_wizard(manager)
-        await manager.switch_to(MailingsSG.list)
+        await manager.switch_to(MailingsSG.send_menu if origin == "send_menu" else MailingsSG.list)
         return
     await manager.switch_to(prev)
 
@@ -893,6 +1043,9 @@ async def launch_draft(callback: CallbackQuery, button: Button, manager: DialogM
         return
     manager.dialog_data.pop("draft_mailing_id", None)
     manager.dialog_data.pop("edit_mailing", None)
+    manager.dialog_data.pop(_CREATE_FROM_KEY, None)
+    manager.dialog_data[_LIST_MODE_KEY] = "history"
+    manager.dialog_data["page"] = 0
     _drop_media(manager)
     await notice_and_alert(manager, _queued_notice(mailing.status), alert=False)
     await manager.switch_to(MailingsSG.list)
@@ -971,6 +1124,7 @@ async def edit_saved(callback: CallbackQuery, button: Button, manager: DialogMan
         _uuid(entry["id"]).hex for entry in mailing.buttons_snapshot if entry.get("id")
     ]
     manager.dialog_data["edit_mailing"] = True
+    manager.dialog_data.pop(_CREATE_FROM_KEY, None)
     await manager.switch_to(MailingsSG.create_text)
 
 
@@ -1059,6 +1213,60 @@ def mailings_dialog() -> Dialog:
     return Dialog(
         Window(
             Format("{text}"),
+            Row(
+                Button(
+                    Format("{btn_buttons}"),
+                    id="ml_m_buttons",
+                    on_click=open_buttons,
+                    when="can_open",
+                ),
+                Button(
+                    Format("{btn_templates}"),
+                    id="ml_m_templates",
+                    on_click=_open_list_mode("templates"),
+                    when="can_open",
+                ),
+            ),
+            Row(
+                Button(
+                    Format("{btn_history}"),
+                    id="ml_m_history",
+                    on_click=_open_list_mode("history"),
+                    when="can_open",
+                ),
+                Button(
+                    Format("{btn_send}"),
+                    id="ml_m_send",
+                    on_click=open_send_menu,
+                    when="can_mutate",
+                ),
+            ),
+            nav_menu_row(Cancel(Format("{back_root}"))),
+            state=MailingsSG.menu,
+            parse_mode=ParseMode.HTML,
+            getter=menu_getter,
+        ),
+        Window(
+            Format("{text}"),
+            Row(
+                Button(
+                    Format("{btn_from_template}"),
+                    id="ml_s_tpl",
+                    on_click=_open_list_mode("send_template"),
+                ),
+                Button(
+                    Format("{btn_new_text}"),
+                    id="ml_s_new",
+                    on_click=enter_create_from_send_menu,
+                ),
+            ),
+            nav_menu_row(SwitchTo(back, id="ml_s_back", state=MailingsSG.menu)),
+            state=MailingsSG.send_menu,
+            parse_mode=ParseMode.HTML,
+            getter=send_menu_getter,
+        ),
+        Window(
+            Format("{text}"),
             ListGroup(
                 Button(Format("{item[1]}"), id="ml", on_click=choose_mailing),
                 id="pg",
@@ -1072,8 +1280,8 @@ def mailings_dialog() -> Dialog:
                 on_next=_change_page(1),
                 on_last=_last_page,
             ),
-            Button(Format("{add}"), id="add", on_click=enter_create, when="can_mutate"),
-            nav_menu_row(Cancel(Format("{back_root}"))),
+            Button(Format("{add}"), id="add", on_click=enter_create, when="can_add"),
+            nav_menu_row(Button(Format("{back_root}"), id="ml_list_back", on_click=list_back)),
             state=MailingsSG.list,
             parse_mode=ParseMode.HTML,
             getter=list_getter,

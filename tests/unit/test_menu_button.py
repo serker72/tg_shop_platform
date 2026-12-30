@@ -99,9 +99,8 @@ _C_STATES: dict[str, set[Any]] = {
         TenantsSG.timezone_results,
         TenantsSG.chat_input,
         TenantsSG.confirm,
-        # task-01b: «⚙️ Управление» — подраздел редких админ-действий карточки магазина
-        # (состояние объявляет Этап B).
-        *{state for state in (getattr(TenantsSG, "manage", None),) if state is not None},
+        TenantsSG.manage,
+        TenantsSG.current_values,
     },
     "staff": {
         StaffSG.card,
@@ -120,7 +119,12 @@ _C_STATES: dict[str, set[Any]] = {
     },
     "overrides": {OverridesSG.list, OverridesSG.item, OverridesSG.delete},
     "effective": {EffectiveSG.list, EffectiveSG.tenant, EffectiveSG.shop},
-    "settings": {SettingsSG.confirm, SettingsSG.edit, SettingsSG.retention_confirm},
+    "settings": {
+        SettingsSG.confirm,
+        SettingsSG.edit,
+        SettingsSG.retention_confirm,
+        SettingsSG.current_values,
+    },
     "logs": {LogsSG.filters, LogsSG.category, LogsSG.choices, LogsSG.input},
     "bots": {BotsSG.list, BotsSG.card, BotsSG.confirm, BotsSG.replace_token},
     "proxies": {
@@ -131,7 +135,13 @@ _C_STATES: dict[str, set[Any]] = {
         ProxiesSG.edit_capacity,
         ProxiesSG.confirm,
     },
-    "mailings": {MailingsSG.list, MailingsSG.report, MailingsSG.confirm_delete},
+    "mailings": {
+        MailingsSG.menu,
+        MailingsSG.send_menu,
+        MailingsSG.list,
+        MailingsSG.report,
+        MailingsSG.confirm_delete,
+    },
     "buttons": {MailingButtonsSG.list, MailingButtonsSG.card, MailingButtonsSG.confirm_delete},
     "catalog": {
         # task-01b: промежуточный экран «🛍 Каталог» (CatalogSG.main) удалён.
@@ -443,7 +453,7 @@ def test_buyers_section_is_wired() -> None:
     assert BuyersSG.search in dialog.windows
 
 
-def test_matrix_total_is_150_windows() -> None:
+def test_matrix_total_is_154_windows() -> None:
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes.
 
@@ -454,13 +464,16 @@ def test_matrix_total_is_150_windows() -> None:
     ``CatalogSG.subcategory_media`` и ``CatalogSG.placement_subcategories`` (task-01g)
     → 147.
     task-01d (E2, A9/B8): +1 окно «Оплаты» (``quick_amounts``; мёртвые ``ops`` и ``binance``
-    удалены) + 2 окна «Покупателей» (``BuyersSG.list``, ``BuyersSG.search``) → 150."""
+    удалены) + 2 окна «Покупателей» (``BuyersSG.list``, ``BuyersSG.search``) → 150.
+    task-01e: +2 окна рассылок (``MailingsSG.menu``, ``MailingsSG.send_menu``)
+    + 2 окна текущих значений (``SettingsSG.current_values``, ``TenantsSG.current_values``)
+    → 154."""
     total = 0
     for name, factory in _FACTORIES.items():
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 150
+    assert total == 154
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

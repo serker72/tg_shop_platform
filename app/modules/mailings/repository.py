@@ -82,19 +82,31 @@ class MailingRepository:
             stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return (await self._session.scalars(stmt)).one_or_none()
 
-    async def page_for_tenant(self, tenant_id: UUID, *, limit: int, offset: int) -> list[Mailing]:
+    async def page_for_tenant(
+        self,
+        tenant_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+        statuses: Sequence[str] | None = None,
+    ) -> list[Mailing]:
         """History page, newest first."""
         stmt = (
             select(Mailing)
             .where(Mailing.tenant_id == tenant_id)
             .order_by(Mailing.created_at.desc(), Mailing.id.desc())
-            .limit(limit)
-            .offset(offset)
         )
+        if statuses is not None:
+            stmt = stmt.where(Mailing.status.in_(tuple(statuses)))
+        stmt = stmt.limit(limit).offset(offset)
         return list(await self._session.scalars(stmt))
 
-    async def count_for_tenant(self, tenant_id: UUID) -> int:
+    async def count_for_tenant(
+        self, tenant_id: UUID, *, statuses: Sequence[str] | None = None
+    ) -> int:
         stmt = select(func.count()).select_from(Mailing).where(Mailing.tenant_id == tenant_id)
+        if statuses is not None:
+            stmt = stmt.where(Mailing.status.in_(tuple(statuses)))
         return (await self._session.scalars(stmt)).one()
 
     async def delete_mailing(self, mailing: Mailing) -> None:

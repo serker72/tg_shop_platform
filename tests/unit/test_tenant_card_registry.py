@@ -32,7 +32,6 @@ CARD_IDS = [
     "t_btcpay",
     "t_buyers",
     "t_mailings",
-    "t_mailing_buttons",
     "open_sections",
     "open_categories",
     "open_subcategories",

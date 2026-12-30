@@ -11,6 +11,8 @@ class MailingButtonsSG(StatesGroup):
 
 
 class MailingsSG(StatesGroup):
+    menu = State()
+    send_menu = State()
     list = State()
     report = State()
     create_text = State()

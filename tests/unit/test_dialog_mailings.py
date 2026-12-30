@@ -142,10 +142,20 @@ def _service(
         mailings.remove(mailing)
 
     async def list_mailings(
-        actor: int, tid: UUID, *, limit: int, offset: int
+        actor: int,
+        tid: UUID,
+        *,
+        limit: int,
+        offset: int,
+        statuses: Any = None,
     ) -> tuple[list[Any], int]:
         check(tid)
-        return mailings[offset : offset + limit], len(mailings)
+        rows = (
+            [m for m in mailings if m.status in statuses]
+            if statuses is not None
+            else list(mailings)
+        )
+        return rows[offset : offset + limit], len(rows)
 
     async def get_mailing(actor: int, mid: UUID) -> SimpleNamespace:
         for mailing in mailings:
@@ -210,7 +220,14 @@ async def _open(env: Env, section: str) -> None:
     await env.start()
     await env.press("Магазины")
     await env.press("Shop (shop)")
-    await env.press(section)
+    if section == "🔘 Кнопки":
+        await env.press("📢 Рассылки")
+        await env.press("🔘 Кнопки")
+    elif section == "📢 Рассылки":
+        await env.press("📢 Рассылки")
+        await env.press("📄 Шаблоны")
+    else:
+        await env.press(section)
 
 
 async def test_shop_card_gates_mailings_sections() -> None:
@@ -460,6 +477,8 @@ async def test_history_and_report_counters() -> None:
     service = _service(tenant.id, mailings=[mailing])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     assert any("✅" in b and "4/5" in b for b in env.buttons())
     await env.press("✅ 12.12 00:00 · 4/5")
     assert "Получателей: 5" in env.text()
@@ -474,6 +493,8 @@ async def test_foreign_mailing_callback_rejected() -> None:
     service = _service(tenant.id, mailings=[mailing])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     await env.forge(mailing.id.hex, mailing.id.hex, uuid4().hex)
     assert "Получателей" not in env.text()
 
@@ -655,6 +676,8 @@ async def test_html_error_fallback_escapes_pending_notice(
     monkeypatch.setattr(ui, "_error", str)
     await _open(env, "📢 Рассылки")
     if window == MailingsSG.report:
+        await env.press("⬅️ Назад")
+        await env.press("📜 История")
         await env.press("✅ 12.12 00:00 · 4/5")
         service.get_mailing.assert_awaited_once_with(ACTOR, mailing.id)
 
@@ -685,6 +708,8 @@ async def test_draft_delete_confirmation_and_status_guard() -> None:
     service = _service(tenant.id, mailings=[done, draft])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     # COMPLETED card: no delete button; a forged ml_delete callback is refused.
     await env.press("✅ 12.12 00:00 · 4/5")
     assert "🗑 Удалить" not in env.buttons()
@@ -692,6 +717,8 @@ async def test_draft_delete_confirmation_and_status_guard() -> None:
     assert "Удалить рассылку?" not in env.text()
     service.delete_mailing.assert_not_awaited()
     await env.press("Назад")
+    await env.press("⬅️ Назад")
+    await env.press("📄 Шаблоны")
     # DRAFT card: delete -> confirm -> decline keeps it, confirm removes it.
     await env.press("📝 12.12 00:00 · 0/0")
     assert "🗑 Удалить" in env.buttons()
@@ -772,7 +799,7 @@ async def test_delete_last_item_on_page_resets_to_first_page() -> None:
     """Fix-wave C finding 1: deleting the only item of the last page must not leave
     the list empty (page is reset before the next fetch)."""
     tenant = _tenant("Shop", "shop")
-    rows = [_mailing(tenant.id) for _ in range(8)]
+    rows = [_mailing(tenant.id, status="DRAFT") for _ in range(8)]
     draft = _mailing(tenant.id, status="DRAFT", total_recipients=0, sent_count=0, blocked_count=0)
     service = _service(tenant.id, mailings=[*rows, draft])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
@@ -783,7 +810,7 @@ async def test_delete_last_item_on_page_resets_to_first_page() -> None:
     await env.press("🗑 Удалить")
     await env.press("Да, удалить")
     assert "Рассылка удалена." in env.text()
-    assert any("✅" in b for b in env.buttons())  # first page rendered, not empty
+    assert any("📝" in b for b in env.buttons())  # first page rendered, not empty
     assert "1" not in env.buttons()
 
 
@@ -794,11 +821,15 @@ async def test_stale_last_page_clamps_offset_before_render() -> None:
     service = _service(tenant.id, mailings=rows)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     await env.press("2")
     assert "2/2" in env.buttons()
     live = rows[:1]  # all but one row deleted between the render and the click
 
-    async def shrunk(actor: int, tid: UUID, *, limit: int, offset: int) -> tuple[list[Any], int]:
+    async def shrunk(
+        actor: int, tid: UUID, *, limit: int, offset: int, statuses: Any = None
+    ) -> tuple[list[Any], int]:
         return live[offset : offset + limit], len(live)
 
     service.list_mailings.side_effect = shrunk
@@ -814,6 +845,8 @@ async def test_single_page_list_has_no_pager() -> None:
     service = _service(tenant.id, mailings=[_mailing(tenant.id) for _ in range(3)])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     assert any("✅" in b for b in env.buttons())
     assert not ({"›", "1", "1/1"} & set(env.buttons()))
 
@@ -1059,6 +1092,8 @@ async def test_report_non_draft_has_no_edit_and_forged_refused() -> None:
     service = _service(tenant.id, mailings=[done])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     await env.press("✅ 12.12 00:00 · 4/5")
     assert "✏️ Редактировать" not in env.buttons()
     await env.forge("back", "back", "ml_edit")
@@ -1699,6 +1734,8 @@ async def test_report_card_lists_dropped_and_invalid_buttons() -> None:
     service.count_invalid_buttons = AsyncMock(return_value=1)
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     await env.press(r".*· 4/5", regex=True)
     assert "Пропущено удалённых кнопок: 1." in env.text()
     assert "Пропущено невалидных кнопок: 1." in env.text()
@@ -1707,5 +1744,7 @@ async def test_report_card_lists_dropped_and_invalid_buttons() -> None:
     service = _service(tenant.id, mailings=[clean])
     env = Env(_snapshot(tenant), [tenant], mailing_service=service)
     await _open(env, "📢 Рассылки")
+    await env.press("⬅️ Назад")
+    await env.press("📜 История")
     await env.press(r".*· 4/5", regex=True)
     assert "Пропущено" not in env.text()

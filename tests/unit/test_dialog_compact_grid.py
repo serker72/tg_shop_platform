@@ -141,6 +141,7 @@ async def test_mailings_report_grid() -> None:
     env = Env(_mailings_snapshot(tenant), [tenant], mailing_service=service)
     await _open_tenant(tenant, env)
     await env.press("Рассылки")
+    await env.press("Шаблоны")
     await env.press(".*12\\.12.*", regex=True)
     _check_grid(env, last_row=NAV_ROW)
     # B1: the three report actions share ONE row (a DRAFT mailing shows all of them).
@@ -193,6 +194,7 @@ async def _mailings_confirm(tenant: Any) -> Env:
     env = Env(_mailings_snapshot(tenant), [tenant], mailing_service=service)
     await _open_tenant(tenant, env)
     await env.press("Рассылки")
+    await env.press("Шаблоны")
     await env.press(r".*12\.12.*", regex=True)
     await env.press("🗑 Удалить")
     return env

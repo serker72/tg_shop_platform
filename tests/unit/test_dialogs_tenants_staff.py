@@ -668,14 +668,18 @@ async def test_settings_currency_selection() -> None:
     await env.press("Shop C (shop-c)")
     await env.press(".*Управление.*", regex=True)  # task-01b: inside «⚙️ Управление»
     await env.press("Настройки")
+    await env.press("📋 Текущие значения")
     assert "Валюта: RUB" in env.text()
+    await env.press("⬅️ Назад")
     await env.press("Валюта")
     assert "Выберите валюту магазина" in env.text()
     assert "✅ RUB" in env.buttons() and "▫️ USD" in env.buttons()
     await env.press("▫️ USD")
     assert ("update_settings", ACTOR, shop.id, {"currency": "USD"}) in env.tenants.calls
     assert "Настройки магазина" in env.text()  # back to settings
+    await env.press("📋 Текущие значения")
     assert "Валюта: USD" in env.text()
+    await env.press("⬅️ Назад")
     call = ("update_settings", ACTOR, shop.id, {"currency": "USD"})
     # the same value: the service reports a no-op, the user is back in settings
     env.tenants._noop = True
@@ -718,7 +722,9 @@ async def test_settings_currency_popups() -> None:
     env.tenants.errors.pop("update_settings")
     await env.press("▫️ USD")
     assert toast_bot.popups[-1] == ("Готово.", False)
+    await env.press("📋 Текущие значения")
     assert "Валюта: USD" in env.text()
+    await env.press("⬅️ Назад")
     env.tenants._noop = True
     try:
         await env.press("Валюта")

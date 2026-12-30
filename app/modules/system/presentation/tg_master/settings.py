@@ -106,6 +106,7 @@ register_stale_cache_texts({"settings": settings_cache_warning})
 
 class SettingsSG(StatesGroup):
     main = State()
+    current_values = State()
     confirm = State()
     edit = State()
     retention_confirm = State()
@@ -144,24 +145,15 @@ def _texts() -> dict[str, Any]:
         "btn_global_moderation": _("🛡 Глобальная модерация"),
         "btn_binance": _("🟡 Binance"),
         "btn_userbot_platform": _("🔑 Ключи Telegram"),
+        "btn_current_values": _("📋 Текущие значения"),
         **{f"btn_{field}": _field_title(field) for field in FIELDS},
     }
 
 
-async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, Any]:
-    data = _texts()
-    if not _allowed(dialog_manager):
-        return {**data, "allowed": False, "text": compose(dialog_manager, denied_text())}
-    try:
-        settings = await (await resolve(dialog_manager, SystemSettingsService)).get()
-    except DomainError as error:
-        return {**data, "allowed": False, "text": compose(dialog_manager, error_text(error.code))}
+def _settings_value_lines(settings: Any) -> list[str]:
     on = bool(settings.is_maintenance_mode)
     global_on = bool(getattr(settings, "global_requires_moderation", False))
-    is_super = snapshot_of(dialog_manager).is_superuser
-    lines = [
-        _("Системные настройки"),
-        "",
+    return [
         _("Технические работы: {state}").format(state=_("включены") if on else _("выключены")),
         _("Глобальная модерация: {state}").format(
             state=_("включена") if global_on else _("выключена")
@@ -171,13 +163,41 @@ async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, An
         f"{_field_title('audit')} (мес.): {settings.audit_logs_retention_months}",
         f"{_field_title('files')} (дн.): {settings.file_logs_retention_days}",
     ]
+
+
+async def main_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, Any]:
+    data = _texts()
+    if not _allowed(dialog_manager):
+        return {**data, "allowed": False, "text": compose(dialog_manager, denied_text())}
+    try:
+        await (await resolve(dialog_manager, SystemSettingsService)).get()
+    except DomainError as error:
+        return {**data, "allowed": False, "text": compose(dialog_manager, error_text(error.code))}
+    is_super = snapshot_of(dialog_manager).is_superuser
     return {
         **data,
         "allowed": True,
         "can_global": is_super,
-        "text": compose_heading(dialog_manager, lines[0], *lines[1:]),
+        "text": compose_heading(dialog_manager, _("Системные настройки")),
         "btn_maintenance": _("🔧 Техработы"),
         "btn_global_moderation": (_("🛡 Глобальная модерация")),
+    }
+
+
+async def current_values_getter(dialog_manager: DialogManager, **_kw: Any) -> dict[str, Any]:
+    data = _texts()
+    if not _allowed(dialog_manager):
+        return {**data, "allowed": False, "text": compose(dialog_manager, denied_text())}
+    try:
+        settings = await (await resolve(dialog_manager, SystemSettingsService)).get()
+    except DomainError as error:
+        return {**data, "allowed": False, "text": compose(dialog_manager, error_text(error.code))}
+    return {
+        **data,
+        "allowed": True,
+        "text": compose_heading(
+            dialog_manager, _("Текущие значения"), "", *_settings_value_lines(settings)
+        ),
     }
 
 
@@ -433,12 +453,25 @@ def settings_dialog() -> Dialog:
                     on_click=_on_userbot_platform,
                     when="can_global",
                 ),
-                width=2,
+                SwitchTo(
+                    Format("{btn_current_values}"),
+                    id="s_cur",
+                    state=SettingsSG.current_values,
+                    when="allowed",
+                ),
+                width=3,
             ),
             Cancel(Format("{btn_back}")),
             state=SettingsSG.main,
             parse_mode=ParseMode.HTML,
             getter=main_getter,
+        ),
+        Window(
+            Format("{text}"),
+            nav_menu_row(SwitchTo(Format("{btn_back}"), id="s_cur_back", state=SettingsSG.main)),
+            state=SettingsSG.current_values,
+            parse_mode=ParseMode.HTML,
+            getter=current_values_getter,
         ),
         Window(
             Format("{text}"),

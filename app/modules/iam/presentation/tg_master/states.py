@@ -21,6 +21,7 @@ class TenantsSG(StatesGroup):
     create_slug = State()
     rename = State()
     settings = State()
+    current_values = State()
     language = State()
     currency = State()
     chat_input = State()

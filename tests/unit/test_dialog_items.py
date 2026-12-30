@@ -519,6 +519,7 @@ async def test_shop_moderation_forced_global_indicator() -> None:
     await env.press(f".*{tenant.name}.*", regex=True)
     await env.press(".*Управление.*", regex=True)
     await env.press("Настройки")
+    await env.press("📋 Текущие значения")
     assert "принудительно включена глобально" in env.text()
 
 

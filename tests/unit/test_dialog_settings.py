@@ -138,6 +138,7 @@ async def test_button_only_with_settings_manage() -> None:
     assert "Настройки" in env.buttons()
     await env.press("Настройки")
     assert "Системные настройки" in env.text()
+    await env.press("📋 Текущие значения")
     assert "Технические работы: выключены" in env.text()
 
 
@@ -169,8 +170,9 @@ async def test_maintenance_requires_confirmation() -> None:
     await env.press("Да")
     assert ("set_maintenance", ACTOR, True) in env.system.calls
     assert "Готово." in env.text()
-    assert "Технические работы: включены" in env.text()
     assert "🔧 Техработы" in env.buttons()
+    await env.press("📋 Текущие значения")
+    assert "Технические работы: включены" in env.text()
 
 
 @pytest.mark.parametrize(
@@ -235,6 +237,7 @@ async def test_invalid_input_keeps_value() -> None:
     assert not any(call[0] == "set_retention" for call in env.system.calls)
     await env.send("36")
     assert ("set_retention", ACTOR, 36) in env.system.calls  # only the edited column
+    await env.press("📋 Текущие значения")
     assert "🗄 audit_logs (мес.): 36" in env.text()
 
 
@@ -264,7 +267,9 @@ async def test_retention_decrease_requires_confirmation() -> None:
     assert _retention_calls(env) == []
     await env.press("Да")
     assert ("set_retention", ACTOR, 12) in env.system.calls
+    await env.press("📋 Текущие значения")
     assert "🗄 audit_logs (мес.): 12" in env.text()
+    await env.press("⬅️ Назад")
     await env.press("🗄 user_activity")
     await env.send("2")
     assert "user_activity старше 2 мес. будут удалены безвозвратно" in env.text()

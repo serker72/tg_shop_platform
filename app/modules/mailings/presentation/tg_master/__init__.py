@@ -18,11 +18,7 @@ __all__ = ["MailingButtonsSG", "MailingsSG", "buttons_dialog", "mailings_dialog"
 
 
 async def _open_mailings(manager: DialogManager, tenant_id: UUID) -> None:
-    await manager.start(MailingsSG.list, data={"tenant_id": str(tenant_id)})
-
-
-async def _open_mailing_buttons(manager: DialogManager, tenant_id: UUID) -> None:
-    await manager.start(MailingButtonsSG.list, data={"tenant_id": str(tenant_id)})
+    await manager.start(MailingsSG.menu, data={"tenant_id": str(tenant_id)})
 
 
 # The shop-card buttons of the module (BF2 P3): registered when the package is imported.
@@ -33,16 +29,6 @@ register_tenant_card_action(
         order=30,
         permission=MAILINGS_MANAGE,
         open=_open_mailings,
-        flag="can_mailings",
-    )
-)
-register_tenant_card_action(
-    TenantCardAction(
-        id="t_mailing_buttons",
-        label=lambda: _("🔘 Кнопки"),
-        order=35,
-        permission=MAILINGS_MANAGE,
-        open=_open_mailing_buttons,
         flag="can_mailings",
     )
 )

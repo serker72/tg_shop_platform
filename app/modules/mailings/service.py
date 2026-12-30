@@ -559,12 +559,20 @@ class MailingService:
         return mailing
 
     async def list_mailings(
-        self, actor: int, tenant_id: UUID, *, limit: int, offset: int
+        self,
+        actor: int,
+        tenant_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+        statuses: Sequence[str] | None = None,
     ) -> tuple[list[Mailing], int]:
         await self._require(actor, tenant_id)
         return (
-            await self.repo.page_for_tenant(tenant_id, limit=limit, offset=offset),
-            await self.repo.count_for_tenant(tenant_id),
+            await self.repo.page_for_tenant(
+                tenant_id, limit=limit, offset=offset, statuses=statuses
+            ),
+            await self.repo.count_for_tenant(tenant_id, statuses=statuses),
         )
 
     async def count_invalid_buttons(self, mailing: Mailing) -> int:
