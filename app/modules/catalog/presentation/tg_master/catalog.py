@@ -2582,20 +2582,22 @@ async def on_open_sort(callback: CallbackQuery, button: Button, manager: DialogM
 
 def _sort_rows_widget() -> Any:
     return ListGroup(
-        Button(
-            Format("{item[1]}"),
-            id="ps_i",
-            on_click=_noop_sort_click,
-        ),
-        Button(
-            Const(SORT_UP_TEXT),
-            id="ps_u",
-            on_click=on_sort_up,
-        ),
-        Button(
-            Const(SORT_DOWN_TEXT),
-            id="ps_d",
-            on_click=on_sort_down,
+        Row(
+            Button(
+                Format("{item[1]}"),
+                id="ps_i",
+                on_click=_noop_sort_click,
+            ),
+            Button(
+                Const(SORT_UP_TEXT),
+                id="ps_u",
+                on_click=on_sort_up,
+            ),
+            Button(
+                Const(SORT_DOWN_TEXT),
+                id="ps_d",
+                on_click=on_sort_down,
+            ),
         ),
         id="ps_g",
         items="items",
@@ -2625,7 +2627,7 @@ async def _on_sort_move(
     """Swap the row with its neighbour in the draft; the window follows it across the
     page boundary (``sort_page``). An unknown hex (forged callback) and the edges of the
     list change nothing. Nothing is written to the DB."""
-    hex_id = str(item or "")
+    hex_id = str(item or getattr(manager, "item_id", None) or "")
     draft = list(manager.dialog_data.get(SORT_DRAFT_KEY) or [])
     # review A3: positions deleted since the window was opened do not take part in the
     # swap (they are pruned in place, the indices stay those of the live list)

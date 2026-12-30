@@ -951,12 +951,12 @@ def tenants_dialog() -> Dialog:
         ),
         Window(
             text,
-            # task-01b: the catalog entries (5) + the module buttons (4) + «⚙️ Управление» (1)
-            # = 10 buttons -> rows of two (the compact-grid invariant: no single-button row).
+            # task-01d + test_tenants_card_grid: 11 card buttons -> rows of three (3+3+3+2),
+            # keeping the compact-grid invariant (no single-button row) and the CARD_IDS order.
             Group(
                 *card_action_buttons(ids=_CARD_MAIN).buttons,
                 *card_action_buttons(ids=_CARD_LOWER).buttons,
-                width=2,
+                width=3,
             ),
             nav_menu_row(_back(TenantsSG.list, "t_card_back")),
             state=TenantsSG.card,

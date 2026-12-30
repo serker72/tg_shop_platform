@@ -197,6 +197,9 @@ class Product(BusinessEntity, Base):
     is_unlimited: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
 
 class ProductPlacement(BusinessEntity, Base):

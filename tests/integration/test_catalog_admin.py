@@ -17,7 +17,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.catalog.models import CategorySubcategory, Product, ProductPlacement
+from app.modules.catalog.models import (
+    CategorySubcategory,
+    Product,
+    ProductItem,
+    ProductPlacement,
+)
 from app.modules.catalog.repository import ProductPlacementRepository
 from app.modules.catalog.service import (
     INVALID_SORT_ORDER,
@@ -25,6 +30,7 @@ from app.modules.catalog.service import (
     CatalogService,
     PlacementCopyResult,
 )
+from app.modules.catalog.service_storefront import StorefrontService
 from app.modules.iam.models import Tenant, TenantSettings, User
 from app.modules.logging.audit import SqlAuditLogger
 from app.modules.logging.models import AuditLog
@@ -697,8 +703,8 @@ async def test_restore_category_under_deleted_section_is_allowed(session: AsyncS
 async def test_reorder_products_follows_the_given_order_and_lists_it(
     session: AsyncSession,
 ) -> None:
-    """task-01b п.2 (review F1/F2): ``reorder_products`` writes ``sort_order`` by the given
-    ``product_ids`` (not by the repository order) and ``list_products`` shows that order."""
+    """``reorder_products`` writes ``products.sort_order`` by the given ``product_ids``
+    without touching ``product_placements.sort_order`` (BF1), and ``list_products`` follows it."""
     service, _ = make_service(session)
     tenant_id = await make_tenant(session)
     ids = []
@@ -708,23 +714,100 @@ async def test_reorder_products_follows_the_given_order_and_lists_it(
     listed = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
     assert set(listed) == set(ids)  # before the manual order: created_at/id (same timestamp here)
 
-    await service.reorder_products(ACTOR, tenant_id, [ids[2], ids[0], ids[1]])
+    changed = await service.reorder_products(ACTOR, tenant_id, [ids[2], ids[0], ids[1]])
+    assert changed == 3
 
-    rows = (
+    product_rows = (
+        await session.execute(select(Product).where(Product.tenant_id == tenant_id))
+    ).scalars()
+    assert {r.id: r.sort_order for r in product_rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}
+    # BF1 invariant: product_placements.sort_order is untouched by reorder_products.
+    placement_rows = (
         await session.execute(
             select(ProductPlacement).where(ProductPlacement.tenant_id == tenant_id)
         )
     ).scalars()
-    assert {r.product_id: r.sort_order for r in rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}
+    assert {r.product_id: r.sort_order for r in placement_rows} == {
+        ids[0]: 0,
+        ids[1]: 0,
+        ids[2]: 0,
+    }
     listed = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
     assert listed == [ids[2], ids[0], ids[1]]
 
     # a foreign product id is refused on the server, nothing is reordered
     with pytest.raises(EntityNotFoundError):
         await service.reorder_products(ACTOR, tenant_id, [ids[0], uuid4()])
-    rows = (
+    product_rows = (
+        await session.execute(select(Product).where(Product.tenant_id == tenant_id))
+    ).scalars()
+    assert {r.id: r.sort_order for r in product_rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}
+
+
+async def test_reorder_products_moves_unplaced_position_and_persists(
+    session: AsyncSession,
+) -> None:
+    """Unplaced position (0 rows in ``product_placements``) moves via ``reorder_products``
+    and stays at the new index when ``list_products`` reloads from the DB."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session)
+    placed_a, _, _ = await _product_with_placement(service, tenant_id, "Placed-A")
+    placed_b, _, _ = await _product_with_placement(service, tenant_id, "Placed-B")
+    unplaced = await service.create_product(
+        ACTOR, tenant_id, name="Unplaced", price_rub=Decimal("10")
+    )
+
+    changed = await service.reorder_products(ACTOR, tenant_id, [unplaced.id, placed_a, placed_b])
+    assert changed == 3
+    session.expire_all()
+    listed = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
+    assert listed == [unplaced.id, placed_a, placed_b]
+    placements_for_unplaced = (
         await session.execute(
-            select(ProductPlacement).where(ProductPlacement.tenant_id == tenant_id)
+            select(ProductPlacement).where(ProductPlacement.product_id == unplaced.id)
         )
     ).scalars()
-    assert {r.product_id: r.sort_order for r in rows} == {ids[2]: 0, ids[0]: 1, ids[1]: 2}
+    assert list(placements_for_unplaced) == []
+
+
+async def test_storefront_order_keeps_placement_sort_order_after_reorder_products(
+    session: AsyncSession,
+) -> None:
+    """BF1 invariant: storefront subcategory order stays driven by
+    ``product_placements.sort_order`` even after ``reorder_products`` changes
+    ``products.sort_order``."""
+    service, _ = make_service(session)
+    tenant_id = await make_tenant(session, language="ru")
+    settings_row = (
+        await session.execute(select(TenantSettings).where(TenantSettings.tenant_id == tenant_id))
+    ).scalar_one()
+    settings_row.is_store_open = True
+    sc = await service.create_subcategory(ACTOR, tenant_id, name="Sub")
+    prod_a = await service.create_product(ACTOR, tenant_id, name="A", price_rub=Decimal("10"))
+    prod_b = await service.create_product(ACTOR, tenant_id, name="B", price_rub=Decimal("10"))
+    pl_a = await service.create_placement(ACTOR, tenant_id, prod_a.id, sc.id)
+    pl_b = await service.create_placement(ACTOR, tenant_id, prod_b.id, sc.id)
+    for pid in (prod_a.id, prod_b.id):
+        session.add(
+            ProductItem(
+                tenant_id=tenant_id,
+                product_id=pid,
+                media_type="photo",
+                media={"files": [{"key": f"catalog/items/{uuid4().hex}.jpg", "kind": "photo"}]},
+                is_published=True,
+                status="AVAILABLE",
+            )
+        )
+    await session.flush()
+
+    await service.update_placement(ACTOR, tenant_id, pl_a.id, sort_order=10)
+    await service.update_placement(ACTOR, tenant_id, pl_b.id, sort_order=5)
+    await service.reorder_products(ACTOR, tenant_id, [prod_a.id, prod_b.id])
+
+    catalog_order = [p.id for p in (await service.list_products(ACTOR, tenant_id)).rows]
+    assert catalog_order == [prod_a.id, prod_b.id]
+
+    storefront = StorefrontService(session)
+    page = await storefront.list_products(tenant_id, sc.id, "ru")
+    assert page is not None
+    assert [entry.product_id for entry in page.entries] == [prod_b.id, prod_a.id]

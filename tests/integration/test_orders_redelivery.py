@@ -707,6 +707,8 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
     # task-01d (later linear revision): revert its column and partial index too.
     query("ALTER TABLE tenant_settings DROP COLUMN quick_topup_amounts")
     query("DROP INDEX uq_payments_btcpay_pending")
+    # products_sort (later linear revision): revert its column too.
+    query("ALTER TABLE products DROP COLUMN IF EXISTS sort_order")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")
     rows = query(

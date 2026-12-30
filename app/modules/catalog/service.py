@@ -967,25 +967,12 @@ class CatalogService:
     # --- products -------------------------------------------------------------------------
 
     async def list_products(self, actor: int, tenant_id: UUID) -> ScopedPage[Product]:
-        """Positions in the shop order (task-01b, review F2):
-        ``MIN(product_placements.sort_order)``
-        of a product - the order saved via «↕️ Порядок» is visible here - then ``created_at, id``
-        (products without placements go last). One aggregate SELECT; the page is untouched."""
+        """Positions in the catalog order: ``products.sort_order``, then ``created_at, id``."""
         await self._require(actor, tenant_id, PRODUCTS_VIEW)
         page = await self.products.list_for_tenant(self._scope(tenant_id))
-        scope = self._scope(tenant_id)
-        min_order = await self.session.execute(
-            select(ProductPlacement.product_id, func.min(ProductPlacement.sort_order))
-            .where(
-                ProductPlacement.tenant_id == scope.tenant_id,
-                ProductPlacement.is_deleted.is_(False),
-            )
-            .group_by(ProductPlacement.product_id)
-        )
-        order = {pid: value for pid, value in min_order.all()}
         ranked = sorted(
             page.rows,
-            key=lambda p: (order.get(p.id, PLACEMENT_SORT_ORDER_MAX + 1), p.created_at, p.id),
+            key=lambda p: (p.sort_order, p.created_at, p.id),
         )
         return ScopedPage(rows=ranked, truncated=page.truncated, limit=page.limit)
 
@@ -1790,16 +1777,14 @@ class CatalogService:
     async def reorder_products(
         self, actor: int, tenant_id: UUID, product_ids: Sequence[UUID]
     ) -> int:
-        """task-01b п.2: ONE batch for the whole list order.
+        """ONE batch for the whole catalog position order.
 
-        Every placement of the given products gets ``sort_order = index of its product``
-        in ``product_ids`` (the existing ``product_placements.sort_order`` column, decision 1A:
-        no migration). Placements of products outside the list are untouched. The right
-        (``products.edit``), the tenant scope and the existence of every product are checked
-        on the server; the order follows ``product_ids`` (review F1), all rows are written
-        with ONE ``UPDATE ... WHERE product_id IN (...)`` in one transaction (review F11),
-        and ONE ``catalog_change`` audit row (``reorder_products``, ``count``) feeds the
-        tenant log (review F4).
+        Every given product (including unplaced ones) gets ``products.sort_order = index``
+        in ``product_ids``; ``product_placements.sort_order`` (BF1 storefront order) is not
+        touched. The right (``products.edit``), tenant scope, and existence of every product
+        are checked on the server; all rows are written with ONE ``UPDATE ... WHERE id IN (...)``
+        in one transaction, and ONE ``product_change`` audit row (``reorder_products``, ``count``)
+        feeds the tenant log.
         """
         products = await self._bulk_products(actor, tenant_id, product_ids)
         order = {pid: index for index, pid in enumerate(dict.fromkeys(product_ids))}
@@ -1807,19 +1792,16 @@ class CatalogService:
         async with self._transaction():
             if order:
                 result = await self.session.execute(
-                    update(ProductPlacement)
+                    update(Product)
                     .where(
-                        ProductPlacement.tenant_id == tenant_id,
-                        ProductPlacement.product_id.in_(order),
-                        ProductPlacement.is_deleted.is_(False),
+                        Product.tenant_id == tenant_id,
+                        Product.id.in_(order),
+                        Product.is_deleted.is_(False),
                     )
                     .values(
                         sort_order=case(
-                            *(
-                                (ProductPlacement.product_id == pid, index)
-                                for pid, index in order.items()
-                            ),
-                            else_=ProductPlacement.sort_order,
+                            *((Product.id == pid, index) for pid, index in order.items()),
+                            else_=Product.sort_order,
                         )
                     )
                 )

@@ -130,8 +130,9 @@ def _sort_names(env: Env) -> list[str]:
 
 async def _move(env: Env, item: Any, *, up: bool) -> None:
     """Нажать ⬆️/⬇️ в строке ``item`` прямо в окне сортировки."""
-    needle = f"ps_u:{item.id.hex}" if up else f"ps_d:{item.id.hex}"
-    await env.forge(needle, needle.split(":")[0], needle.split(":")[0])
+    btn_id = "ps_u" if up else "ps_d"
+    needle = f"ps_g:{item.id.hex}:{btn_id}"
+    await env.forge(needle, needle, needle)
 
 
 async def test_sort_window_renders_rows_with_up_down_buttons() -> None:
@@ -537,7 +538,9 @@ async def test_sort_forged_move_of_an_unknown_hex_changes_nothing() -> None:
     env, tenant, fake, products = _env_with_products(["A", "B"])
     await _open_sort(env, tenant)
     await env.forge(
-        "prod_sort_down", f"prod_sort_down:{products[0].id.hex}", "prod_sort_down:" + "f" * 32
+        f"ps_g:{products[0].id.hex}:ps_d",
+        f"ps_g:{products[0].id.hex}:ps_d",
+        f"ps_g:{'f' * 32}:ps_d",
     )
     assert _sort_names(env) == ["A", "B"]
     assert fake.reorders == []
@@ -690,3 +693,51 @@ async def test_sold_window_without_sold_units_is_empty_and_view_only() -> None:
     assert "Проданных товаров нет." in env.text()
     labels = env.buttons()
     assert not any(label in labels for label in ("Удалить", "Очистить", "В архив"))
+
+
+async def test_sort_window_inline_keyboard_has_three_buttons_per_row() -> None:
+    """На странице из N позиций в inline_keyboard ровно N подряд строк по 3 кнопки
+    [название, ⬆️, ⬇️] с callback_data вида ``ps_g:<hex>:ps_u`` / ``ps_d``."""
+    env, tenant, _, products = _env_with_products(["A", "B", "C", "D"])
+    await _open_sort(env, tenant)
+    markup = env.messages.last_message().reply_markup
+    assert markup is not None
+    rows = markup.inline_keyboard
+    item_rows = [row for row in rows if len(row) == 3 and row[1].text == "⬆️"]
+    assert len(item_rows) == len(products)
+    indices = [rows.index(row) for row in item_rows]
+    assert indices == list(range(indices[0], indices[0] + len(products)))
+    for i, (product, row) in enumerate(zip(products, item_rows, strict=True), start=1):
+        assert row[0].text == f"{i} · {product.name_i18n['ru']}"
+        assert row[1].text == "⬆️"
+        assert row[2].text == "⬇️"
+        assert f"ps_g:{product.id.hex}:ps_u" in (row[1].callback_data or "")
+        assert f"ps_g:{product.id.hex}:ps_d" in (row[2].callback_data or "")
+
+
+async def test_sort_unplaced_position_reorder_saves_and_persists_on_reload() -> None:
+    """Неразмещённая позиция (без привязок к подкатегориям) переставляется вверх,
+    сохраняется через ``reorder_products`` и остаётся на новой позиции при переоткрытии."""
+    env, tenant, fake, products = _env_with_products(["Placed-1", "Placed-2", "Unplaced"])
+    unplaced = products[2]
+
+    def _row_labels() -> list[str]:
+        markup = env.messages.last_message().reply_markup
+        assert markup is not None
+        return [
+            row[0].text.split(" · ", 1)[1]
+            for row in markup.inline_keyboard
+            if len(row) == 3 and row[1].text == "⬆️"
+        ]
+
+    await _open_sort(env, tenant)
+    await _move(env, unplaced, up=True)
+    await _move(env, unplaced, up=True)
+    assert _row_labels() == ["Unplaced", "Placed-1", "Placed-2"]
+
+    await env.press(".*Сохранить.*", regex=True)
+    expected_ids = [unplaced.id, products[0].id, products[1].id]
+    assert fake.reorders == [expected_ids]
+
+    await env.press(".*Порядок.*", regex=True)
+    assert _row_labels() == ["Unplaced", "Placed-1", "Placed-2"]
