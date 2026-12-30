@@ -302,17 +302,15 @@ def test_task01d_migration_deduplicates_existing_pending_rows_and_roundtrips(
     from datetime import UTC, datetime, timedelta
 
     from alembic import command
-    from alembic.config import Config
     from sqlalchemy import create_engine, text
 
+    from tests.integration.conftest import run_alembic
+
     url, query = scratch_db
-    cfg = Config("alembic.ini")
-    cfg.set_main_option("sqlalchemy.url", url)
 
     try:
-        command.downgrade(cfg, "20260104_1000_stock_stream")
-        sync_url = url.replace("+asyncpg", "")
-        engine = create_engine(sync_url)
+        run_alembic(url, command.upgrade, "20260104_1000_stock_stream")
+        engine = create_engine(url)
         tenant_id = uuid4()
         customer_id = uuid4()
         older_id = uuid4()
@@ -351,7 +349,7 @@ def test_task01d_migration_deduplicates_existing_pending_rows_and_roundtrips(
             )
         engine.dispose()
 
-        command.upgrade(cfg, "20260105_1000_task01d_finance")
+        run_alembic(url, command.upgrade, "20260105_1000_task01d_finance")
         rows = {
             str(r[0]): r[1]
             for r in query(
@@ -365,10 +363,10 @@ def test_task01d_migration_deduplicates_existing_pending_rows_and_roundtrips(
         )
         assert idx == [("uq_payments_btcpay_pending",)]
 
-        command.downgrade(cfg, "20260104_1000_stock_stream")
+        run_alembic(url, command.downgrade, "20260104_1000_stock_stream")
         idx_after = query(
             "SELECT indexname FROM pg_indexes WHERE indexname = 'uq_payments_btcpay_pending'"
         )
         assert idx_after == []
     finally:
-        command.upgrade(cfg, "head")
+        run_alembic(url, command.upgrade, "head")
