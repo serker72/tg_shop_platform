@@ -26,7 +26,8 @@ from app.shared_kernel.presentation.tg_master.tenant_card import (
 
 #: Registered card actions in the operator order (task-01b: the catalog lists replace
 #: ``open_catalog``; ``t_manage`` replaces ``t_log_channels`` on the card;
-#: task-01d/E2: ``t_buyers`` is a standalone entry guarded by ``accounting.view``).
+#: task-01d/E2: ``t_buyers`` is a standalone entry guarded by ``accounting.view``;
+#: A1 (task-01b п.5): ``t_diagnostics`` sits on the card top level (live shops, ``products.view``)).
 CARD_IDS = [
     "t_bots",
     "t_btcpay",
@@ -37,6 +38,7 @@ CARD_IDS = [
     "open_subcategories",
     "open_products",
     "open_approvals",
+    "t_diagnostics",
     "t_manage",
 ]
 IAM = Path(__file__).resolve().parents[2] / "app/modules/iam/presentation/tg_master"

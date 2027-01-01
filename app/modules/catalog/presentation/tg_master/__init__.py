@@ -1,8 +1,8 @@
 """Catalog admin dialogs of the Master Bot (task-05).
 
-task-01b: the intermediate «Каталог» screen is gone. The shop card registers five buttons
-that start the list windows of the catalog directly (every one requires ``products.view``
-for the shop of the card; the list getters re-check the access on the server).
+task-01b: the intermediate «Каталог» screen is gone. The shop card registers six buttons
+that start the catalog windows directly (every one requires ``products.view`` for the
+shop of the card; the window getters re-check the access on the server).
 """
 
 from __future__ import annotations
@@ -58,3 +58,17 @@ for _id, _label, _order, _state in _CARD_ENTRIES:
             flag="can_catalog",
         )
     )
+
+# A1 (task-01b п.5): diagnostics sits on the shop card top level (live shops only, products.view)
+# instead of inside IAM's «⚙️ Управление», keeping IAM free of catalog presentation imports.
+register_tenant_card_action(
+    TenantCardAction(
+        id="t_diagnostics",
+        label=_label_of(_("🩺 Диагностика")),
+        order=45,
+        permission=PRODUCTS_VIEW,
+        open=_opener(CatalogSG.diagnostics),
+        flag="can_diagnostics",
+        require_live=True,
+    )
+)

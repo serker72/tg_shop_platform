@@ -149,17 +149,16 @@ async def test_manage_buttons_are_not_on_the_card_top_level() -> None:
 
 
 async def test_manage_entry_hidden_without_any_management_right() -> None:
-    """Без прав управления и без ``products.view`` — кнопки «⚙️ Управление» нет."""
+    """Без прав управления (в т.ч. при одном ``products.view``) — кнопки «⚙️ Управление» нет."""
     env, _ = await _open_card(frozenset())
     assert "Управление" not in env.buttons()
 
 
-async def test_manage_entry_visible_with_only_products_view_for_diagnostics() -> None:
-    """Только ``products.view`` (Продавец/Модератор) — «⚙️ Управление» открывает диагностику."""
+async def test_diagnostics_on_card_top_level_with_only_products_view() -> None:
+    """Только ``products.view`` — «🩺 Диагностика» на карточке, без «⚙️ Управление»."""
     env, _ = await _open_card({PRODUCTS_VIEW})
-    assert "Управление" in env.buttons()
-    await env.press(".*Управление.*", regex=True)
     assert "🩺 Диагностика" in env.buttons()
+    assert "Управление" not in env.buttons()
 
 
 async def test_back_from_the_manage_subsections_returns_to_manage() -> None:

@@ -3581,7 +3581,7 @@ def catalog_dialog() -> Dialog:
                     on_click=on_product_delete,
                     when="can_edit",
                 ),
-                width=2,
+                width=3,
             ),
             MessageInput(
                 _drop_late_media,

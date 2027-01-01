@@ -156,11 +156,10 @@ def _env(
     return env, catalog
 
 
-async def _open_manage(env: Env, tenant: SimpleNamespace) -> None:
+async def _open_card(env: Env, tenant: SimpleNamespace) -> None:
     await env.start()
     await env.press(".*Магазины.*", regex=True)
     await env.press(f".*{tenant.name}.*", regex=True)
-    await env.press("Управление")
 
 
 async def _open_product_card(env: Env, tenant: SimpleNamespace) -> None:
@@ -173,7 +172,7 @@ async def test_shop_diagnostics_healthy_shop_message_and_heading() -> None:
     tenant = _tenant("Лавка <А> & Б", "shop-1")
     diagnostics = FakeDiagnostics(True, [])
     env, _ = _env(tenant, diagnostics)
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     await env.press("Диагностика")
     text = env.text()
     lines = text.split("\n")
@@ -194,7 +193,7 @@ async def test_shop_diagnostics_closed_shop_without_product_issues() -> None:
     tenant = _tenant("Shop", "shop-1")
     diagnostics = FakeDiagnostics(False, [])
     env, _ = _env(tenant, diagnostics)
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     await env.press("Диагностика")
     text = env.text()
     assert "Магазин: ❌ закрыт или неактивен" in text
@@ -221,7 +220,7 @@ async def test_shop_diagnostics_25_long_names_paginate_8_8_8_1_under_limit() -> 
     expected_no_available = sum(1 for p in products if not p.has_available)
     diagnostics = FakeDiagnostics(True, products)
     env, _ = _env(tenant, diagnostics)
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     await env.press("Диагностика")
 
     expected = ["Записи 1–8 из 25", "Записи 9–16 из 25", "Записи 17–24 из 25", "Записи 25–25 из 25"]
@@ -310,9 +309,8 @@ async def test_shop_diagnostics_html_escape_emoji_and_long_tenant_name() -> None
     env, _ = _env(tenant, diagnostics)
     await env.start()
     await env.press(".*Магазины.*", regex=True)
-    if "Управление" not in env.buttons():
+    if "Диагностика" not in env.buttons():
         await env.press('.*""".*', regex=True)
-    await env.press("Управление")
     await env.press("Диагностика")
     text = env.text()
     assert len(text) < 4096
@@ -428,7 +426,7 @@ async def test_diagnostics_access_denied_renders_denied_without_keyerror() -> No
     diagnostics = FakeDiagnostics(True, [])
     diagnostics.denied = True
     env, _ = _env(tenant, diagnostics)
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     await env.press("Диагностика")
     assert "Нет доступа" in env.text()
 
@@ -494,7 +492,7 @@ async def test_product_card_hides_visibility_button_on_denied_branch() -> None:
     assert btn.is_(data, manager) is False
 
 
-async def test_manage_diagnostics_button_hidden_without_catalog_view() -> None:
+async def test_card_diagnostics_button_hidden_without_catalog_view() -> None:
     tenant = _tenant("Shop", "shop-1")
     diagnostics = FakeDiagnostics(True, [])
     env, _ = _env(
@@ -504,17 +502,20 @@ async def test_manage_diagnostics_button_hidden_without_catalog_view() -> None:
         with_manage=False,
         extra_perms={"shop.settings": frozenset({"admin"})},
     )
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     assert "🩺 Диагностика" not in env.buttons()
 
 
-async def test_manage_button_visible_for_only_products_view_role() -> None:
-    """F3: роль только с ``products.view`` видит «⚙️ Управление» и «🩺 Диагностика»."""
+async def test_card_diagnostics_visible_without_manage_for_only_products_view_role() -> None:
+    """A1: роль только с ``products.view`` видит «🩺 Диагностика» на карточке без «⚙️ Управление»."""
     tenant = _tenant("Shop", "shop-1")
     diagnostics = FakeDiagnostics(True, [])
     env, _ = _env(tenant, diagnostics, with_catalog=True, with_manage=False)
-    await _open_manage(env, tenant)
+    await _open_card(env, tenant)
     assert "🩺 Диагностика" in env.buttons()
+    assert "Управление" not in env.buttons()
+    await env.press("Диагностика")
+    assert "Диагностика каталога" in env.text()
 
 
 # --- Реальный CatalogDiagnosticsService: компиляция SQL и логика с фейк-сессией ----------
