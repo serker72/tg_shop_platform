@@ -561,6 +561,13 @@ class BotWorkerSettings(BaseSettings):
     reconcile_interval_seconds: int = Field(
         default=10, ge=1, validation_alias="BOT_RECONCILE_INTERVAL_SECONDS"
     )
+    #: task-02 (milestone IV): global defaults for per-customer client-bot rate limiting.
+    rate_limit_max_requests: int = Field(
+        default=20, gt=0, validation_alias="BOT_RATE_LIMIT_MAX_REQUESTS"
+    )
+    rate_limit_window_seconds: float = Field(
+        default=10.0, gt=0, validation_alias="BOT_RATE_LIMIT_WINDOW_SECONDS"
+    )
 
 
 class MailingSettings(BaseSettings):

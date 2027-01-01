@@ -11,27 +11,40 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.billing.models import BalanceTransaction
-from app.modules.bot_manager.models import Customer
+from app.modules.bot_manager.models import Customer, CustomerSanction
 from app.modules.orders.models import Order
 
 __all__ = [
     "BUYERS_FILTERS",
     "BUYERS_PAGE_SIZE",
+    "BuyerRow",
     "BuyersService",
 ]
 
 #: Filters of the «Покупатели» section.
-BUYERS_FILTERS: tuple[str, ...] = ("all", "purchased", "topped")
+BUYERS_FILTERS: tuple[str, ...] = ("all", "purchased", "topped", "muted")
 #: Rows per page of the buyers list.
 BUYERS_PAGE_SIZE = 10
+
+
+@dataclass(frozen=True, slots=True)
+class BuyerRow:
+    """Lightweight projection returned by :class:`BuyersService`."""
+
+    id: UUID
+    telegram_user_id: int
+    username: str | None
+    is_muted: bool = False
 
 
 class BuyersService:
@@ -41,7 +54,12 @@ class BuyersService:
         self._session = session
 
     def build_query(
-        self, tenant_id: UUID, query: str | None = None, filter: str | None = None
+        self,
+        tenant_id: UUID,
+        query: str | None = None,
+        filter: str | None = None,
+        *,
+        now: datetime | None = None,
     ) -> Any:
         """Tenant-scoped ``SELECT Customer`` with the search text and the activity filter."""
         stmt = select(Customer).where(Customer.tenant_id == tenant_id)
@@ -68,7 +86,70 @@ class BuyersService:
                     )
                 )
             )
+        elif kind == "muted":
+            moment = now if now is not None else datetime.now(UTC)
+            stmt = stmt.where(
+                Customer.id.in_(
+                    select(CustomerSanction.customer_id).where(
+                        CustomerSanction.tenant_id == tenant_id,
+                        CustomerSanction.revoked_at.is_(None),
+                        or_(
+                            CustomerSanction.expires_at.is_(None),
+                            CustomerSanction.expires_at > moment,
+                        ),
+                    )
+                )
+            )
         return stmt.order_by(Customer.telegram_user_id)
+
+    async def _muted_ids(
+        self,
+        tenant_id: UUID,
+        customer_ids: list[UUID],
+        *,
+        now: datetime | None = None,
+    ) -> set[UUID]:
+        if self._session is None or not customer_ids:
+            return set()
+        moment = now if now is not None else datetime.now(UTC)
+        rows = await self._session.scalars(
+            select(CustomerSanction.customer_id).where(
+                CustomerSanction.tenant_id == tenant_id,
+                CustomerSanction.customer_id.in_(customer_ids),
+                CustomerSanction.revoked_at.is_(None),
+                or_(
+                    CustomerSanction.expires_at.is_(None),
+                    CustomerSanction.expires_at > moment,
+                ),
+            )
+        )
+        return set(rows.all())
+
+    async def get_customer(
+        self,
+        tenant_id: UUID,
+        customer_id: UUID,
+        *,
+        now: datetime | None = None,
+    ) -> BuyerRow | None:
+        """Fetch a single tenant-scoped buyer with its active mute flag."""
+        if self._session is None:
+            return None
+        row = await self._session.scalar(
+            select(Customer).where(
+                Customer.tenant_id == tenant_id,
+                Customer.id == customer_id,
+            )
+        )
+        if row is None:
+            return None
+        muted = await self._muted_ids(tenant_id, [row.id], now=now)
+        return BuyerRow(
+            id=row.id,
+            telegram_user_id=row.telegram_user_id,
+            username=row.username,
+            is_muted=row.id in muted,
+        )
 
     async def search(
         self,
@@ -84,7 +165,8 @@ class BuyersService:
             raise ValueError("page_size must be >= 1")
         if self._session is None:
             return SimpleNamespace(items=[], pages=0, page=0)
-        base = self.build_query(tenant_id, query=query, filter=filter)
+        moment = datetime.now(UTC)
+        base = self.build_query(tenant_id, query=query, filter=filter, now=moment)
         total = int(
             await self._session.scalar(select(func.count()).select_from(base.subquery())) or 0
         )
@@ -93,4 +175,14 @@ class BuyersService:
         rows = (
             await self._session.scalars(base.limit(page_size).offset(current * page_size))
         ).all()
-        return SimpleNamespace(items=list(rows), pages=pages, page=current)
+        muted = await self._muted_ids(tenant_id, [row.id for row in rows], now=moment)
+        items = [
+            BuyerRow(
+                id=row.id,
+                telegram_user_id=row.telegram_user_id,
+                username=row.username,
+                is_muted=row.id in muted,
+            )
+            for row in rows
+        ]
+        return SimpleNamespace(items=items, pages=pages, page=current)

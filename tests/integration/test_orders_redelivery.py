@@ -709,6 +709,15 @@ def test_redelivery_revision_backfills_existing_orders(scratch_db: tuple[str, Qu
     query("DROP INDEX uq_payments_btcpay_pending")
     # products_sort (later linear revision): revert its column too.
     query("ALTER TABLE products DROP COLUMN IF EXISTS sort_order")
+    # customer_sanctions (later linear revision): revert its table, columns and permission too.
+    query(
+        "DELETE FROM role_permissions WHERE permission_id IN "
+        "(SELECT id FROM permissions WHERE slug = 'sanctions.manage')"
+    )
+    query("DELETE FROM permissions WHERE slug = 'sanctions.manage'")
+    query("ALTER TABLE tenant_settings DROP COLUMN IF EXISTS rate_limit_window_seconds")
+    query("ALTER TABLE tenant_settings DROP COLUMN IF EXISTS rate_limit_max_requests")
+    query("DROP TABLE IF EXISTS customer_sanctions")
     query("UPDATE alembic_version SET version_num = 'billing_hardening'")
     _alembic(url, command.upgrade, "head")
     rows = query(

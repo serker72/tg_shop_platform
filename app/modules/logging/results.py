@@ -17,11 +17,18 @@ __all__ = [
 ]
 
 #: Icon of a result value in the log line, the filter label and the filter buttons (one source).
-RESULT_ICONS: Final = {"success": "✅", "captcha": "⚠", "maintenance": "⚠"}
+RESULT_ICONS: Final = {
+    "success": "✅",
+    "captcha": "⚠",
+    "maintenance": "⚠",
+    "muted": "🚫",
+    "rate_limited": "⏳",
+}
 
 #: Exact ``user_activity.result`` values offered as filter buttons: ``success`` is written by
-#: the purchase activity (orders/service.py), ``captcha``/``maintenance`` by the click log.
-RESULT_VALUES: Final = ("success", "captcha", "maintenance")
+#: the purchase activity (orders/service.py), ``captcha``/``maintenance``/``muted``/
+#: ``rate_limited`` by the click log / storefront middlewares.
+RESULT_VALUES: Final = ("success", "captcha", "maintenance", "muted", "rate_limited")
 #: ``dialog_data["result"]`` sentinels of the filter editor: any non-empty / empty ``result``.
 RESULT_ANY: Final = "any"
 RESULT_NONE: Final = "none"

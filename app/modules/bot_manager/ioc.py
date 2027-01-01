@@ -11,9 +11,12 @@ from app.core.config import Settings
 from app.modules.bot_manager.proxy_health import ProxyHealthTracker
 from app.modules.bot_manager.proxy_service import ProxyPoolService
 from app.modules.bot_manager.publisher import BotCommandPublisher
+from app.modules.bot_manager.sanctions import CustomerSanctionService
 from app.modules.bot_manager.service import BotControlService
 from app.modules.iam.service import PermissionService
+from app.modules.logging.ports import AuditLogger
 from app.shared_kernel.infrastructure.outbox import build_outbox_broker
+from app.shared_kernel.infrastructure.tenant_log_events import TenantLogPublisher
 
 
 class BotManagerProvider(Provider):
@@ -56,6 +59,23 @@ class BotManagerProvider(Provider):
             proxy_pool=proxy_pool,
             publisher=publisher,
             tenants_use_proxy=settings.proxy.tenants_use_proxy,
+        )
+
+    @provide(scope=Scope.REQUEST)
+    def provide_customer_sanction_service(
+        self,
+        session: AsyncSession,
+        permissions: PermissionService,
+        audit: AuditLogger,
+        outbox_broker: OutboxBroker,
+        redis: Redis,
+    ) -> CustomerSanctionService:
+        return CustomerSanctionService(
+            session,
+            permissions=permissions,
+            audit=audit,
+            tenant_log=TenantLogPublisher(outbox_broker),
+            redis=redis,
         )
 
 

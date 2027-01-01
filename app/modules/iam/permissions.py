@@ -63,6 +63,7 @@ __all__ = [
     "ROLE_MODERATOR",
     "ROLE_SELLER",
     "ROLE_SENIOR_MODERATOR",
+    "SANCTIONS_MANAGE",
     "SEED_PERMISSIONS",
     "SEED_PERMISSION_SLUGS",
     "SEED_ROLES",
@@ -143,6 +144,8 @@ STOCK_VIEW_OWN = "stock.view_own"
 STOCK_MANAGE = "stock.manage"
 #: Referrals of a shop: manage (per shop, admin only).
 REFERRALS_MANAGE = "referrals.manage"
+#: Customer sanctions (mute / unmute) of a shop (per shop, task-02, milestone IV).
+SANCTIONS_MANAGE = "sanctions.manage"
 
 #: ``(slug, name)`` rows seeded by the ``iam_rbac`` revision.
 IAM_RBAC_PERMISSIONS: tuple[tuple[str, str], ...] = (
@@ -195,6 +198,8 @@ LATER_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (SHOP_LOG_CHANNELS, "Лог-каналы магазина"),
     (SHOP_DEACTIVATE, "Деактивация / активация магазина"),
     (SHOP_DELETE, "Удаление / восстановление магазина"),
+    # task-02 (milestone IV): customer sanctions (mute / unmute).
+    (SANCTIONS_MANAGE, "Управление санкциями покупателей"),
 )
 #: The whole permission catalogue at ``head``.
 SEED_PERMISSIONS: tuple[tuple[str, str], ...] = IAM_RBAC_PERMISSIONS + LATER_PERMISSIONS
@@ -265,6 +270,8 @@ _SENIOR_MODERATOR_PERMISSIONS: frozenset[str] = frozenset(
         SHOP_DEACTIVATE,
         PAYOUTS_REQUEST,
         ACCOUNTING_VIEW,
+        # task-02 (milestone IV): customer sanctions (mute / unmute).
+        SANCTIONS_MANAGE,
     }
 )
 

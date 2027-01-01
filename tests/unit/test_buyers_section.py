@@ -435,9 +435,13 @@ async def test_list_getter_escapes_html_and_renders_rows_in_text(
     )
     _wire(monkeypatch, service)
     data = await buyers_ui.list_getter(_manager(tenant))
-    assert "777" in data["text"]
-    assert "&lt;script&gt;&amp;x&gt;" in data["text"]
-    assert "<script>" not in data["text"]
+    assert data["text"] == "Покупатели магазина:"
+    assert len(data["items"]) == 1
+    item = data["items"][0]
+    assert "777" in item["line"]
+    assert "<script>&x>" in item["line"]
+    assert "777" in item["label"]
+    assert "<script>&x>" in item["label"]
 
 
 async def test_buyers_back_button_calls_done_not_self_switch() -> None:

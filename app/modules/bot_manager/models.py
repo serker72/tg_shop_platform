@@ -21,6 +21,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
@@ -54,6 +55,7 @@ __all__ = [
     "Bot",
     "Proxy",
     "Customer",
+    "CustomerSanction",
 ]
 
 BOT_STATUS_STOPPED: Final = "stopped"
@@ -214,4 +216,60 @@ class Customer(BaseEntity, Base):
         return (
             f"Customer(id={self.id!s}, tenant_id={self.tenant_id!s}, "
             f"telegram_user_id={self.telegram_user_id!r})"
+        )
+
+
+class CustomerSanction(BaseEntity, Base):
+    """Per-tenant customer mute sanction (task-02, milestone IV).
+
+    At most one unrevoked row per ``(tenant_id, customer_id)`` is enforced by the partial
+    unique index ``uq_customer_sanctions_active`` (``WHERE revoked_at IS NULL``).
+    Extending/replacing a mute revokes the active row and inserts a new one to keep history.
+    ``expires_at IS NULL`` means a permanent mute.
+    """
+
+    __tablename__ = "customer_sanctions"
+    __table_args__ = (
+        Index(
+            "uq_customer_sanctions_active",
+            "tenant_id",
+            "customer_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("customers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"CustomerSanction(id={self.id!s}, tenant_id={self.tenant_id!s}, "
+            f"customer_id={self.customer_id!s}, expires_at={self.expires_at!r}, "
+            f"revoked_at={self.revoked_at!r})"
         )

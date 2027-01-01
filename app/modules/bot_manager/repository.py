@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, false, func, select, true, update
+from sqlalchemy import Select, false, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -17,11 +17,12 @@ from app.modules.bot_manager.models import (
     BOT_STATUSES,
     Bot,
     Customer,
+    CustomerSanction,
 )
 from app.modules.iam.models import Language, Tenant
 from app.shared_kernel.timezones import validate_timezone
 
-__all__ = ["BotRepository", "CustomerRepository"]
+__all__ = ["BotRepository", "CustomerRepository", "CustomerSanctionRepository"]
 
 
 def _locked[S: Select[Any]](stmt: S) -> S:
@@ -283,3 +284,134 @@ class CustomerRepository:
         )
         result = await self._session.scalars(stmt, execution_options={"populate_existing": True})
         return result.one_or_none()
+
+
+class CustomerSanctionRepository:
+    """Data access for :class:`CustomerSanction` (no commits: caller owns transaction)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, sanction: CustomerSanction) -> CustomerSanction:
+        self._session.add(sanction)
+        await self._session.flush()
+        return sanction
+
+    async def get_active(
+        self,
+        tenant_id: UUID,
+        customer_id: UUID,
+        *,
+        now: datetime | None = None,
+    ) -> CustomerSanction | None:
+        moment = now if now is not None else datetime.now(UTC)
+        stmt = select(CustomerSanction).where(
+            CustomerSanction.tenant_id == tenant_id,
+            CustomerSanction.customer_id == customer_id,
+            CustomerSanction.revoked_at.is_(None),
+            or_(
+                CustomerSanction.expires_at.is_(None),
+                CustomerSanction.expires_at > moment,
+            ),
+        )
+        return await self._session.scalar(stmt)
+
+    async def is_muted_by_telegram_id(
+        self,
+        tenant_id: UUID,
+        telegram_user_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        moment = now if now is not None else datetime.now(UTC)
+        stmt = (
+            select(CustomerSanction.id)
+            .join(Customer, Customer.id == CustomerSanction.customer_id)
+            .where(
+                CustomerSanction.tenant_id == tenant_id,
+                Customer.tenant_id == tenant_id,
+                Customer.telegram_user_id == telegram_user_id,
+                CustomerSanction.revoked_at.is_(None),
+                or_(
+                    CustomerSanction.expires_at.is_(None),
+                    CustomerSanction.expires_at > moment,
+                ),
+            )
+            .limit(1)
+        )
+        return (await self._session.scalar(stmt)) is not None
+
+    async def active_mute_state(
+        self,
+        tenant_id: UUID,
+        telegram_user_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[bool, datetime | None]:
+        """Return ``(is_muted, expires_at)`` for an active mute (``None`` = permanent)."""
+        moment = now if now is not None else datetime.now(UTC)
+        stmt = (
+            select(CustomerSanction.expires_at)
+            .join(Customer, Customer.id == CustomerSanction.customer_id)
+            .where(
+                CustomerSanction.tenant_id == tenant_id,
+                Customer.tenant_id == tenant_id,
+                Customer.telegram_user_id == telegram_user_id,
+                CustomerSanction.revoked_at.is_(None),
+                or_(
+                    CustomerSanction.expires_at.is_(None),
+                    CustomerSanction.expires_at > moment,
+                ),
+            )
+            .limit(1)
+        )
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return False, None
+        return True, row[0]
+
+    async def revoke_active(
+        self,
+        tenant_id: UUID,
+        customer_id: UUID,
+        *,
+        revoked_by_user_id: UUID | None,
+        revoked_at: datetime | None = None,
+        active_only: bool = False,
+    ) -> CustomerSanction | None:
+        moment = revoked_at if revoked_at is not None else datetime.now(UTC)
+        conditions = [
+            CustomerSanction.tenant_id == tenant_id,
+            CustomerSanction.customer_id == customer_id,
+            CustomerSanction.revoked_at.is_(None),
+        ]
+        if active_only:
+            conditions.append(
+                or_(
+                    CustomerSanction.expires_at.is_(None),
+                    CustomerSanction.expires_at > moment,
+                )
+            )
+        stmt = (
+            update(CustomerSanction)
+            .where(*conditions)
+            .values(
+                revoked_at=moment,
+                revoked_by_user_id=revoked_by_user_id,
+                updated_at=moment,
+            )
+            .returning(CustomerSanction)
+        )
+        result = await self._session.scalars(stmt, execution_options={"populate_existing": True})
+        return result.one_or_none()
+
+    async def list_for_customer(self, tenant_id: UUID, customer_id: UUID) -> list[CustomerSanction]:
+        stmt = (
+            select(CustomerSanction)
+            .where(
+                CustomerSanction.tenant_id == tenant_id,
+                CustomerSanction.customer_id == customer_id,
+            )
+            .order_by(CustomerSanction.created_at.desc(), CustomerSanction.id.desc())
+        )
+        return list((await self._session.scalars(stmt)).all())

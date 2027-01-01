@@ -11,8 +11,10 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     Uuid,
@@ -183,6 +185,14 @@ class TenantSettings(BaseEntity, Base):
         CheckConstraint(
             f"currency IN ({', '.join(f'{c!r}' for c in SHOP_CURRENCIES)})", name="currency"
         ),
+        CheckConstraint(
+            "rate_limit_max_requests IS NULL OR rate_limit_max_requests > 0",
+            name="rate_limit_max_requests_pos",
+        ),
+        CheckConstraint(
+            "rate_limit_window_seconds IS NULL OR rate_limit_window_seconds > 0",
+            name="rate_limit_window_seconds_pos",
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -239,6 +249,9 @@ class TenantSettings(BaseEntity, Base):
         default=_default_quick_topup_amounts,
         server_default=text("'[50, 100, 200]'::jsonb"),
     )
+    #: task-02 (milestone IV): optional per-tenant overrides of client-bot rate limiting.
+    rate_limit_max_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_limit_window_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class TenantLogChannel(BaseEntity, Base):

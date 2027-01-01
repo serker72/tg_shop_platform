@@ -331,6 +331,10 @@ _C_STATES["buyers"] = {
     for state in (
         getattr(BuyersSG, "list", None),
         getattr(BuyersSG, "search", None),
+        # task-02: buyer card, mute form and sanctions history windows.
+        getattr(BuyersSG, "card", None),
+        getattr(BuyersSG, "mute", None),
+        getattr(BuyersSG, "sanctions", None),
     )
     if state is not None
 }
@@ -448,15 +452,18 @@ def test_main_menu_ops_section_is_kept() -> None:
 
 
 def test_buyers_section_is_wired() -> None:
-    """task-01d: the «👥 Покупатели» dialog factory and its states exist."""
+    """task-01d + task-02: «👥 Покупатели» dialog states (list, search, card, mute, sanctions)."""
     assert buyers_dialog is not None and BuyersSG is not None
     dialog: Any = buyers_dialog()
     assert BuyersSG.list in dialog.windows
     assert BuyersSG.search in dialog.windows
+    assert BuyersSG.card in dialog.windows
+    assert BuyersSG.mute in dialog.windows
+    assert BuyersSG.sanctions in dialog.windows
 
 
-def test_matrix_total_is_156_windows() -> None:
-    """154 + 2 окна task-01b п.5: CatalogSG.diagnostics и CatalogSG.product_diagnostics."""
+def test_matrix_total_is_159_windows() -> None:
+    """156 + 3 окна task-02: BuyersSG.card, BuyersSG.mute, BuyersSG.sanctions."""
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes.
 
@@ -470,13 +477,17 @@ def test_matrix_total_is_156_windows() -> None:
     удалены) + 2 окна «Покупателей» (``BuyersSG.list``, ``BuyersSG.search``) → 150.
     task-01e: +2 окна рассылок (``MailingsSG.menu``, ``MailingsSG.send_menu``)
     + 2 окна текущих значений (``SettingsSG.current_values``, ``TenantsSG.current_values``)
-    → 154."""
+    → 154.
+    task-01b п.5: +2 окна диагностики (``CatalogSG.diagnostics``, ``CatalogSG.product_diagnostics``)
+    → 156.
+    task-02: +3 окна санкций в «Покупателях» (``BuyersSG.card``, ``BuyersSG.mute``,
+    ``BuyersSG.sanctions``) → 159."""
     total = 0
     for name, factory in _FACTORIES.items():
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 156
+    assert total == 159
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

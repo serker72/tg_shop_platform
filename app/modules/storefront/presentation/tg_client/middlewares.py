@@ -14,6 +14,7 @@ and the maintenance stub skip other chats, click-log still records every update.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -92,6 +93,10 @@ __all__ = [
     "LOCALE_KEY",
     "MAINTENANCE_BLOCKED_KEY",
     "MAINTENANCE_RESULT",
+    "MUTED_BLOCKED_KEY",
+    "MUTED_RESULT",
+    "RATE_LIMITED_BLOCKED_KEY",
+    "RATE_LIMITED_RESULT",
     "SOURCE",
     "TEXT_MARKER",
     "CaptchaGate",
@@ -100,15 +105,29 @@ __all__ = [
     "ClientClickLogMiddleware",
     "ClientI18nMiddleware",
     "ClientMaintenanceMiddleware",
+    "ClientRateLimitMiddleware",
+    "ClientSanctionMiddleware",
     "CustomerCaptchaGate",
     "LanguageContext",
     "LocaleLoader",
     "MaintenanceFlag",
+    "RateLimiterProtocol",
+    "SanctionGate",
     "StartCommand",
     "StartFlow",
+    "TenantRateLimitProvider",
     "describe_update",
     "parse_start",
 ]
+
+#: ``data`` key set by :class:`ClientSanctionMiddleware` when a muted customer is blocked.
+MUTED_BLOCKED_KEY: Final = "client_muted_blocked"
+#: ``user_activity.result`` recorded for a muted update.
+MUTED_RESULT: Final = "muted"
+#: ``data`` key set by :class:`ClientRateLimitMiddleware` when an update exceeds the limit.
+RATE_LIMITED_BLOCKED_KEY: Final = "client_rate_limited_blocked"
+#: ``user_activity.result`` recorded for a rate-limited update.
+RATE_LIMITED_RESULT: Final = "rate_limited"
 
 #: ``data`` key of the resolved locale of the update author.
 LOCALE_KEY: Final = "client_locale"
@@ -144,6 +163,25 @@ _log = structlog.get_logger(__name__)
 
 class MaintenanceFlag(Protocol):
     async def is_on(self) -> bool: ...
+
+
+class SanctionGate(Protocol):
+    async def is_muted(self, tenant_id: UUID, telegram_user_id: int) -> bool: ...
+
+
+class RateLimiterProtocol(Protocol):
+    async def try_acquire(
+        self,
+        key: int | str,
+        *,
+        tokens: int = 1,
+        limit: int | None = None,
+        window_seconds: float | None = None,
+    ) -> bool: ...
+
+
+class TenantRateLimitProvider(Protocol):
+    async def get_limits(self, tenant_id: UUID) -> tuple[int | None, float | None]: ...
 
 
 class ClientI18nMiddleware(BaseMiddleware):
@@ -209,6 +247,104 @@ class ClientMaintenanceMiddleware(BaseMiddleware):
         return None
 
 
+def _is_successful_payment(event: TelegramObject) -> bool:
+    """Decision 2A (task-02): never drop an already charged ``successful_payment`` update."""
+    return (
+        isinstance(event, Update)
+        and event.message is not None
+        and event.message.successful_payment is not None
+    )
+
+
+class ClientSanctionMiddleware(BaseMiddleware):
+    """Mute active: block the customer with ``send_stub`` and mark ``MUTED_BLOCKED_KEY``."""
+
+    def __init__(self, gate: SanctionGate) -> None:
+        self._gate = gate
+
+    async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
+        if _is_successful_payment(event):
+            return await handler(event, data)
+        user: User | None = data.get("event_from_user")
+        tenant_id: UUID | None = data.get("tenant_id")
+        if user is None or tenant_id is None:
+            return await handler(event, data)
+        try:
+            muted = await self._gate.is_muted(tenant_id, user.id)
+        except Exception as error:  # fail open: sanction lookup must not kill the bot
+            _log.warning("client_bot_sanction_check_failed", error=type(error).__name__)
+            return await handler(event, data)
+        if not muted:
+            return await handler(event, data)
+        data[MUTED_BLOCKED_KEY] = True
+        chat: Chat | None = data.get("event_chat")
+        if chat is not None and chat.type == "private":
+            try:
+                await send_stub(event, data.get("bot"), _("Вы ограничены в использовании бота."))
+            except TelegramAPIError as error:  # blocked bot / stale callback: best effort
+                _log.warning("client_bot_muted_stub_failed", error=type(error).__name__)
+        return None
+
+
+class ClientRateLimitMiddleware(BaseMiddleware):
+    """Per-``(tenant, user)`` sliding-window limiter; blocks with ``send_stub`` (fail-open)."""
+
+    def __init__(
+        self,
+        limiter: RateLimiterProtocol,
+        *,
+        default_limit: int,
+        default_window_seconds: float,
+        limits_provider: TenantRateLimitProvider | None = None,
+    ) -> None:
+        if default_limit < 1:
+            raise ValueError("default_limit must be a positive integer")
+        if not math.isfinite(default_window_seconds) or default_window_seconds <= 0:
+            raise ValueError("default_window_seconds must be positive")
+        self._limiter = limiter
+        self._default_limit = int(default_limit)
+        self._default_window_seconds = float(default_window_seconds)
+        self._limits_provider = limits_provider
+
+    async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
+        if _is_successful_payment(event):
+            return await handler(event, data)
+        user: User | None = data.get("event_from_user")
+        tenant_id: UUID | None = data.get("tenant_id")
+        if user is None or tenant_id is None:
+            return await handler(event, data)
+        limit = self._default_limit
+        window = self._default_window_seconds
+        if self._limits_provider is not None:
+            try:
+                tenant_limit, tenant_window = await self._limits_provider.get_limits(tenant_id)
+                if tenant_limit is not None and tenant_limit >= 1:
+                    limit = int(tenant_limit)
+                if tenant_window is not None and math.isfinite(tenant_window) and tenant_window > 0:
+                    window = float(tenant_window)
+            except Exception as error:
+                _log.warning("client_bot_rate_limit_settings_failed", error=type(error).__name__)
+        allowed = await self._limiter.try_acquire(
+            f"{tenant_id}:{user.id}",
+            limit=limit,
+            window_seconds=window,
+        )
+        if allowed:
+            return await handler(event, data)
+        data[RATE_LIMITED_BLOCKED_KEY] = True
+        chat: Chat | None = data.get("event_chat")
+        if chat is not None and chat.type == "private":
+            try:
+                await send_stub(
+                    event,
+                    data.get("bot"),
+                    _("Слишком много запросов. Попробуйте через несколько секунд."),
+                )
+            except TelegramAPIError as error:  # blocked bot / stale callback: best effort
+                _log.warning("client_bot_rate_limit_stub_failed", error=type(error).__name__)
+        return None
+
+
 class ClientClickLogMiddleware(BaseMiddleware):
     """Enqueue an ``ActivityEvent`` (``telegram_bot_id`` = ``bots.telegram_bot_id``).
 
@@ -256,6 +392,10 @@ class ClientClickLogMiddleware(BaseMiddleware):
                     result=(
                         MAINTENANCE_RESULT
                         if data.get(MAINTENANCE_BLOCKED_KEY)
+                        else MUTED_RESULT
+                        if data.get(MUTED_BLOCKED_KEY)
+                        else RATE_LIMITED_RESULT
+                        if data.get(RATE_LIMITED_BLOCKED_KEY)
                         else CAPTCHA_RESULT
                         if data.get(CAPTCHA_BLOCKED_KEY)
                         else None

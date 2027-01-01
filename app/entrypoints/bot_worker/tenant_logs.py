@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import gettext as gettext_module
+import html
 import re
 import time
 from collections.abc import Awaitable, Callable, Hashable, Mapping
@@ -421,6 +422,10 @@ def _detail_labels(gettext: Callable[[str], str]) -> dict[str, str]:
         "telegram_user_name": gettext("Username"),
         "is_superuser": gettext("Суперпользователь"),
         "timezone": gettext("Часовой пояс"),
+        "customer_id": gettext("Покупатель"),
+        "telegram_user_id": gettext("Telegram ID"),
+        "username": gettext("Username"),
+        "replaced_sanction_id": gettext("Заменена санкция"),
     }
 
 
@@ -763,6 +768,37 @@ def render_event(
                 count=_value(payload.get("blocked"), gettext)
             ),
         ]
+    elif event_type is TenantLogEventType.CUSTOMER_MUTED:
+        raw_customer = (
+            f"@{payload['username']}"
+            if payload.get("username")
+            else str(payload.get("telegram_user_id") or payload.get("customer_id") or "—")
+        )
+        customer_label = html.escape(raw_customer)
+        expires = payload.get("expires_at")
+        duration = html.escape(gettext("бессрочно") if not expires else str(expires))
+        lines += [
+            gettext("🚫 Мут покупателя: {customer}").format(customer=customer_label),
+            gettext("⏳ Срок: {expires}").format(expires=duration),
+        ]
+        if payload.get("reason"):
+            lines.append(
+                gettext("📝 Причина: {reason}").format(reason=html.escape(str(payload["reason"])))
+            )
+    elif event_type is TenantLogEventType.CUSTOMER_UNMUTED:
+        raw_customer = (
+            f"@{payload['username']}"
+            if payload.get("username")
+            else str(payload.get("telegram_user_id") or payload.get("customer_id") or "—")
+        )
+        customer_label = html.escape(raw_customer)
+        lines += [
+            gettext("✅ Снят мут покупателя: {customer}").format(customer=customer_label),
+        ]
+        if payload.get("reason"):
+            lines.append(
+                gettext("📝 Причина: {reason}").format(reason=html.escape(str(payload["reason"])))
+            )
     lines.append(_time_line(gettext, occurred_at, timezone_id))
     return "\n".join(lines)
 

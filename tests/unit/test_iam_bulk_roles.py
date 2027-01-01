@@ -26,7 +26,6 @@ from tests.traceability import REQUIREMENTS
 
 #: Primary task of every deferred milestone IV requirement (``scope_note`` must name it).
 MILESTONE_IV_TASKS: dict[str, str] = {
-    "R-IV.2": "task-02",
     "R-IV.3": "task-03",
     "R-IV.4": "task-04",
     "R-IV.5": "task-05",
@@ -59,6 +58,9 @@ def test_milestone_iv_statuses_and_scope_notes() -> None:
     assert "milestone-4/task-01" in active.scope_note
     assert "tests/unit/test_iam_bulk_roles.py" in active.scope_note
     assert "tests/integration/test_iam_bulk_roles.py" in active.scope_note
+    r_iv_2 = REQUIREMENTS["R-IV.2"]
+    assert r_iv_2.status == "auto"
+    assert "milestone-4/task-02" in r_iv_2.scope_note
     for code, task in MILESTONE_IV_TASKS.items():
         req = REQUIREMENTS[code]
         assert req.status == "deferred", code

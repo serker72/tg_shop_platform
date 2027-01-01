@@ -1,14 +1,14 @@
 # Translations template for PROJECT.
-# Copyright (C) 2026 ORGANIZATION
+# Copyright (C) 2027 ORGANIZATION
 # This file is distributed under the same license as the PROJECT project.
-# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2027.
 #
 #, fuzzy
 msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-29 19:19+0300\n"
+"POT-Creation-Date: 2027-01-01 20:30+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -24,6 +24,22 @@ msgstr ""
 msgid ", топик #{thread}"
 msgstr ""
 
+#, python-brace-format
+msgid "- {hint}"
+msgstr ""
+
+#, python-brace-format
+msgid "- нет AVAILABLE: {n}"
+msgstr ""
+
+#, python-brace-format
+msgid "- нет размещения: {n}"
+msgstr ""
+
+#, python-brace-format
+msgid "- нет цены: {n}"
+msgstr ""
+
 msgid ""
 "1. Откройте @BotFather.\n"
 "2. Отправьте /newbot.\n"
@@ -32,13 +48,22 @@ msgid ""
 "экране."
 msgstr ""
 
+msgid "1ч"
+msgstr ""
+
 msgid "24 ч"
+msgstr ""
+
+msgid "24ч"
 msgstr ""
 
 msgid "30 д"
 msgstr ""
 
 msgid "7 д"
+msgstr ""
+
+msgid "7д"
 msgstr ""
 
 msgid "<b>chat_id</b> нельзя очистить — поток отключается кнопкой «Выключить»."
@@ -134,6 +159,9 @@ msgstr ""
 msgid "Telegram API (платформа): {state}"
 msgstr ""
 
+msgid "Telegram ID"
+msgstr ""
+
 msgid "Telegram не отвечает, повторите позже"
 msgstr ""
 
@@ -170,6 +198,26 @@ msgstr ""
 
 #, python-brace-format
 msgid "chat_id: {chat_id}"
+msgstr ""
+
+#, python-brace-format
+msgid "{flag} Активное размещение"
+msgstr ""
+
+#, python-brace-format
+msgid "{flag} Активность позиции"
+msgstr ""
+
+#, python-brace-format
+msgid "{flag} Товар в статусе AVAILABLE"
+msgstr ""
+
+#, python-brace-format
+msgid "{flag} Цена в валюте магазина"
+msgstr ""
+
+#, python-brace-format
+msgid "{name} — {issues}"
 msgstr ""
 
 #, python-brace-format
@@ -231,6 +279,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Активно: {flag}"
+msgstr ""
+
+msgid "Активный мут не найден."
 msgstr ""
 
 msgid "Архивировать можно только доступный товар."
@@ -335,10 +386,6 @@ msgstr ""
 msgid "Валюта магазина не распознана."
 msgstr ""
 
-#, python-brace-format
-msgid "Валюта: {currency}"
-msgstr ""
-
 msgid ""
 "Валюту нельзя изменить: у магазина уже есть платежи, заказы или операции "
 "баланса."
@@ -355,6 +402,9 @@ msgstr ""
 msgid ""
 "Введите ID чата числом, например -1001234567890, или «-», чтобы очистить."
 " Бот магазина должен быть участником этого чата."
+msgstr ""
+
+msgid "Введите Telegram ID или @username покупателя:"
 msgstr ""
 
 msgid ""
@@ -533,6 +583,9 @@ msgstr ""
 msgid "Все права (суперпользователь)."
 msgstr ""
 
+msgid "Вы ограничены в использовании бота."
+msgstr ""
+
 msgid "Выберите бота-отправителя:"
 msgstr ""
 
@@ -584,6 +637,9 @@ msgstr ""
 msgid "Выберите способ пополнения:"
 msgstr ""
 
+msgid "Выберите срок и при необходимости отправьте причину текстом."
+msgstr ""
+
 msgid "Выберите сумму пополнения:"
 msgstr ""
 
@@ -597,6 +653,9 @@ msgid "Выберите хотя бы одну подкатегорию."
 msgstr ""
 
 msgid "Выберите часовой пояс"
+msgstr ""
+
+msgid "Выберите шаблон"
 msgstr ""
 
 msgid "Выберите язык"
@@ -620,6 +679,9 @@ msgid "Выдано"
 msgstr ""
 
 msgid "Выданы"
+msgstr ""
+
+msgid "Выдача мута покупателю"
 msgstr ""
 
 msgid "Выключить режим технических работ?"
@@ -680,6 +742,9 @@ msgid "Действующие:"
 msgstr ""
 
 msgid "Депозит отклонён Binance."
+msgstr ""
+
+msgid "Диагностика каталога"
 msgstr ""
 
 msgid "Для этой монеты обязателен memo/tag адреса."
@@ -754,6 +819,9 @@ msgstr ""
 msgid "Замена по обращению"
 msgstr ""
 
+msgid "Заменена санкция"
+msgstr ""
+
 #, python-brace-format
 msgid "Записи {first}–{last}"
 msgstr ""
@@ -807,6 +875,15 @@ msgstr ""
 msgid ""
 "Инвойс создан. Оплатите по ссылке:\n"
 "{url}"
+msgstr ""
+
+msgid "История рассылок"
+msgstr ""
+
+msgid "История санкций"
+msgstr ""
+
+msgid "История санкций пуста."
 msgstr ""
 
 msgid "Истёкшие персональные права:"
@@ -950,11 +1027,10 @@ msgstr ""
 msgid "Лог-канал не настроен — сначала задайте chat_id."
 msgstr ""
 
-msgid "Лог-каналы магазина"
+msgid "Лог-каналы"
 msgstr ""
 
-#, python-brace-format
-msgid "Лог-каналы магазина «{name}»"
+msgid "Лог-каналы магазина"
 msgstr ""
 
 msgid "Логи"
@@ -1003,6 +1079,10 @@ msgstr ""
 
 #, python-brace-format
 msgid "Магазин: {name} ({slug})"
+msgstr ""
+
+#, python-brace-format
+msgid "Магазин: {status}"
 msgstr ""
 
 msgid "Магазинов нет."
@@ -1067,6 +1147,15 @@ msgstr ""
 
 #, python-brace-format
 msgid "Монета не поддерживается. Доступны: {coins}."
+msgstr ""
+
+msgid "Мут активен до:"
+msgstr ""
+
+msgid "Мут выдан."
+msgstr ""
+
+msgid "Мут снят."
 msgstr ""
 
 msgid "На карантине"
@@ -1137,6 +1226,9 @@ msgstr ""
 msgid "Не удалось авторизоваться. Повторите ввод номера."
 msgstr ""
 
+msgid "Не удалось выдать мут, попробуйте ещё раз."
+msgstr ""
+
 msgid "Не удалось выполнить действие, повторите попытку."
 msgstr ""
 
@@ -1170,6 +1262,9 @@ msgid "Не удалось скачать файл из Telegram. Повтори
 msgstr ""
 
 msgid "Не удалось скачать файл по ссылке."
+msgstr ""
+
+msgid "Не удалось снять мут, попробуйте ещё раз."
 msgstr ""
 
 msgid "Не удалось создать инвойс, попробуйте позже."
@@ -1276,6 +1371,11 @@ msgid "Некорректное название прокси. Не вводит
 msgstr ""
 
 msgid "Некорректные данные."
+msgstr ""
+
+msgid ""
+"Некорректные суммы: введите положительные числа через запятую (до 5 "
+"значений)."
 msgstr ""
 
 msgid "Некорректный Telegram ID."
@@ -1531,6 +1631,9 @@ msgstr ""
 msgid "Отозвать сессию? Доставка прекратится, прокси уйдёт в карантин."
 msgstr ""
 
+msgid "Отправить рассылку"
+msgstr ""
+
 msgid "Отправлена"
 msgstr ""
 
@@ -1763,6 +1866,15 @@ msgstr ""
 msgid "Показаны первые {n} записей."
 msgstr ""
 
+msgid "Покупатели магазина:"
+msgstr ""
+
+msgid "Покупатели не найдены."
+msgstr ""
+
+msgid "Покупатель"
+msgstr ""
+
 #, python-brace-format
 msgid "Покупатель {tg}: баланс {balance} {currency}"
 msgstr ""
@@ -1912,6 +2024,9 @@ msgstr ""
 msgid "Причина"
 msgstr ""
 
+msgid "Причина:"
+msgstr ""
+
 #, python-brace-format
 msgid "Причина: {reason}"
 msgstr ""
@@ -1926,7 +2041,20 @@ msgstr ""
 msgid "Пришлите фото, видео или документ."
 msgstr ""
 
+msgid "Проблем нет — каталог готов к показу."
+msgstr ""
+
+msgid "Проблем нет, но магазин закрыт — каталог не готов к показу."
+msgstr ""
+
+#, python-brace-format
+msgid "Проблемных позиций: {n}"
+msgstr ""
+
 msgid "Проверить оплату"
+msgstr ""
+
+msgid "Проверка видимости позиции"
 msgstr ""
 
 msgid ""
@@ -2171,6 +2299,9 @@ msgstr ""
 msgid "Роль: {name}"
 msgstr ""
 
+msgid "Санкции"
+msgstr ""
+
 msgid "Сервер не ответил вовремя."
 msgstr ""
 
@@ -2229,6 +2360,9 @@ msgid "Слишком длинный запрос."
 msgstr ""
 
 msgid "Слишком много запросов, подождите пару секунд."
+msgstr ""
+
+msgid "Слишком много запросов. Попробуйте через несколько секунд."
 msgstr ""
 
 #, python-brace-format
@@ -2320,6 +2454,9 @@ msgstr ""
 msgid "Срок действия должен быть в будущем."
 msgstr ""
 
+msgid "Срок:"
+msgstr ""
+
 #, python-brace-format
 msgid "Срок: {when}"
 msgstr ""
@@ -2345,6 +2482,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Статус: {status}"
+msgstr ""
+
+msgid "Статус: активен"
 msgstr ""
 
 msgid "Сток"
@@ -2409,6 +2549,16 @@ msgstr ""
 msgid ""
 "Текущее: {current}\n"
 "Пример: {example}"
+msgstr ""
+
+msgid "Текущие значения"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Текущие суммы: {current}\n"
+"Суммы быстрого пополнения (через запятую, до 5 значений, например: 50, "
+"100, 200):"
 msgstr ""
 
 msgid "Текущий текст:"
@@ -2593,6 +2743,9 @@ msgstr ""
 msgid "Управление ролями"
 msgstr ""
 
+msgid "Управление санкциями покупателей"
+msgstr ""
+
 msgid "Управление стоком / остатками"
 msgstr ""
 
@@ -2711,6 +2864,12 @@ msgstr ""
 msgid "Чаты: {chats}"
 msgstr ""
 
+msgid "Чтобы показать позицию на витрине:"
+msgstr ""
+
+msgid "Шаблоны рассылок"
+msgstr ""
+
 msgid "Экспорт логов"
 msgstr ""
 
@@ -2739,10 +2898,6 @@ msgid "Язык не найден или отключён."
 msgstr ""
 
 msgid "Язык по умолчанию"
-msgstr ""
-
-#, python-brace-format
-msgid "Язык по умолчанию: {language}"
 msgstr ""
 
 msgid "Язык сохранён."
@@ -2789,6 +2944,9 @@ msgstr ""
 msgid "включены"
 msgstr ""
 
+msgid "включите активность позиции"
+msgstr ""
+
 msgid "включён"
 msgstr ""
 
@@ -2796,6 +2954,9 @@ msgid "восстановление"
 msgstr ""
 
 msgid "все магазины"
+msgstr ""
+
+msgid "выдал:"
 msgstr ""
 
 #, python-brace-format
@@ -2836,10 +2997,21 @@ msgstr ""
 msgid "добавление"
 msgstr ""
 
+msgid "добавьте активное размещение (раздел → категория → подкатегория)"
+msgstr ""
+
+msgid "добавьте хотя бы 1 товар в статусе AVAILABLE"
+msgstr ""
+
 msgid "есть"
 msgstr ""
 
 msgid "завершена"
+msgstr ""
+
+msgid ""
+"задайте базовую цену или цену в активном размещении (раздел → категория →"
+" подкатегория)"
 msgstr ""
 
 msgid "закрепление"
@@ -2866,6 +3038,9 @@ msgstr ""
 msgid "изменение цен"
 msgstr ""
 
+msgid "истекла"
+msgstr ""
+
 msgid "истекло"
 msgstr ""
 
@@ -2873,6 +3048,9 @@ msgid "копирование размещения"
 msgstr ""
 
 msgid "магазин вне вашей области"
+msgstr ""
+
+msgid "магазин закрыт или неактивен"
 msgstr ""
 
 msgid "массовое вкл/выкл"
@@ -2902,10 +3080,22 @@ msgstr ""
 msgid "не настроен"
 msgstr ""
 
+msgid "не указана"
+msgstr ""
+
 msgid "нет"
 msgstr ""
 
+msgid "нет AVAILABLE"
+msgstr ""
+
 msgid "нет доступа к магазину"
+msgstr ""
+
+msgid "нет размещения"
+msgstr ""
+
+msgid "нет цены"
 msgstr ""
 
 msgid "одобрение"
@@ -2929,6 +3119,9 @@ msgstr ""
 msgid "отключён — прав нет"
 msgstr ""
 
+msgid "откройте магазин и включите его"
+msgstr ""
+
 msgid "переименование"
 msgstr ""
 
@@ -2940,6 +3133,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "персонально: {effect}"
+msgstr ""
+
+msgid "позиция неактивна"
 msgstr ""
 
 msgid "пользователь не найден или отключён"
@@ -2974,6 +3170,12 @@ msgstr ""
 msgid "снимите товары и удалите размещения"
 msgstr ""
 
+msgid "снял:"
+msgstr ""
+
+msgid "снята"
+msgstr ""
+
 msgid "снятие модератора"
 msgstr ""
 
@@ -2996,6 +3198,9 @@ msgid "удалён"
 msgstr ""
 
 msgid "удалён — прав нет"
+msgstr ""
+
+msgid "укажите цену позиции в валюте магазина"
 msgstr ""
 
 #, python-brace-format
@@ -3063,6 +3268,10 @@ msgid "⏱ TTL кэша прав"
 msgstr ""
 
 msgid "⏳ Очередь одобрения"
+msgstr ""
+
+#, python-brace-format
+msgid "⏳ Срок: {expires}"
 msgstr ""
 
 msgid "⏸ Выключить"
@@ -3154,6 +3363,9 @@ msgstr ""
 msgid "⛔ {title} — {where}"
 msgstr ""
 
+msgid "✅"
+msgstr ""
+
 #, python-brace-format
 msgid "✅ {title} — {where}"
 msgstr ""
@@ -3183,13 +3395,29 @@ msgstr ""
 msgid "✅ Подтвердить"
 msgstr ""
 
+msgid "✅ Подтвердить мут"
+msgstr ""
+
 msgid "✅ Применить"
 msgstr ""
 
 msgid "✅ Разрешить"
 msgstr ""
 
+#, python-brace-format
+msgid "✅ Снят мут покупателя: {customer}"
+msgstr ""
+
+msgid "✅ Снять мут"
+msgstr ""
+
 msgid "✅ Тестовое сообщение отправлено"
+msgstr ""
+
+msgid "✅ видна на витрине"
+msgstr ""
+
+msgid "✅ открыт и активен"
 msgstr ""
 
 msgid "✏️ Изменить"
@@ -3201,10 +3429,16 @@ msgstr ""
 msgid "✏️ Массово"
 msgstr ""
 
+msgid "✏️ Новый текст"
+msgstr ""
+
 msgid "✏️ Редактировать"
 msgstr ""
 
 msgid "✖️ Сбросить"
+msgstr ""
+
+msgid "❌"
 msgstr ""
 
 msgid "❌ Запретить"
@@ -3228,6 +3462,12 @@ msgid "❌ Ошибок: {count}"
 msgstr ""
 
 msgid "❌ Убрать топик"
+msgstr ""
+
+msgid "❌ закрыт или неактивен"
+msgstr ""
+
+msgid "❌ скрыта на витрине"
 msgstr ""
 
 msgid "➕ Адрес"
@@ -3373,11 +3613,17 @@ msgstr ""
 msgid "👤 Сотрудник: {title}"
 msgstr ""
 
+msgid "👥 Все"
+msgstr ""
+
 msgid "👥 Массовое"
 msgstr ""
 
 #, python-brace-format
 msgid "👥 Персонал: {action}"
+msgstr ""
+
+msgid "👥 Покупатели"
 msgstr ""
 
 #, python-brace-format
@@ -3400,6 +3646,9 @@ msgid "💰 Балансы"
 msgstr ""
 
 msgid "💰 Пополнение баланса"
+msgstr ""
+
+msgid "💰 Пополнявшие баланс"
 msgstr ""
 
 #, python-brace-format
@@ -3431,6 +3680,9 @@ msgid "💱 → USDT"
 msgstr ""
 
 msgid "💲 Комиссия %"
+msgstr ""
+
+msgid "💲 Суммы пополнения"
 msgstr ""
 
 #, python-brace-format
@@ -3475,6 +3727,12 @@ msgstr ""
 msgid "📂 Раздел: {path}"
 msgstr ""
 
+msgid "📄 Из шаблона"
+msgstr ""
+
+msgid "📄 Шаблоны"
+msgstr ""
+
 msgid "📅 Конец"
 msgstr ""
 
@@ -3506,6 +3764,9 @@ msgstr ""
 msgid "📋 Поток: {title}"
 msgstr ""
 
+msgid "📋 Текущие значения"
+msgstr ""
+
 msgid "📌 Закрепить"
 msgstr ""
 
@@ -3520,6 +3781,12 @@ msgstr ""
 
 #, python-brace-format
 msgid "📎 Медиа: {count}"
+msgstr ""
+
+msgid "📜 История"
+msgstr ""
+
+msgid "📜 История санкций"
 msgstr ""
 
 msgid "📜 Логи"
@@ -3543,6 +3810,9 @@ msgid "📢 Рассылки"
 msgstr ""
 
 msgid "📢 Чат новостей"
+msgstr ""
+
+msgid "📤 Отправить"
 msgstr ""
 
 msgid "📤 Тестовая отправка"
@@ -3746,8 +4016,18 @@ msgstr ""
 msgid "🚀 Отправить"
 msgstr ""
 
+msgid "🚫 В муте"
+msgstr ""
+
+msgid "🚫 Выдать мут"
+msgstr ""
+
 #, python-brace-format
 msgid "🚫 Заблокировано: {count}"
+msgstr ""
+
+#, python-brace-format
+msgid "🚫 Мут покупателя: {customer}"
 msgstr ""
 
 msgid "🚫 Отозвать"
@@ -3755,6 +4035,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "🛍 Каталог: {action}"
+msgstr ""
+
+msgid "🛍 Совершавшие покупки"
 msgstr ""
 
 #, python-brace-format
@@ -3779,6 +4062,9 @@ msgstr ""
 msgid "🟡 Binance"
 msgstr ""
 
+msgid "🟡 Бинанс"
+msgstr ""
+
 msgid "🤖 Бот магазина"
 msgstr ""
 
@@ -3792,5 +4078,11 @@ msgid "🧹 Очистить"
 msgstr ""
 
 msgid "🧹 Сбросить"
+msgstr ""
+
+msgid "🩺 Диагностика"
+msgstr ""
+
+msgid "🩺 Проверить видимость"
 msgstr ""
 

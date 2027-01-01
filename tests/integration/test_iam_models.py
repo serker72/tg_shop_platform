@@ -781,6 +781,8 @@ def test_models_match_migrations(migrated_scratch_db: tuple[str, Query]) -> None
         "ck_languages_default_is_live",
         "ck_tenants_slug_format",
         "ck_tenant_settings_currency",
+        "ck_tenant_settings_rate_limit_max_requests_pos",
+        "ck_tenant_settings_rate_limit_window_seconds_pos",
         "ck_tenant_log_channels_stream",
         "ck_tenant_log_channels_thread_positive",
         "ck_permissions_slug_format",

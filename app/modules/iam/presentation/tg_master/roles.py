@@ -71,6 +71,7 @@ from app.modules.iam.permissions import (
     REVIEWS_MANAGE,
     REVIEWS_VIEW,
     ROLES_MANAGE,
+    SANCTIONS_MANAGE,
     SEED_PERMISSIONS,
     SETTINGS_MANAGE,
     SHOP_DEACTIVATE,
@@ -176,6 +177,7 @@ PERMISSION_NAMES: Final[dict[str, str]] = {
     SHOP_LOG_CHANNELS: _("Лог-каналы магазина"),
     SHOP_DEACTIVATE: _("Деактивация / активация магазина"),
     SHOP_DELETE: _("Удаление / восстановление магазина"),
+    SANCTIONS_MANAGE: _("Управление санкциями покупателей"),
 }
 
 
@@ -218,6 +220,7 @@ def module_titles() -> dict[str, str]:
         "logs": _("Логи"),
         "bots": _("Боты"),
         "mailings": _("Рассылки"),
+        "sanctions": _("Санкции"),
     }
 
 

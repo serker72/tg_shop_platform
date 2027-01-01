@@ -100,12 +100,16 @@ class TenantLogEventType(StrEnum):
     BALANCE_ADJUSTMENT = "balance_adjustment"
     MAILING_STARTED = "mailing_started"
     MAILING_FINISHED = "mailing_finished"
+    CUSTOMER_MUTED = "customer_muted"
+    CUSTOMER_UNMUTED = "customer_unmuted"
 
 
 #: The stream every event type belongs to (the publisher refuses a mismatch).
 EVENT_STREAMS: Final[Mapping[TenantLogEventType, LogStream]] = {
     TenantLogEventType.PURCHASE: LogStream.CLIENTS,
     TenantLogEventType.TOPUP: LogStream.CLIENTS,
+    TenantLogEventType.CUSTOMER_MUTED: LogStream.CLIENTS,
+    TenantLogEventType.CUSTOMER_UNMUTED: LogStream.CLIENTS,
     TenantLogEventType.CATALOG_CHANGE: LogStream.CATALOG,
     TenantLogEventType.STOCK_UPLOAD: LogStream.STOCK,
     TenantLogEventType.STOCK_ITEM_CHANGE: LogStream.STOCK,

@@ -97,7 +97,15 @@ def test_checks() -> None:
         "ck_languages_code_format": "code ~ '^[a-z]{2,3}(-[a-z0-9]{2,8})?$'",
         "ck_languages_default_is_live": "NOT is_default OR (is_active AND NOT is_deleted)",
     }
-    assert _checks(SETTINGS) == {"ck_tenant_settings_currency": "currency IN ('RUB', 'USD', 'EUR')"}
+    assert _checks(SETTINGS) == {
+        "ck_tenant_settings_currency": "currency IN ('RUB', 'USD', 'EUR')",
+        "ck_tenant_settings_rate_limit_max_requests_pos": (
+            "rate_limit_max_requests IS NULL OR rate_limit_max_requests > 0"
+        ),
+        "ck_tenant_settings_rate_limit_window_seconds_pos": (
+            "rate_limit_window_seconds IS NULL OR rate_limit_window_seconds > 0"
+        ),
+    }
 
 
 @pytest.mark.parametrize(
@@ -159,7 +167,13 @@ def test_tenant_settings_foreign_keys() -> None:
 
 def test_nullable() -> None:
     nullable = {c.name for c in SETTINGS.columns if c.nullable}
-    assert nullable == {"default_language_code", "support_chat_id", "news_chat_id"}
+    assert nullable == {
+        "default_language_code",
+        "support_chat_id",
+        "news_chat_id",
+        "rate_limit_max_requests",
+        "rate_limit_window_seconds",
+    }
     assert not any(c.nullable for c in TENANTS.columns)
     assert not any(c.nullable for c in LANGUAGES.columns)
 
@@ -420,8 +434,8 @@ def test_seed_permissions() -> None:
     # (iam_rbac) + proxies.manage (proxy_pool) + logs.view (staff_permissions)
     # + mailings.manage (20261212_1210)
     # + products.restock / stock.view / stock.manage / referrals.manage (20261214_1200)
-    # + stock.view_own (stock_view_own).
-    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 43
+    # + stock.view_own (stock_view_own) + sanctions.manage (customer_sanctions).
+    assert len(slugs) == len(set(slugs)) == len(SEED_PERMISSION_SLUGS) == 44
     assert GLOBAL_PERMISSIONS <= SEED_PERMISSION_SLUGS
     assert GLOBAL_PERMISSIONS == {
         "roles.manage",
@@ -451,6 +465,7 @@ def test_seed_permissions() -> None:
         "shop.log_channels",
         "shop.deactivate",
         "shop.delete",
+        "sanctions.manage",
     ]
     assert all(re.fullmatch(PERMISSION_SLUG_PATTERN, s) for s in slugs)
     assert all(name.strip() for _, name in SEED_PERMISSIONS)
@@ -496,10 +511,10 @@ def test_seed_roles() -> None:
         "users.view",
     }
     assert views <= senior
-    assert len(senior) == 31
+    assert len(senior) == 32
     moderator = SEED_ROLE_PERMISSIONS[ROLE_MODERATOR]
     assert TENANTS_VIEW_ALL not in moderator
     assert moderator == senior - {TENANTS_VIEW_ALL}
-    assert len(moderator) == 30
-    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 43
+    assert len(moderator) == 31
+    assert len(SEED_ROLE_PERMISSIONS[ROLE_ADMIN]) == 44
     assert "proxies.manage" not in senior
