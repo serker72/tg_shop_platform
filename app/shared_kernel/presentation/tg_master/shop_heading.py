@@ -60,9 +60,18 @@ def register_product_heading_builder(builder: ProductHeadingBuilder) -> None:
     _product_heading_builder = builder
 
 
+SHOP_HEADING_MAX_NAME_LEN: Final = 120
+
+
+def _truncate_code_points(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(0, limit - 1)]}…"
+
+
 def format_shop_heading(name: str) -> str:
     """Canonical first line of every shop-scoped Master Bot window (HTML, trailing newline)."""
-    label = _("Магазин: {name}").format(name=name)
+    label = _("Магазин: {name}").format(name=_truncate_code_points(name, SHOP_HEADING_MAX_NAME_LEN))
     return f"<b>{escape(label)}</b>\n"
 
 

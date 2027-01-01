@@ -164,6 +164,8 @@ _C_STATES: dict[str, set[Any]] = {
         CatalogSG.subcategories,
         CatalogSG.subcategory_card,
         CatalogSG.products,
+        CatalogSG.diagnostics,
+        CatalogSG.product_diagnostics,
         CatalogSG.product_card,
         CatalogSG.product_rename,
         CatalogSG.product_description,
@@ -453,7 +455,8 @@ def test_buyers_section_is_wired() -> None:
     assert BuyersSG.search in dialog.windows
 
 
-def test_matrix_total_is_154_windows() -> None:
+def test_matrix_total_is_156_windows() -> None:
+    """154 + 2 окна task-01b п.5: CatalogSG.diagnostics и CatalogSG.product_diagnostics."""
     """Count REAL windows carrying wiz_menu across the dialog factories (minus the
     category-a wizard windows), not the declared _C_STATES sizes.
 
@@ -473,7 +476,7 @@ def test_matrix_total_is_154_windows() -> None:
         dialog: Any = factory()
         with_menu = {w.state for w in dialog.windows.values() if _has_menu_button(w)}
         total += len(with_menu - _A_STATES.get(name, set()))
-    assert total == 154
+    assert total == 156
 
 
 # --- behavioural: deep stacks -> MainMenu + empty dialog_data -------------------------------

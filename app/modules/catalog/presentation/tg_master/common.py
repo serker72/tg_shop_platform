@@ -51,6 +51,7 @@ LoadedTenant = tuple[Tenant, TenantSettings | None]
 PRODUCT_STATES: Final[frozenset[Any]] = frozenset(
     {
         CatalogSG.product_card,
+        CatalogSG.product_diagnostics,
         CatalogSG.product_rename,
         CatalogSG.product_description,
         CatalogSG.product_price_currency,

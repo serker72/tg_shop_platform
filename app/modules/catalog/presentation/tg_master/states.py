@@ -28,9 +28,13 @@ class CatalogSG(StatesGroup):
     #: task-01i: окно сортировки «↕️ Порядок» списка позиций - одно окно (строки с
     #: ⬆️/⬇️, ручная пагинация, черновик в dialog_data, один batch на «Сохранить»).
     products_sort = State()
+    #: task-01b п.5: «🩺 Диагностика» каталога магазина (из «⚙️ Управление»).
+    diagnostics = State()
     product_name = State()
     product_create_prices = State()
     product_card = State()
+    #: task-01b п.5: «🩺 Проверить видимость» позиции (из карточки позиции).
+    product_diagnostics = State()
     product_rename = State()
     product_description = State()
     product_prices = State()

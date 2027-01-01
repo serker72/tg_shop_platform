@@ -7,6 +7,7 @@ from faststream_outbox import OutboxBroker
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.service import CatalogService
+from app.modules.catalog.service_diagnostics import CatalogDiagnosticsService
 from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.service import PermissionService
 from app.modules.logging.ports import AuditLogger
@@ -33,6 +34,14 @@ class CatalogProvider(Provider):
             storage=storage,
             tenant_log=TenantLogPublisher(outbox_broker),
         )
+
+    @provide(scope=Scope.REQUEST)
+    def provide_catalog_diagnostics_service(
+        self,
+        session: AsyncSession,
+        permissions: PermissionService,
+    ) -> CatalogDiagnosticsService:
+        return CatalogDiagnosticsService(session, permissions)
 
     @provide(scope=Scope.REQUEST)
     def provide_catalog_items_service(

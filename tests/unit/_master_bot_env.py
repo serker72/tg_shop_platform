@@ -357,6 +357,7 @@ class Env:
         mailing_service: Any | None = None,
         catalog_service: Any | None = None,
         items_service: Any | None = None,
+        diagnostics_service: Any | None = None,
         storage: Any | None = None,
         media_fetcher: Any | None = None,
         bot: Any | None = None,
@@ -446,6 +447,11 @@ class Env:
         from app.modules.bot_manager.proxy_service import ProxyPoolService
         from app.modules.bot_manager.service import BotControlService
         from app.modules.catalog.service import CatalogService
+        from app.modules.catalog.service_diagnostics import (
+            CatalogDiagnosticsService,
+            ProductDiagnostic,
+            ShopDiagnostics,
+        )
         from app.modules.catalog.service_items import CatalogItemsService
         from app.modules.logging.presentation.tg_master.logs import StaffTimezoneReader
         from app.modules.mailings.service import MailingService
@@ -456,6 +462,43 @@ class Env:
             user = await self.queries.user(actor)
             return effective_staff_timezone(getattr(user, "timezone", None), default_timezone)
 
+        class _DefaultDiagnostics:
+            async def shop_diagnostics(
+                self,
+                actor: int,
+                tenant_id: UUID,
+                *,
+                page: int = 0,
+                page_size: int = 8,
+            ) -> Any:
+                return ShopDiagnostics(
+                    shop_open=True,
+                    products=(),
+                    total_problems=0,
+                    no_price_count=0,
+                    no_placement_count=0,
+                    no_available_count=0,
+                    page=0,
+                    page_size=page_size,
+                )
+
+            async def product_visibility(
+                self, actor: int, tenant_id: UUID, product_id: UUID
+            ) -> Any:
+                return ProductDiagnostic(
+                    product_id=product_id,
+                    name="",
+                    sort_order=0,
+                    is_active=True,
+                    shop_open=True,
+                    has_price=True,
+                    has_placement=True,
+                    has_available=True,
+                )
+
+        diagnostics_dep = (
+            diagnostics_service if diagnostics_service is not None else _DefaultDiagnostics()
+        )
         container = FakeContainer(
             {
                 BotControlService: bot_control_service,
@@ -463,6 +506,7 @@ class Env:
                 **({Settings: settings_dep} if settings_dep is not None else {}),
                 MailingService: mailing_service,
                 CatalogService: catalog_service,
+                CatalogDiagnosticsService: diagnostics_dep,
                 CatalogItemsService: (
                     items_service
                     if items_service is not None

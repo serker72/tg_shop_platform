@@ -25,6 +25,7 @@ from aiogram_dialog.widgets.text import Format, Multi
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.metrics import tenant_bots_stop_failures_total
 from app.modules.bot_manager.service import BotControlService
+from app.modules.catalog.presentation.tg_master.states import CatalogSG
 from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.admin_service import TENANT_SETTINGS_FIELDS, TenantAdminService
 from app.modules.iam.chat_ids import parse_chat_id
@@ -35,6 +36,7 @@ from app.modules.iam.models import (
     TENANT_SLUG_PATTERN,
 )
 from app.modules.iam.permissions import (
+    PRODUCTS_VIEW,
     SHOP_DEACTIVATE,
     SHOP_DELETE,
     SHOP_LOG_CHANNELS,
@@ -214,6 +216,19 @@ async def on_log_channels(callback: CallbackQuery, button: Button, manager: Dial
     await _open_log_channels(manager, found[0].id)
 
 
+async def on_diagnostics(callback: CallbackQuery, button: Button, manager: DialogManager) -> None:
+    """«🩺 Диагностика» of «⚙️ Управление»: opens the catalog diagnostics window."""
+    found = await _current(manager)
+    if found is None:
+        await notice_and_alert(manager, error_text("tenant_not_found"))
+        return
+    tenant = found[0]
+    if tenant.is_deleted or not _can_shop(manager, tenant.id, PRODUCTS_VIEW):
+        await notice_and_alert(manager, denied_text())
+        return
+    await manager.start(CatalogSG.diagnostics, data={"tenant_id": str(tenant.id)})
+
+
 async def _open_log_channels(manager: DialogManager, tenant_id: UUID) -> None:
     """Card button -> the tenant log channels dialog (``shop.log_channels`` / ``tenants.manage``
     re-checked here)."""
@@ -331,6 +346,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         "btn_rename": _("✏️ Имя"),
         "btn_settings": _("⚙️ Настройки"),
         "btn_log_channels": _("📋 Лог-каналы"),
+        "btn_diagnostics": _("🩺 Диагностика"),
         "btn_timezone": _("Часовой пояс"),
         "btn_current_values": _("📋 Текущие значения"),
     }
@@ -366,6 +382,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     )
     data.update(card_action_visibility(snapshot, tenant_id, live=live))
     data["can_log_channels"] = live and _can_shop(dialog_manager, tenant_id, SHOP_LOG_CHANNELS)
+    data["can_diagnostics"] = live and _can_shop(dialog_manager, tenant_id, PRODUCTS_VIEW)
     # task-01b (2A): «⚙️ Управление» gathers the rare admin actions of the card; it is shown
     # when at least one of them (or ``tenants.manage``) is available.
     data["can_manage_section"] = bool(
@@ -373,6 +390,7 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         or data["can_rename"]
         or data["can_settings"]
         or data["can_log_channels"]
+        or data["can_diagnostics"]
         or data["can_deactivate"]
         or data["can_activate"]
         or data["can_delete"]
@@ -1062,6 +1080,12 @@ def tenants_dialog() -> Dialog:
                     id="t_log_channels",
                     on_click=on_log_channels,
                     when="can_log_channels",
+                ),
+                Button(
+                    Format("{btn_diagnostics}"),
+                    id="t_diagnostics",
+                    on_click=on_diagnostics,
+                    when="can_diagnostics",
                 ),
                 width=2,
             ),

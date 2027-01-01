@@ -124,6 +124,7 @@ ROUTES = {
     "product_name": ("Позиции", ADD),
     "product_create_prices": ("Позиции", ADD, "Новый товар"),
     "product_card": PRODUCT,
+    "product_diagnostics": (*PRODUCT, "🩺 Проверить видимость"),
     "product_rename": (*PRODUCT, "✏️ Имя"),
     "product_description": (*PRODUCT, "Описание"),
     "product_price_currency": (*PRODUCT, "Цены"),
@@ -176,6 +177,7 @@ async def test_catalog_shop_heading(catalog_env: Env, route: tuple[str, ...]) ->
 PRODUCT_HEADING = "<b>Позиция: Том &lt;1&gt; &amp; Co</b>"
 PRODUCT_ROUTES = (
     "product_card",
+    "product_diagnostics",
     "product_rename",
     "product_description",
     "product_price_currency",

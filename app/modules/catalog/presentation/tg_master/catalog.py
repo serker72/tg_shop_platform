@@ -56,6 +56,15 @@ from app.modules.catalog.service import (
     PlacementCopyResult,
     parse_price,
 )
+from app.modules.catalog.service_diagnostics import (
+    ISSUE_INACTIVE,
+    ISSUE_NO_AVAILABLE,
+    ISSUE_NO_PLACEMENT,
+    ISSUE_NO_PRICE,
+    ISSUE_SHOP_CLOSED,
+    CatalogDiagnosticsService,
+    ProductDiagnostic,
+)
 from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.permissions import PRODUCTS_DELETE, PRODUCTS_EDIT
 from app.modules.iam.presentation.tg_master.common import parse_uuid, snapshot_of
@@ -80,6 +89,7 @@ from app.shared_kernel.presentation.tg.pagination import (
     total_pages,
 )
 from app.shared_kernel.presentation.tg_master.common import (
+    NOTICE_KEY,
     actor_id,
     answer_alert,
     compose,
@@ -105,6 +115,8 @@ from app.shared_kernel.presentation.tg_master.wizard_nav import (
 )
 
 PAGE_HEIGHT = 8
+DIAG_PAGE_SIZE = 8
+_DIAG_PAGE_KEY = "diag_page"
 PHOTO_MAX_BYTES = 10 * 1024 * 1024
 #: Shop currencies of the price fields (fix-wave III, task 2).
 PRICE_CODES: Final[tuple[str, ...]] = ("RUB", "USD", "EUR")
@@ -207,6 +219,7 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         # keep any rendered button valid (empty text breaks Telegram keyboards).
         "can_sections": False,
         "can_add": False,
+        "can_view": False,
         "can_edit": False,
         "can_bulk": False,
         "can_copy": False,
@@ -229,6 +242,13 @@ def _denied(manager: DialogManager, **extra: Any) -> dict[str, Any]:
         "btn_bulk_deactivate": _("⏸ Деактивировать"),
         "btn_items": _("📦 Товары"),
         "btn_pending": _("⏳ Очередь одобрения"),
+        "btn_visibility": _("🩺 Проверить видимость"),
+        "btn_diagnostics": _("🩺 Диагностика"),
+        "page_info": "",
+        "can_prev": False,
+        "can_next": False,
+        "btn_prev": _("⬅️ Назад"),
+        "btn_next": _("➡️ Далее"),
         **nav_texts(),
         **extra,
     }
@@ -1083,7 +1103,7 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         product = await service.get_product(actor_id(manager), tenant_id, product_id)
         lang = await service.shop_language(actor_id(manager), tenant_id)
     except DomainError:
-        return _denied(manager, can_edit=False)
+        return _denied(manager, can_edit=False, can_view=False)
     # Unlimited products never count units; a finite one shows «X / Y».
     stock = (
         None
@@ -1118,7 +1138,9 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         lines.append(_("Описание: {text}").format(text=short(description, 200)))
     return {
         "text": compose_plain(manager, *lines),
+        "can_view": True,
         "can_edit": True,
+        "btn_visibility": _("🩺 Проверить видимость"),
         "btn_rename": _("✏️ Имя"),
         "btn_description": _("📝 Описание"),
         "btn_prices": _("💰 Цены"),
@@ -1126,6 +1148,176 @@ async def product_card_getter(dialog_manager: DialogManager, **kwargs: Any) -> d
         "btn_unlimited": _("♾ Бесконечный"),
         "btn_placements": _("📍 Размещения"),
         "btn_items": _("📦 Товары"),
+        **nav_texts(),
+    }
+
+
+def _truncate_name(text: str, limit: int = 60) -> str:
+    if limit <= 1:
+        return text[:limit]
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 1]}…"
+
+
+def _diag_denied(manager: DialogManager, error: DomainError) -> dict[str, Any]:
+    data = _denied(manager, can_edit=False)
+    if error.code in {"product_not_found", "tenant_not_found"}:
+        data["text"] = escape(compose(manager, error_text(error.code)))
+    return data
+
+
+def _format_diag_body(title: str, header_lines: list[str], row_lines: list[str]) -> str:
+    lines = [escape(line) for line in header_lines]
+    if row_lines:
+        lines.append("")
+        lines.extend(escape(line) for line in row_lines)
+    return f"<b>{escape(title)}</b>\n\n" + "\n".join(lines)
+
+
+def _compose_diag_text(
+    manager: DialogManager, title: str, header_lines: list[str], row_lines: list[str]
+) -> str:
+    notice = manager.dialog_data.pop(NOTICE_KEY, "") or ""
+    body = _format_diag_body(title, header_lines, row_lines)
+    return f"{escape(notice)}\n\n{body}" if notice else body
+
+
+def _issue_label(code: str) -> str:
+    labels = {
+        ISSUE_NO_PRICE: _("нет цены"),
+        ISSUE_NO_PLACEMENT: _("нет размещения"),
+        ISSUE_NO_AVAILABLE: _("нет AVAILABLE"),
+        ISSUE_INACTIVE: _("позиция неактивна"),
+        ISSUE_SHOP_CLOSED: _("магазин закрыт или неактивен"),
+    }
+    return labels.get(code, code)
+
+
+async def diagnostics_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    """«🩺 Диагностика» магазина: плоский список проблемных позиций с SQL-пагинацией."""
+    manager = dialog_manager
+    try:
+        tenant_id = _tenant(manager)
+        if await load_tenant_cached(manager, tenant_id) is None:
+            raise DomainError("Tenant not found", code="tenant_not_found")
+        requested_page = int(manager.dialog_data.get(_DIAG_PAGE_KEY) or 0)
+        service = await resolve(manager, CatalogDiagnosticsService)
+        diag = await service.shop_diagnostics(
+            actor_id(manager),
+            tenant_id,
+            page=requested_page,
+            page_size=DIAG_PAGE_SIZE,
+        )
+    except DomainError as error:
+        return _diag_denied(manager, error)
+    rows = list(diag.problems)
+    total = diag.problem_total
+    page_no = clamp_page(diag.page, total_pages(total, DIAG_PAGE_SIZE))
+    manager.dialog_data[_DIAG_PAGE_KEY] = page_no
+    page_info = records_info(page_no, total, DIAG_PAGE_SIZE)
+    status = _("✅ открыт и активен") if diag.shop_open else _("❌ закрыт или неактивен")
+    header_lines = [
+        _("Магазин: {status}").format(status=status),
+        _("Проблемных позиций: {n}").format(n=total),
+        _("- нет цены: {n}").format(n=diag.no_price_total),
+        _("- нет размещения: {n}").format(n=diag.no_placement_total),
+        _("- нет AVAILABLE: {n}").format(n=diag.no_available_total),
+    ]
+    if page_info:
+        header_lines.append(page_info)
+    title = _("Диагностика каталога")
+    if rows:
+
+        def _build_rows(name_limit: int) -> list[str]:
+            return [
+                _("{name} — {issues}").format(
+                    name=_truncate_name(item.name, name_limit),
+                    issues=", ".join(_issue_label(code) for code in item.issues),
+                )
+                for item in rows
+            ]
+
+        row_lines = _build_rows(60)
+        notice_preview = str(manager.dialog_data.get(NOTICE_KEY) or "")
+        # Reserve headroom for the escaped shop heading (120 * 6 + len("<b>Магазин: </b>\n") = 737).
+        heading_len = len(str(kwargs.get("shop_heading") or "")) or 740
+        max_body = max(512, 4096 - heading_len - len(escape(notice_preview)) - 4)
+        for limit in (50, 40, 30, 20, 12):
+            candidate = _format_diag_body(title, header_lines, row_lines)
+            if len(candidate) <= max_body:
+                break
+            row_lines = _build_rows(limit)
+        text = _compose_diag_text(manager, title, header_lines, row_lines)
+    elif diag.shop_open:
+        header_lines.append(_("Проблем нет — каталог готов к показу."))
+        text = _compose_diag_text(manager, title, header_lines, [])
+    else:
+        header_lines.append(_("Проблем нет, но магазин закрыт — каталог не готов к показу."))
+        text = _compose_diag_text(manager, title, header_lines, [])
+    return {
+        "text": text,
+        "page_info": page_info,
+        "can_prev": has_prev(page_no),
+        "can_next": has_next(page_no, total_pages(total, DIAG_PAGE_SIZE)),
+        "btn_prev": _("⬅️ Назад"),
+        "btn_next": _("➡️ Далее"),
+        **nav_texts(),
+    }
+
+
+async def product_visibility_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
+    """«🩺 Проверить видимость» позиции: чек-лист 4 условий + актуальные подсказки."""
+    manager = dialog_manager
+    try:
+        tenant_id = _tenant(manager)
+        if await load_tenant_cached(manager, tenant_id) is None:
+            raise DomainError("Tenant not found", code="tenant_not_found")
+        product_id = _need_id(manager, "product_id")
+        service = await resolve(manager, CatalogDiagnosticsService)
+        diag: ProductDiagnostic = await service.product_visibility(
+            actor_id(manager), tenant_id, product_id
+        )
+    except DomainError as error:
+        return _diag_denied(manager, error)
+
+    def mark(ok: bool) -> str:
+        return _("✅") if ok else _("❌")
+
+    status = _("✅ видна на витрине") if diag.visible else _("❌ скрыта на витрине")
+    lines = [
+        _("Статус: {status}").format(status=status),
+        "",
+        _("{flag} Активность позиции").format(flag=mark(diag.is_active)),
+        _("{flag} Цена в валюте магазина").format(flag=mark(diag.has_price)),
+        _("{flag} Активное размещение").format(flag=mark(diag.has_placement)),
+        _("{flag} Товар в статусе AVAILABLE").format(flag=mark(diag.has_available)),
+    ]
+    hints: list[str] = []
+    if not diag.shop_open:
+        hints.append(_("откройте магазин и включите его"))
+    if not diag.is_active:
+        hints.append(_("включите активность позиции"))
+    if not diag.has_price:
+        hints.append(_("укажите цену позиции в валюте магазина"))
+    if not diag.has_placement:
+        hints.append(_("добавьте активное размещение (раздел → категория → подкатегория)"))
+    if not diag.has_available:
+        hints.append(_("добавьте хотя бы 1 товар в статусе AVAILABLE"))
+    if not diag.visible and not hints:
+        hints.append(
+            _(
+                "задайте базовую цену или цену в активном размещении "
+                "(раздел → категория → подкатегория)"
+            )
+        )
+    if hints:
+        lines.append("")
+        lines.append(_("Чтобы показать позицию на витрине:"))
+        lines.extend(_("- {hint}").format(hint=hint) for hint in hints)
+    return {
+        "text": compose_heading(manager, _("Проверка видимости позиции"), *lines),
+        "btn_visibility": _("🩺 Проверить видимость"),
         **nav_texts(),
     }
 
@@ -3303,6 +3495,18 @@ def catalog_dialog() -> Dialog:
             parse_mode=ParseMode.HTML,
             getter=product_name_getter,
         ),
+        Window(
+            Format("{shop_heading}{text}"),
+            page_nav_row(
+                "diag",
+                on_prev=make_page_handler(_DIAG_PAGE_KEY, step=-1),
+                on_next=make_page_handler(_DIAG_PAGE_KEY, step=1),
+            ),
+            nav_menu_row(Cancel(Format("{btn_back}"), id="diag_back")),
+            state=CatalogSG.diagnostics,
+            parse_mode=ParseMode.HTML,
+            getter=diagnostics_getter,
+        ),
         _single_price_window(
             CatalogSG.product_create_prices,
             "cp",
@@ -3328,6 +3532,12 @@ def catalog_dialog() -> Dialog:
                     id="pc_rename",
                     state=CatalogSG.product_rename,
                     when="can_edit",
+                ),
+                SwitchTo(
+                    Format("{btn_visibility}"),
+                    id="pc_visibility",
+                    state=CatalogSG.product_diagnostics,
+                    when="can_view",
                 ),
                 SwitchTo(
                     Format("{btn_description}"),
@@ -3386,6 +3596,13 @@ def catalog_dialog() -> Dialog:
             state=CatalogSG.product_card,
             parse_mode=ParseMode.HTML,
             getter=product_card_getter,
+        ),
+        Window(
+            Format("{shop_heading}{product_heading}{text}"),
+            nav_menu_row(_back(CatalogSG.product_card, "pdiag_back")),
+            state=CatalogSG.product_diagnostics,
+            parse_mode=ParseMode.HTML,
+            getter=product_visibility_getter,
         ),
         Window(
             Format("{shop_heading}{product_heading}{text}"),
