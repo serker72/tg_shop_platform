@@ -18,7 +18,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, ListGroup, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 
 from app.core.i18n import gettext as _
 from app.modules.iam.presentation.tg_master.common import load_tenant
@@ -34,6 +34,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     confirm_row,
     nav_menu_row,
@@ -277,12 +278,14 @@ async def type_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     prompt = _("Выберите тип кнопки:")
     if edit:
         prompt = (
-            _("Текущий тип: {type}").format(type=_type_label(str(data.get("draft_type", ""))))
+            _("Текущий тип: {type}").format(
+                type=escape(_type_label(str(data.get("draft_type", ""))))
+            )
             + "\n"
             + _("Выберите новый тип или нажмите «Оставить текущее»:")
         )
     return {
-        "notice": compose(dialog_manager, ""),
+        "notice": escape(compose(dialog_manager, "")),
         "types": [(t, _type_label(t)) for t in MAILING_BUTTON_TYPES],
         "prompt": prompt,
         "is_edit": edit,
@@ -298,7 +301,7 @@ async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
         prompt = _("Отправьте ID цели:")
     if edit:
         prompt = (
-            _("Текущая цель: {target}").format(target=data.get("draft_target", ""))
+            _("Текущая цель: {target}").format(target=escape(str(data.get("draft_target", ""))))
             + "\n"
             + (
                 _("Отправьте новую ссылку (http/https) или нажмите «Оставить текущее»:")
@@ -306,7 +309,7 @@ async def target_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
                 else _("Отправьте новый ID цели или нажмите «Оставить текущее»:")
             )
         )
-    return {"notice": compose(dialog_manager, ""), "prompt": prompt, "is_edit": edit}
+    return {"notice": escape(compose(dialog_manager, "")), "prompt": prompt, "is_edit": edit}
 
 
 async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -315,15 +318,15 @@ async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     prompt = _("Отправьте название кнопки:")
     if edit:
         prompt = (
-            _("Текущее название: {label}").format(label=data.get("draft_label", ""))
+            _("Текущее название: {label}").format(label=escape(str(data.get("draft_label", ""))))
             + "\n"
             + _("Отправьте новое название или нажмите «Оставить текущее»:")
         )
-    return {"notice": compose(dialog_manager, ""), "prompt": prompt, "is_edit": edit}
+    return {"notice": escape(compose(dialog_manager, "")), "prompt": prompt, "is_edit": edit}
 
 
 async def confirm_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
-    return {"notice": compose(dialog_manager, ""), "prompt": _("Удалить кнопку?")}
+    return {"notice": escape(compose(dialog_manager, "")), "prompt": _("Удалить кнопку?")}
 
 
 async def card_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -362,11 +365,20 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     }
 
 
+_shop_heading_getter = make_shop_heading_getter(
+    lambda manager: (
+        manager.start_data.get(START_DATA_TENANT_KEY)
+        if isinstance(manager.start_data, dict)
+        else None
+    )
+)
+
+
 def buttons_dialog() -> Dialog:
     back = Format("{back}")
     return Dialog(
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Button(Format("{item[1]}"), id="mb", on_click=choose_button),
                 id="pg",
@@ -378,10 +390,10 @@ def buttons_dialog() -> Dialog:
             nav_menu_row(Cancel(Format("{back_root}"))),
             state=MailingButtonsSG.list,
             parse_mode=ParseMode.HTML,
-            getter=list_getter,
+            getter=[list_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{prompt}"), sep=""),
             TextInput(id="mb_label", on_success=label_received),
             Button(Format("{keep}"), id="mb_keep_label", on_click=keep_label, when="is_edit"),
             wizard_nav_row(
@@ -391,10 +403,11 @@ def buttons_dialog() -> Dialog:
                 show_list=False,
             ),
             state=MailingButtonsSG.create_label,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{prompt}"), sep=""),
             ListGroup(
                 Button(Format("{item[1]}"), id="mb_type", on_click=type_chosen),
                 id="types",
@@ -409,10 +422,11 @@ def buttons_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingButtonsSG.create_type,
-            getter=type_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[type_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{prompt}"), sep=""),
             TextInput(id="mb_target", on_success=target_received),
             Button(Format("{keep}"), id="mb_keep_target", on_click=keep_target, when="is_edit"),
             wizard_nav_row(
@@ -421,10 +435,11 @@ def buttons_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingButtonsSG.create_target,
-            getter=target_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[target_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Button(Format("{edit}"), id="mb_edit", on_click=enter_edit, when="can_mutate"),
             SwitchTo(
                 Format("{delete}"),
@@ -435,17 +450,18 @@ def buttons_dialog() -> Dialog:
             nav_menu_row(SwitchTo(back, id="back", state=MailingButtonsSG.list)),
             state=MailingButtonsSG.card,
             parse_mode=ParseMode.HTML,
-            getter=card_getter,
+            getter=[card_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{prompt}"), sep=""),
             confirm_row(
                 Button(Format("{yes}"), id="mb_yes", on_click=delete_confirmed),
                 MailingButtonsSG.list,
                 "mb_no",
             ),
             state=MailingButtonsSG.confirm_delete,
-            getter=confirm_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[confirm_getter, _shop_heading_getter],
         ),
         getter=labels,
     )

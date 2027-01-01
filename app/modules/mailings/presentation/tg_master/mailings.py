@@ -32,7 +32,7 @@ from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.api.entities import ShowMode
 from aiogram_dialog.widgets.input import MessageInput, TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, ListGroup, Row, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import gettext as _
@@ -65,6 +65,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     set_notice,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     bot_of,
     confirm_row,
@@ -798,10 +799,10 @@ async def buttons_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
         service = await _service(manager)
         templates = await service.list_buttons(actor_id(manager), _tenant(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "items": [], "can_next": False}
+        return {"text": escape(compose(manager, _error(error))), "items": [], "can_next": False}
     selected = set(manager.dialog_data.get("button_ids", []))
     return {
-        "text": compose(manager, _("Выберите кнопки рассылки:")),
+        "text": escape(compose(manager, _("Выберите кнопки рассылки:"))),
         "items": [
             (
                 b.id.hex,
@@ -835,10 +836,10 @@ async def bot_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str,
         service = await _service(manager)
         bots = await service.list_bots(actor_id(manager), _tenant(manager))
     except DomainError as error:
-        return {"text": compose(manager, _error(error)), "items": [], "is_edit": False}
+        return {"text": escape(compose(manager, _error(error))), "items": [], "is_edit": False}
     selected = str(manager.dialog_data.get("bot_id", ""))
     return {
-        "text": compose(manager, _("Выберите бота-отправителя:")),
+        "text": escape(compose(manager, _("Выберите бота-отправителя:"))),
         "items": [
             (
                 b.id.hex,
@@ -1001,7 +1002,7 @@ async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
         )
     except DomainError as error:
         return {
-            "text": compose(manager, _error(error)),
+            "text": escape(compose(manager, _error(error))),
             "can_launch": False,
             "can_edit": False,
             "can_retry": True,
@@ -1011,7 +1012,9 @@ async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
         message_id = await _send_preview(manager, mailing)
         if message_id is None:
             return {
-                "text": compose(manager, _("Не удалось отправить предпросмотр. Повторите.")),
+                "text": escape(
+                    compose(manager, _("Не удалось отправить предпросмотр. Повторите."))
+                ),
                 "can_launch": False,
                 "can_edit": can_edit,
                 "can_retry": True,
@@ -1019,7 +1022,7 @@ async def preview_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[
         manager.dialog_data["preview_message_id"] = message_id
         _track_preview(_chat_id(manager), message_id)
     return {
-        "text": compose(manager, _("Предпросмотр отправлен выше. Запустить рассылку?")),
+        "text": escape(compose(manager, _("Предпросмотр отправлен выше. Запустить рассылку?"))),
         "can_launch": True,
         "can_edit": can_edit,
         "can_retry": False,
@@ -1169,7 +1172,7 @@ async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
         # Round 5: show the current text (plain window); long drafts are truncated so the
         # whole prompt (with a notice) stays under the 4096-char Telegram limit.
         text = str(data.get("draft_text", ""))
-        shown = text[:TEXT_PREVIEW_LIMIT]
+        shown = escape(text[:TEXT_PREVIEW_LIMIT])
         if len(text) > TEXT_PREVIEW_LIMIT:
             shown += _("… (показаны первые {n} символов)").format(n=TEXT_PREVIEW_LIMIT)
         prompt = (
@@ -1180,7 +1183,7 @@ async def prompt_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
             + _("Отправьте новый текст или нажмите «Оставить текущее»:")
         )
     return {
-        "notice": compose(dialog_manager, ""),
+        "notice": escape(compose(dialog_manager, "")),
         "has_media": bool(data.get("media_token")),
         "is_edit": edit,
         "prompt": prompt,
@@ -1208,11 +1211,20 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     }
 
 
+_shop_heading_getter = make_shop_heading_getter(
+    lambda manager: (
+        manager.start_data.get(START_DATA_TENANT_KEY)
+        if isinstance(manager.start_data, dict)
+        else None
+    )
+)
+
+
 def mailings_dialog() -> Dialog:
     back = Format("{back}")
     return Dialog(
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Row(
                 Button(
                     Format("{btn_buttons}"),
@@ -1244,10 +1256,10 @@ def mailings_dialog() -> Dialog:
             nav_menu_row(Cancel(Format("{back_root}"))),
             state=MailingsSG.menu,
             parse_mode=ParseMode.HTML,
-            getter=menu_getter,
+            getter=[menu_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Row(
                 Button(
                     Format("{btn_from_template}"),
@@ -1263,10 +1275,10 @@ def mailings_dialog() -> Dialog:
             nav_menu_row(SwitchTo(back, id="ml_s_back", state=MailingsSG.menu)),
             state=MailingsSG.send_menu,
             parse_mode=ParseMode.HTML,
-            getter=send_menu_getter,
+            getter=[send_menu_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Button(Format("{item[1]}"), id="ml", on_click=choose_mailing),
                 id="pg",
@@ -1284,10 +1296,10 @@ def mailings_dialog() -> Dialog:
             nav_menu_row(Button(Format("{back_root}"), id="ml_list_back", on_click=list_back)),
             state=MailingsSG.list,
             parse_mode=ParseMode.HTML,
-            getter=list_getter,
+            getter=[list_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Row(
                 Button(
                     Format("{launch}"), id="ml_launch", on_click=launch_saved, when="can_launch"
@@ -1303,10 +1315,10 @@ def mailings_dialog() -> Dialog:
             nav_menu_row(SwitchTo(back, id="back", state=MailingsSG.list)),
             state=MailingsSG.report,
             parse_mode=ParseMode.HTML,
-            getter=report_getter,
+            getter=[report_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{prompt}"), sep=""),
             TextInput(id="ml_text", on_success=text_received),
             Button(Format("{keep}"), id="ml_keep_text", on_click=keep_text, when="is_edit"),
             wizard_nav_row(
@@ -1316,10 +1328,11 @@ def mailings_dialog() -> Dialog:
                 show_list=False,
             ),
             state=MailingsSG.create_text,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{media_prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{media_prompt}"), sep=""),
             MessageInput(
                 media_received,
                 content_types=[
@@ -1339,10 +1352,11 @@ def mailings_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingsSG.create_media,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Button(Format("{item[1]}"), id="ml_btn", on_click=toggle_button),
                 id="ml_btns",
@@ -1366,10 +1380,11 @@ def mailings_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingsSG.create_buttons,
-            getter=buttons_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[buttons_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Button(Format("{item[1]}"), id="ml_bot", on_click=choose_bot),
                 id="ml_bots",
@@ -1384,10 +1399,11 @@ def mailings_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingsSG.create_bot,
-            getter=bot_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[bot_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Row(
                 Button(Format("{launch}"), id="ml_go", on_click=launch_draft, when="can_launch"),
                 Button(Format("{edit}"), id="ml_edit", on_click=edit_draft, when="can_edit"),
@@ -1399,17 +1415,19 @@ def mailings_dialog() -> Dialog:
                 cleanup=_cleanup_wizard,
             ),
             state=MailingsSG.preview,
-            getter=preview_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[preview_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{delete_prompt}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{delete_prompt}"), sep=""),
             confirm_row(
                 Button(Format("{yes}"), id="ml_del_yes", on_click=delete_mailing_confirmed),
                 MailingsSG.report,
                 "ml_del_no",
             ),
             state=MailingsSG.confirm_delete,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         getter=labels,
         on_close=_on_close,

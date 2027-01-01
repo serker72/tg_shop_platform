@@ -27,6 +27,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     register_stale_cache_texts,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import register_tenant_loader
 
 __all__ = [
     "BIGINT_MAX",
@@ -161,6 +162,7 @@ def cache_warning() -> str:
 
 register_error_texts(_error_messages)
 register_stale_cache_texts({"permissions": cache_warning})
+register_tenant_loader(load_tenant)
 
 
 def mark(flag: bool) -> str:

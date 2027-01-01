@@ -21,7 +21,7 @@ from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Row, Select, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
     nav_texts_getter,
@@ -79,7 +80,7 @@ def _err_text(exc: DomainError) -> str:
 
 def _notice(manager: DialogManager, fallback: str) -> str:
     notice = manager.dialog_data.pop("adj_notice", None)
-    return f"{notice}\n{fallback}" if notice else fallback
+    return f"{html_escape(str(notice))}\n{fallback}" if notice else fallback
 
 
 async def tenants_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str, Any]:
@@ -351,6 +352,11 @@ async def result_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     return {"text": str(dialog_manager.dialog_data.get("adj_result", ""))}
 
 
+_shop_heading_getter = make_shop_heading_getter(
+    lambda manager: manager.dialog_data.get("adj_tenant") if _allowed(manager) else None
+)
+
+
 def adjustment_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
     return Dialog(
@@ -370,17 +376,17 @@ def adjustment_dialog() -> Dialog:
             getter=tenants_getter,
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="adj_customer_in", type_factory=str, on_success=on_customer_input),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_cust_back", state=AdjustmentSG.tenants)
             ),
             state=AdjustmentSG.customer_input,
             parse_mode=ParseMode.HTML,
-            getter=customer_input_getter,
+            getter=[customer_input_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Row(
                 Button(
                     Format(_("💳 Пополнить")), id="adj_plus", on_click=on_credit, when="can_edit"
@@ -392,30 +398,30 @@ def adjustment_dialog() -> Dialog:
             ),
             state=AdjustmentSG.direction,
             parse_mode=ParseMode.HTML,
-            getter=direction_getter,
+            getter=[direction_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="adj_amount_in", type_factory=str, on_success=on_amount),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_amt_back", state=AdjustmentSG.direction)
             ),
             state=AdjustmentSG.amount_input,
             parse_mode=ParseMode.HTML,
-            getter=amount_getter,
+            getter=[amount_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="adj_reason_in", type_factory=str, on_success=on_reason),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_rsn_back", state=AdjustmentSG.amount_input)
             ),
             state=AdjustmentSG.reason_input,
             parse_mode=ParseMode.HTML,
-            getter=reason_getter,
+            getter=[reason_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="adj_payment_in", type_factory=str, on_success=on_payment_input),
             Button(Format(_("⏭ Пропустить")), id="adj_pay_skip", on_click=on_payment_skip),
             nav_menu_row(
@@ -423,10 +429,10 @@ def adjustment_dialog() -> Dialog:
             ),
             state=AdjustmentSG.payment_input,
             parse_mode=ParseMode.HTML,
-            getter=payment_getter,
+            getter=[payment_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Button(
                 Format(_("✅ Подтвердить")),
                 id="adj_ok",
@@ -438,16 +444,16 @@ def adjustment_dialog() -> Dialog:
             ),
             state=AdjustmentSG.confirm,
             parse_mode=ParseMode.HTML,
-            getter=confirm_getter,
+            getter=[confirm_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="adj_res_back", state=AdjustmentSG.tenants)
             ),
             state=AdjustmentSG.result,
             parse_mode=ParseMode.HTML,
-            getter=result_getter,
+            getter=[result_getter, _shop_heading_getter],
         ),
         getter=nav_texts_getter,
     )

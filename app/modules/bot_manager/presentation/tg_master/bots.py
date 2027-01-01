@@ -20,7 +20,7 @@ from aiogram_dialog.widgets.kbd import (
     SwitchTo,
     Url,
 )
-from aiogram_dialog.widgets.text import Const, Format
+from aiogram_dialog.widgets.text import Const, Format, Multi
 
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.models import Bot
@@ -36,6 +36,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     confirm_row,
     list_handler,
@@ -311,15 +312,21 @@ def _enter(target: Any, *, card: bool = False) -> Callable[..., Awaitable[None]]
     return handler
 
 
+def _prompt_notice(manager: DialogManager, line: str) -> str:
+    return escape(compose(manager, line))
+
+
 async def _prompt(manager: DialogManager) -> dict[str, Any]:
     try:
         allowed = not await (await _service(manager)).tenant_is_read_only(
             actor_id(manager), _tenant(manager)
         )
     except DomainError as error:
-        return {"notice": compose(manager, _error(error)), "can_mutate": False}
+        return {"notice": _prompt_notice(manager, _error(error)), "can_mutate": False}
     return {
-        "notice": compose(manager, "" if allowed else _("Магазин доступен только для просмотра.")),
+        "notice": _prompt_notice(
+            manager, "" if allowed else _("Магазин доступен только для просмотра.")
+        ),
         "can_mutate": allowed,
     }
 
@@ -406,11 +413,18 @@ async def labels(**_kwargs: Any) -> dict[str, str]:
     }
 
 
+_shop_heading_getter = make_shop_heading_getter(
+    lambda manager: (
+        manager.start_data.get("tenant_id") if isinstance(manager.start_data, dict) else None
+    )
+)
+
+
 def bots_dialog() -> Dialog:
     back = Format("{back}")
     return Dialog(
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Row(
                     Button(Format("{item[1]}"), id="b", on_click=choose_bot),
@@ -447,10 +461,14 @@ def bots_dialog() -> Dialog:
             nav_menu_row(Cancel(Format("{back_root}"))),
             state=BotsSG.list,
             parse_mode=ParseMode.HTML,
-            getter=list_getter,
+            getter=[list_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{instruction}", when="can_mutate"),
+            Multi(
+                Format("{shop_heading}"),
+                Format("{notice}{instruction}", when="can_mutate"),
+                sep="",
+            ),
             Format("{notice}", when=lambda data, *_: not data["can_mutate"]),
             Url(Format("BotFather"), url=Format("https://t.me/BotFather"), when="can_mutate"),
             CopyText(Format("{copy}"), Format("/newbot"), when="can_mutate"),
@@ -464,10 +482,11 @@ def bots_dialog() -> Dialog:
                 show_list=False,
             ),
             state=BotsSG.add_instruction,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}"),
+            Multi(Format("{shop_heading}"), Format("{notice}"), sep=""),
             Format("{token}", when="can_mutate"),
             MessageInput(token_received, content_types=ContentType.TEXT),
             wizard_nav_row(
@@ -476,10 +495,11 @@ def bots_dialog() -> Dialog:
                 cleanup=_cleanup_create,
             ),
             state=BotsSG.add_token,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             ListGroup(
                 Button(
                     Format("{data[start]}"),
@@ -518,25 +538,27 @@ def bots_dialog() -> Dialog:
             nav_menu_row(SwitchTo(back, id="back", state=BotsSG.list)),
             state=BotsSG.card,
             parse_mode=ParseMode.HTML,
-            getter=card_getter,
+            getter=[card_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}{confirm}"),
+            Multi(Format("{shop_heading}"), Format("{notice}{confirm}"), sep=""),
             confirm_row(
                 Button(Format("{yes}"), id="yes", on_click=_action("deactivate", BotsSG.list)),
                 BotsSG.card,
                 "no",
             ),
             state=BotsSG.confirm,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{notice}"),
+            Multi(Format("{shop_heading}"), Format("{notice}"), sep=""),
             Format("{new_token}", when="can_mutate"),
             MessageInput(replacement_received, content_types=ContentType.TEXT),
             nav_menu_row(SwitchTo(back, id="back", state=BotsSG.card)),
             state=BotsSG.replace_token,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         getter=labels,
     )

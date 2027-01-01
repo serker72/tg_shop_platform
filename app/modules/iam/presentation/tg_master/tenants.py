@@ -20,7 +20,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Select, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 
 from app.core.i18n import gettext as _
 from app.modules.bot_manager.metrics import tenant_bots_stop_failures_total
@@ -70,6 +70,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     resolve,
     short,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.tenant_card import (
     TenantCardAction,
     card_action_buttons,
@@ -241,7 +242,11 @@ def register_tenant_card_actions() -> None:
 
 
 def _not_found(manager: DialogManager, **extra: Any) -> dict[str, Any]:
-    return {"text": compose(manager, error_text("tenant_not_found")), **extra, **nav_texts()}
+    return {
+        "text": escape(compose(manager, error_text("tenant_not_found"))),
+        **extra,
+        **nav_texts(),
+    }
 
 
 # --- getters ---------------------------------------------------------------------------
@@ -268,7 +273,11 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
 
 async def deleted_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
     if not _can_manage(dialog_manager):
-        return {"text": compose(dialog_manager, denied_text()), "tenants": [], **nav_texts()}
+        return {
+            "text": escape(compose(dialog_manager, denied_text())),
+            "tenants": [],
+            **nav_texts(),
+        }
     queries = await resolve(dialog_manager, IamAdminQueries)
     tenants = await queries.deleted_tenants()
     title = _("Удалённые магазины: {count}").format(count=len(tenants))
@@ -330,7 +339,6 @@ async def card_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
         return _not_found(dialog_manager, **data)
     tenant, _settings = found
     lines = [
-        _("Магазин: {name}").format(name=tenant.name),
         _("Slug: {slug}").format(slug=tenant.slug),
         _("Статус: {status}").format(
             status=status_text(is_active=tenant.is_active, is_deleted=tenant.is_deleted)
@@ -412,7 +420,7 @@ async def settings_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
     if pending:
         lines.append(_("Ожидает одобрения: {count}").format(count=pending))
     return {
-        "text": compose(dialog_manager, *lines),
+        "text": escape(compose(dialog_manager, *lines)),
         "flags": flags,
         "chats": chats,
         "btn_language": _("🌐 Язык"),
@@ -490,7 +498,7 @@ async def language_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         for lang in await queries.live_languages()
     ]
     return {
-        "text": compose(dialog_manager, _("Выберите язык по умолчанию магазина")),
+        "text": escape(compose(dialog_manager, _("Выберите язык по умолчанию магазина"))),
         "languages": items,
         **nav_texts(),
     }
@@ -503,7 +511,7 @@ async def currency_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[
         return _not_found(dialog_manager, currencies=[])
     current = getattr(found[1], _CURRENCY_FIELD, None) or DEFAULT_SHOP_CURRENCY
     return {
-        "text": compose(dialog_manager, _("Выберите валюту магазина")),
+        "text": escape(compose(dialog_manager, _("Выберите валюту магазина"))),
         "currencies": [(code, f"{mark(current == code)} {code}") for code in SHOP_CURRENCIES],
         **nav_texts(),
     }
@@ -522,7 +530,7 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
             "Бот магазина должен быть участником этого чата."
         ),
     }
-    return {"text": compose(dialog_manager, prompts.get(state, "")), **nav_texts()}
+    return {"text": escape(compose(dialog_manager, prompts.get(state, ""))), **nav_texts()}
 
 
 async def confirm_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, Any]:
@@ -534,9 +542,7 @@ async def confirm_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[s
     if not _can_shop(dialog_manager, found[0].id, str(slug)):
         return {"text": escape(compose(dialog_manager, denied_text())), **nav_texts()}
     if found[0].is_deleted or (action == "deactivate" and not found[0].is_active):
-        not_found = _not_found(dialog_manager)
-        not_found["text"] = escape(not_found["text"])
-        return not_found
+        return _not_found(dialog_manager)
     service = await resolve(dialog_manager, BotControlService)
     count = await service.count_for_tenant(found[0].id)
     if action == "delete":
@@ -818,7 +824,7 @@ async def timezone_presets_getter(dialog_manager: DialogManager, **kwargs: Any) 
         return _not_found(dialog_manager, zones=[], btn_search="")
     current = getattr(tenant, "timezone", "UTC")
     return {
-        "text": compose(dialog_manager, _("Выберите часовой пояс")),
+        "text": escape(compose(dialog_manager, _("Выберите часовой пояс"))),
         "zones": [(z, f"{'✅' if z == current else '▫️'} {z}") for z in TIMEZONE_PRESETS],
         "btn_search": _("🔍 Поиск"),
         **nav_texts(),
@@ -867,7 +873,9 @@ async def timezone_search_getter(dialog_manager: DialogManager, **kwargs: Any) -
     if await _timezone_tenant(dialog_manager) is None:
         return _not_found(dialog_manager)
     return {
-        "text": compose(dialog_manager, _("Введите город, IANA zone или смещение (например +2)")),
+        "text": escape(
+            compose(dialog_manager, _("Введите город, IANA zone или смещение (например +2)"))
+        ),
         **nav_texts(),
     }
 
@@ -889,7 +897,9 @@ async def timezone_results_getter(dialog_manager: DialogManager, **kwargs: Any) 
     data["timezone_shown"] = [zone for zone, _ in rows]
     data["timezone_has_next"] = has_next
     return {
-        "text": compose(dialog_manager, _("Результаты поиска: {query}").format(query=query)),
+        "text": escape(
+            compose(dialog_manager, _("Результаты поиска: {query}").format(query=query))
+        ),
         "zones": [(z, f"{z} ({_format_utc_offset(offset)})") for z, offset in rows],
         "has_next": has_next,
         "btn_next": _("➡️ Далее"),
@@ -972,9 +982,18 @@ async def _wizard_texts(dialog_manager: DialogManager, **_kwargs: Any) -> dict[s
     return nav_wizard_texts()
 
 
+_shop_heading_getter = make_shop_heading_getter(
+    lambda manager: (
+        manager.dialog_data.get("tenant_id")
+        or (manager.start_data.get("tenant_id") if isinstance(manager.start_data, dict) else None)
+    )
+)
+
+
 def tenants_dialog() -> Dialog:
     """New :class:`Dialog` instance (a dialog router can be included only once)."""
     text = Format("{text}")
+    shop_text = Multi(Format("{shop_heading}"), Format("{text}"), sep="")
     return Dialog(
         Window(
             text,
@@ -1009,7 +1028,7 @@ def tenants_dialog() -> Dialog:
             getter=deleted_getter,
         ),
         Window(
-            text,
+            shop_text,
             # task-01e + test_tenants_card_grid: 11 card buttons (9 main + t_manage + t_cur_values)
             # -> rows of three (3+3+3+2), keeping the compact-grid invariant.
             Group(
@@ -1025,12 +1044,12 @@ def tenants_dialog() -> Dialog:
             nav_menu_row(_back(TenantsSG.list, "t_card_back")),
             state=TenantsSG.card,
             parse_mode=ParseMode.HTML,
-            getter=card_getter,
+            getter=[card_getter, _shop_heading_getter],
         ),
         # task-01b (2A): «⚙️ Управление» - the rare admin actions of the shop, moved from the
         # card top level; the handlers and their server-side right checks are the same.
         Window(
-            Format("{text}"),
+            shop_text,
             Group(
                 Button(
                     Format("{btn_settings}"),
@@ -1077,7 +1096,7 @@ def tenants_dialog() -> Dialog:
             nav_menu_row(_back(TenantsSG.card, "t_manage_back")),
             state=TenantsSG.manage,
             parse_mode=ParseMode.HTML,
-            getter=card_getter,
+            getter=[card_getter, _shop_heading_getter],
         ),
         Window(
             text,
@@ -1107,7 +1126,7 @@ def tenants_dialog() -> Dialog:
             getter=prompt_getter,
         ),
         Window(
-            text,
+            shop_text,
             TextInput(
                 id="t_new_name",
                 type_factory=parse_name,
@@ -1118,10 +1137,11 @@ def tenants_dialog() -> Dialog:
                 _back(TenantsSG.manage, "t_rename_back")
             ),  # review F10: back to «⚙️ Управление»
             state=TenantsSG.rename,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             Column(
                 _select("t_flag", "flags", on_flag),
             ),
@@ -1152,54 +1172,59 @@ def tenants_dialog() -> Dialog:
                 _back(TenantsSG.manage, "t_settings_back")
             ),  # review F10: back to «⚙️ Управление»
             state=TenantsSG.settings,
-            getter=settings_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[settings_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            shop_text,
             nav_menu_row(
                 Button(Format("{btn_back}"), id="t_cv_back", on_click=on_current_values_back)
             ),
             state=TenantsSG.current_values,
             parse_mode=ParseMode.HTML,
-            getter=current_values_getter,
+            getter=[current_values_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             Column(
                 _select("t_lang_sel", "languages", on_language),
             ),
             nav_menu_row(_back(TenantsSG.settings, "t_lang_back")),
             state=TenantsSG.language,
-            getter=language_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[language_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             Column(_select("t_cur_sel", "currencies", on_currency)),
             nav_menu_row(_back(TenantsSG.settings, "t_cur_back")),
             state=TenantsSG.currency,
-            getter=currency_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[currency_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             Column(_select("tz_preset", "zones", on_timezone_value)),
             _timezone_nav(
                 "{btn_search}", "tz_search", TenantsSG.timezone_search, when="btn_search"
             ),
             nav_menu_row(_timezone_nav("{btn_back}", "tz_back", TenantsSG.settings, back=True)),
             state=TenantsSG.timezone_presets,
-            getter=timezone_presets_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[timezone_presets_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             TextInput(id="tz_query", on_success=on_timezone_search),
             nav_menu_row(
                 _timezone_nav("{btn_back}", "tz_search_back", TenantsSG.timezone_presets, back=True)
             ),
             state=TenantsSG.timezone_search,
-            getter=timezone_search_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[timezone_search_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             Column(_select("tz_result", "zones", on_timezone_value)),
             Button(Format("{btn_next}"), id="tz_next", on_click=on_timezone_next, when="has_next"),
             nav_menu_row(
@@ -1208,24 +1233,26 @@ def tenants_dialog() -> Dialog:
                 )
             ),
             state=TenantsSG.timezone_results,
-            getter=timezone_results_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[timezone_results_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             TextInput(
                 id="t_chat_id", type_factory=parse_chat_id, on_success=on_chat, on_error=on_invalid
             ),
             nav_menu_row(_back(TenantsSG.settings, "t_chat_back")),
             state=TenantsSG.chat_input,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         Window(
-            text,
+            shop_text,
             confirm_row(
                 Button(Format("{btn_yes}"), id="t_yes", on_click=on_confirm), TenantsSG.card, "t_no"
             ),
             state=TenantsSG.confirm,
-            getter=confirm_getter,
+            getter=[confirm_getter, _shop_heading_getter],
             parse_mode=ParseMode.HTML,
         ),
         getter=_wizard_texts,

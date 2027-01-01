@@ -37,7 +37,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Cancel, Column, Group, Select, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 
 from app.core.config import Settings
 from app.core.i18n import gettext as _
@@ -66,6 +66,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     popup_of_mutate,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import nav_menu_row, nav_texts_getter
 from app.shared_kernel.timezones import format_dt
 
@@ -192,7 +193,7 @@ def _refused(manager: DialogManager, text: str, **extra: Any) -> dict[str, Any]:
     by :func:`_channel` right before the re-render) is shown once."""
     if manager.dialog_data.get(NOTICE_KEY) == text:
         manager.dialog_data.pop(NOTICE_KEY, None)
-    return {"text": compose(manager, text), **extra, **nav_texts()}
+    return {"text": escape(compose(manager, text)), **extra, **nav_texts()}
 
 
 # --- getters -----------------------------------------------------------------------------
@@ -213,7 +214,7 @@ async def list_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str,
     return {
         "text": compose_heading(
             dialog_manager,
-            _("Лог-каналы магазина «{name}»").format(name=escape(tenant.name)),
+            _("Лог-каналы"),
             _(
                 "Три потока событий магазина доставляются сервис-ботом логов в ваши чаты. "
                 "Нажмите на поток, чтобы настроить канал."
@@ -303,7 +304,7 @@ async def prompt_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[st
     state = dialog_manager.current_context().state
     body = prompts.get(state, "")
     notice = dialog_manager.dialog_data.pop(NOTICE_KEY, "") or ""
-    if notice and state == LogChannelsSG.chat_input:  # rendered as HTML: escape the dynamic part
+    if notice:  # rendered as HTML: escape the dynamic part
         notice = escape(notice)
     return {"text": f"{notice}\n\n{body}" if notice else body, **nav_texts()}
 
@@ -672,9 +673,12 @@ async def on_test(callback: CallbackQuery, button: Button, manager: DialogManage
 # --- dialog ------------------------------------------------------------------------------
 
 
+_shop_heading_getter = make_shop_heading_getter(_tenant_id)
+
+
 def log_channels_dialog() -> Dialog:
     """New :class:`Dialog` instance (a dialog router can be included only once)."""
-    text = Format("{text}")
+    text = Multi(Format("{shop_heading}"), Format("{text}"), sep="")
     return Dialog(
         Window(
             text,
@@ -690,7 +694,7 @@ def log_channels_dialog() -> Dialog:
             nav_menu_row(Cancel(Format("{btn_back}"), id="lc_list_back")),
             state=LogChannelsSG.list,
             parse_mode=ParseMode.HTML,
-            getter=list_getter,
+            getter=[list_getter, _shop_heading_getter],
         ),
         Window(
             text,
@@ -722,7 +726,7 @@ def log_channels_dialog() -> Dialog:
             nav_menu_row(SwitchTo(Format("{btn_back}"), id="lc_back", state=LogChannelsSG.list)),
             state=LogChannelsSG.stream,
             parse_mode=ParseMode.HTML,
-            getter=stream_getter,
+            getter=[stream_getter, _shop_heading_getter],
         ),
         Window(
             text,
@@ -736,7 +740,7 @@ def log_channels_dialog() -> Dialog:
                 SwitchTo(Format("{btn_back}"), id="lc_chat_back", state=LogChannelsSG.stream)
             ),
             state=LogChannelsSG.chat_input,
-            getter=prompt_getter,
+            getter=[prompt_getter, _shop_heading_getter],
             parse_mode=ParseMode.HTML,
         ),
         Window(
@@ -751,7 +755,8 @@ def log_channels_dialog() -> Dialog:
                 SwitchTo(Format("{btn_back}"), id="lc_thread_back", state=LogChannelsSG.stream)
             ),
             state=LogChannelsSG.thread_input,
-            getter=prompt_getter,
+            parse_mode=ParseMode.HTML,
+            getter=[prompt_getter, _shop_heading_getter],
         ),
         getter=nav_texts_getter,
     )

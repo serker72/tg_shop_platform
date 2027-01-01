@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from aiogram.enums import ParseMode
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
@@ -213,7 +214,7 @@ async def test_card_button_is_visible_only_with_tenants_manage_and_a_live_shop()
 
     env, fake, _ = _env(_manager([shop]), [shop])
     await _open_list(env, shop)
-    assert env.text().startswith("<b>Лог-каналы магазина «Shop A»</b>")
+    assert env.text().startswith("<b>Магазин: Shop A</b>\n<b>Лог-каналы</b>")
     assert fake.calls[0][0] == "list_channels"
 
     deleted = _tenant("Gone", "gone", deleted=True)
@@ -236,7 +237,8 @@ async def test_list_shows_four_streams_with_states_and_back_returns_to_card() ->
         channels=[_channel("clients", thread=7), _channel("catalog", enabled=False)],
     )
     await _open_list(env, shop)
-    env.assert_html_heading("<b>Лог-каналы магазина «Shop A»</b>")
+    assert env.text().startswith("<b>Магазин: Shop A</b>\n<b>Лог-каналы</b>")
+    assert env.messages.last_parse_mode == ParseMode.HTML
     assert [b for b in env.buttons() if b not in ("⬅️ Назад", "🏠 В меню")] == [
         CLIENTS,
         CATALOG,
@@ -252,7 +254,8 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
     env, fake, rows = _env(_manager([shop]), [shop], channels=[_channel("clients", thread=7)])
     await _open_list(env, shop)
     await env.press(CLIENTS)
-    env.assert_html_heading("<b>Поток «Клиенты»</b>")
+    assert env.text().startswith("<b>Магазин: Shop A</b>\n<b>Поток «Клиенты»</b>")
+    assert env.messages.last_parse_mode == ParseMode.HTML
     expected_hint = (
         "Подсказка:\n"
         "• chat_id — отрицательное число вида -100…\n"
@@ -277,7 +280,7 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
 
     # New chat id: the topic of the old chat is dropped (W4-B3), the stream stays on.
     await env.press("Задать chat_id")
-    assert env.text() == CHAT_ID_PROMPT  # F25: the 4 lines of the owner, HTML-formatted
+    assert env.text() == "<b>Магазин: Shop A</b>\n" + CHAT_ID_PROMPT  # F25: HTML-formatted
     await env.send("-1009876543210")
     assert _writes(fake, "set_channel") == [
         ["set_channel", ACTOR, shop.id, "clients", -1009876543210, UNSET]
@@ -326,7 +329,7 @@ async def test_stream_window_edit_chat_id_topic_and_toggle() -> None:
     assert "Состояние: ✅ включён" in env.text()
 
     await env.press("Назад")
-    assert env.text().startswith("<b>Лог-каналы магазина «Shop A»</b>")
+    assert env.text().startswith("<b>Магазин: Shop A</b>\n<b>Лог-каналы</b>")
     assert "✅ Клиенты — -1009876543210" in env.buttons()
 
 
@@ -388,6 +391,7 @@ async def test_service_errors_are_shown_without_crashing() -> None:
     await env.press("Задать chat_id")
     await env.send("-1009")
     assert env.text() == (
+        "<b>Магазин: Shop A</b>\n"
         "Некорректный chat_id: введите целое число, например -1001234567890.\n\n" + CHAT_ID_PROMPT
     )
     await env.press("Назад")
@@ -746,10 +750,10 @@ async def test_service_refusal_on_read_renders_the_refusal_window() -> None:
     # the permission is refused (e.g. cache desync) while the dialog is open
     fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
     await env.forge("lc_back", "lc_back", "lc_thread")
-    assert env.text() == error_text("permission_denied")
+    assert env.text() == "<b>Магазин: Shop A</b>\n" + error_text("permission_denied")
     assert env.buttons() == ["⬅️ Назад", "🏠 В меню"]
     await env.forge("lc_back", "lc_back", "lc_test")
-    assert env.text() == error_text("permission_denied")
+    assert env.text() == "<b>Магазин: Shop A</b>\n" + error_text("permission_denied")
     assert "Сначала задайте chat_id" not in env.text()
     assert set(_touching(fake)) == {"get_channel"}  # reads only, nothing was changed
 
@@ -765,7 +769,7 @@ async def test_service_refusal_on_read_is_kept_by_toggle_and_thread_clear(button
     await env.press(CLIENTS)
     fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
     await env.forge("lc_test", "lc_test", button)
-    assert env.text() == error_text("permission_denied")
+    assert env.text() == "<b>Магазин: Shop A</b>\n" + error_text("permission_denied")
     assert "Лог-канал не настроен" not in env.text()
     assert set(_touching(fake)) == {"get_channel"}  # reads only, nothing was changed
 
@@ -778,7 +782,7 @@ async def test_forged_stream_id_and_lost_permission_are_refused() -> None:
     env, fake, _ = _env(_manager([shop]), [shop], channels=[_channel("clients")])
     await _open_list(env, shop)
     await env.forge("lc_sel:clients", "clients", "bogus")
-    assert env.text().startswith("<b>Лог-каналы магазина «Shop A»</b>")
+    assert env.text().startswith("<b>Магазин: Shop A</b>\n<b>Лог-каналы</b>")
     assert _touching(fake) == []  # only list reads; the stream window was not opened
 
     await env.press(PLAIN)
@@ -995,7 +999,7 @@ async def test_thread_clear_keeps_the_service_refusal_as_notice_and_alert() -> N
     await env.press(CLIENTS)
     fake.errors["get_channel"] = PermissionDeniedError("no", code="permission_denied")
     await env.forge("lc_test", "lc_test", "lc_thread_clear")
-    assert env.text() == error_text("permission_denied")
+    assert env.text() == "<b>Магазин: Shop A</b>\n" + error_text("permission_denied")
     assert "Лог-канал не настроен" not in env.text()
     assert toast_bot.popups == [(error_text("permission_denied"), True)]
     assert set(_touching(fake)) == {"get_channel"}

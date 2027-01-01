@@ -681,7 +681,9 @@ async def test_html_error_fallback_escapes_pending_notice(
         await env.press("✅ 12.12 00:00 · 4/5")
         service.get_mailing.assert_awaited_once_with(ACTOR, mailing.id)
 
-    assert env.text() == "Notice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    assert (
+        env.text() == f"<b>Магазин: {tenant.name}</b>\nNotice &lt;&gt;&amp;\n\nError &lt;&gt;&amp;"
+    )
     assert env.messages.last_parse_mode == ParseMode.HTML
     assert dialog_data is not None
     assert NOTICE_KEY not in dialog_data

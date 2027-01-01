@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from aiogram.enums import ParseMode
 
 from app.modules.iam.admin_service import (
     INVALID_TIMEZONE,
@@ -484,7 +485,10 @@ async def test_tenant_autostop_confirmation(
     await env.press(button)
     if operation == "soft_delete":
         # Round 3 user format: bold named question, bots line, restore hint (HTML window).
-        env.assert_html_heading(question)
+        lines = env.text().splitlines()
+        assert env.messages.last_parse_mode == ParseMode.HTML
+        assert lines[0] == f"<b>Магазин: {shop.name}</b>"
+        assert lines[1] == question
         assert "После удаления магазин можно будет восстановить." in env.text()
         if count:
             assert f"Боты магазина ({count}) будут остановлены, прокси освобождены." in env.text()

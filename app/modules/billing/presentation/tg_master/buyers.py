@@ -16,7 +16,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Group, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 
 from app.core.i18n import gettext as _
 from app.modules.billing.buyers import BuyersService
@@ -28,6 +28,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
     nav_texts_getter,
@@ -215,11 +216,14 @@ async def on_back(callback: Any, widget: Any, manager: DialogManager) -> None:
     await manager.done()
 
 
+_shop_heading_getter = make_shop_heading_getter(_tenant_id)
+
+
 def buyers_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
     return Dialog(
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Group(
                 Button(Format(_("🔍 Поиск")), id="buyers_search", on_click=on_search_prompt),
                 Button(Format(_("Все")), id="buyers_all", on_click=on_filter_all),
@@ -244,17 +248,17 @@ def buyers_dialog() -> Dialog:
             nav_menu_row(Button(Format(_("⬅️ Назад")), id="buyers_back", on_click=on_back)),
             state=BuyersSG.list,
             parse_mode=ParseMode.HTML,
-            getter=list_getter,
+            getter=[list_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="buyers_query_in", type_factory=str, on_success=on_search_input),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="buyers_search_back", state=BuyersSG.list)
             ),
             state=BuyersSG.search,
             parse_mode=ParseMode.HTML,
-            getter=search_getter,
+            getter=[search_getter, _shop_heading_getter],
         ),
         getter=nav_texts_getter,
     )

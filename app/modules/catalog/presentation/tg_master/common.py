@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any, Final, cast
+from typing import Any, Final
 from uuid import UUID
 
 from aiogram_dialog import DialogManager
@@ -23,7 +23,7 @@ from app.modules.catalog.presentation.tg_master.states import CatalogSG, ItemsSG
 from app.modules.catalog.service import CatalogService
 from app.modules.catalog.service_items import CatalogItemsService
 from app.modules.iam.models import Tenant, TenantSettings
-from app.modules.iam.presentation.tg_master.common import load_tenant, parse_uuid
+from app.modules.iam.presentation.tg_master.common import parse_uuid
 from app.shared_kernel.domain.exceptions import DomainError
 from app.shared_kernel.domain.localization import get_localized
 from app.shared_kernel.presentation.tg_master.common import (
@@ -31,7 +31,12 @@ from app.shared_kernel.presentation.tg_master.common import (
     actor_id,
     resolve,
 )
-from app.shared_kernel.presentation.tg_master.wizard_nav import nav_wizard_texts
+from app.shared_kernel.presentation.tg_master.shop_heading import (
+    TENANT_CACHE_KEY,
+    load_tenant_cached,
+    register_product_heading_builder,
+    shop_nav_getter,
+)
 
 __all__ = [
     "TENANT_CACHE_KEY",
@@ -39,9 +44,6 @@ __all__ = [
     "load_tenant_cached",
     "shop_nav_getter",
 ]
-
-#: ``middleware_data`` key of the per-update tenant cache.
-TENANT_CACHE_KEY: Final = "catalog_tenant_cache"
 
 LoadedTenant = tuple[Tenant, TenantSettings | None]
 
@@ -76,17 +78,6 @@ PLACEMENT_STATES: Final[frozenset[Any]] = frozenset(
 ITEM_STATES: Final[frozenset[Any]] = frozenset(
     {ItemsSG.list, ItemsSG.upload, ItemsSG.card, ItemsSG.description}
 )
-
-
-async def load_tenant_cached(manager: DialogManager, tenant_id: Any) -> LoadedTenant | None:
-    """``load_tenant`` of one update: the first lookup is stored (``None`` included) and
-    every later lookup of the same tenant in this update answers from the cache."""
-    middleware: dict[str, Any] = cast(dict[str, Any], manager.middleware_data)
-    cache: dict[str, LoadedTenant | None] = middleware.setdefault(TENANT_CACHE_KEY, {})
-    key = str(tenant_id)
-    if key not in cache:
-        cache[key] = await load_tenant(manager, tenant_id)
-    return cache[key]
 
 
 def compose_plain(manager: DialogManager, *lines: str) -> str:
@@ -138,19 +129,4 @@ async def _product_heading(manager: DialogManager, tenant_id: UUID) -> str:
     return f"<b>{escape(_('Позиция: {name}').format(name=name))}</b>\n"
 
 
-async def shop_nav_getter(dialog_manager: DialogManager, **kwargs: Any) -> dict[str, str]:
-    """Wizard navigation texts + ``shop_heading`` + ``product_heading`` (both empty when
-    the shop is not readable)."""
-    data = nav_wizard_texts()
-    data["shop_heading"] = ""
-    data["product_heading"] = ""
-    start_data = dialog_manager.start_data
-    parsed = parse_uuid(start_data.get("tenant_id") if isinstance(start_data, dict) else None)
-    if parsed is None:
-        return data
-    loaded = await load_tenant_cached(dialog_manager, parsed)
-    if loaded is not None:
-        label = _("Магазин: {name}").format(name=loaded[0].name)
-        data["shop_heading"] = f"<b>{escape(label)}</b>\n"
-        data["product_heading"] = await _product_heading(dialog_manager, parsed)
-    return data
+register_product_heading_builder(_product_heading)

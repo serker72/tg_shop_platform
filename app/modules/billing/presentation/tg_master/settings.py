@@ -9,6 +9,7 @@ input message; the DB column is encrypted.
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from html import escape
 from typing import Any, Final
 from uuid import UUID
 
@@ -18,7 +19,7 @@ from aiogram.types import Message
 from aiogram_dialog import Dialog, DialogManager, Window
 from aiogram_dialog.widgets.input import TextInput
 from aiogram_dialog.widgets.kbd import Button, Group, Start, SwitchTo
-from aiogram_dialog.widgets.text import Format
+from aiogram_dialog.widgets.text import Format, Multi
 
 from app.core.i18n import gettext as _
 from app.modules.billing.presentation.tg_master.buyers import BuyersSG
@@ -42,6 +43,7 @@ from app.shared_kernel.presentation.tg_master.common import (
     notice_and_alert,
     resolve,
 )
+from app.shared_kernel.presentation.tg_master.shop_heading import make_shop_heading_getter
 from app.shared_kernel.presentation.tg_master.wizard_nav import (
     nav_menu_row,
     nav_texts_getter,
@@ -153,13 +155,13 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     ]
     if provider == "btcpay":
         lines += [
-            f"URL: {row.url or '—'}",
-            f"Store ID: {row.store_id or '—'}",
+            f"URL: {escape(str(row.url)) if row.url else '—'}",
+            f"Store ID: {escape(str(row.store_id)) if row.store_id else '—'}",
             f"API key: {'••••' if row.api_key else '—'}",
         ]
     elif provider == "cryptobot":
         lines += [
-            f"URL: {row.url or DEFAULT_BASE_URL}",
+            f"URL: {escape(str(row.url or DEFAULT_BASE_URL))}",
             f"API token: {'••••' if row.api_key else '—'}",
         ]
     else:
@@ -167,7 +169,7 @@ async def menu_getter(dialog_manager: DialogManager, **_kwargs: Any) -> dict[str
     lines.append(_("Комиссия: {fee}%").format(fee=row.fee_percent))
     notice = dialog_manager.dialog_data.pop("billing_error", None)
     if notice:
-        lines.append(str(notice))
+        lines.append(escape(str(notice)))
     return {
         "text": "\n".join(lines),
         "can_edit": True,
@@ -408,14 +410,17 @@ def _pick_provider(provider: str) -> Any:
     return on_click
 
 
+_shop_heading_getter = make_shop_heading_getter(_tenant_id)
+
+
 def _input_window(state: Any, widget_id: str, on_success: Any) -> Window:
     return Window(
-        Format("{text}"),
+        Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
         TextInput(id=widget_id, type_factory=str, on_success=on_success),
         nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id=f"{widget_id}_back", state=BillingSG.menu)),
         state=state,
         parse_mode=ParseMode.HTML,
-        getter=input_getter,
+        getter=[input_getter, _shop_heading_getter],
     )
 
 
@@ -423,7 +428,7 @@ def billing_dialog() -> Dialog:
     """New Dialog instance (a dialog router can be included only once)."""
     return Dialog(
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Group(
                 *(
                     Button(
@@ -445,10 +450,10 @@ def billing_dialog() -> Dialog:
             nav_menu_row(Button(Format(_("⬅️ Назад")), id="b_prov_back", on_click=_back_to_tenant)),
             state=BillingSG.providers,
             parse_mode=ParseMode.HTML,
-            getter=providers_getter,
+            getter=[providers_getter, _shop_heading_getter],
         ),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             Group(
                 SwitchTo(
                     Format(_("🔗 URL")), id="b_url", state=BillingSG.url_input, when="cred_fields"
@@ -499,7 +504,7 @@ def billing_dialog() -> Dialog:
             nav_menu_row(SwitchTo(Format(_("⬅️ Назад")), id="b_back", state=BillingSG.providers)),
             state=BillingSG.menu,
             parse_mode=ParseMode.HTML,
-            getter=menu_getter,
+            getter=[menu_getter, _shop_heading_getter],
         ),
         _input_window(BillingSG.url_input, "b_url_in", on_url),
         _input_window(BillingSG.store_input, "b_store_in", on_store),
@@ -507,14 +512,14 @@ def billing_dialog() -> Dialog:
         _input_window(BillingSG.secret_input, "b_secret_in", on_secret),
         _input_window(BillingSG.fee_input, "b_fee_in", on_fee),
         Window(
-            Format("{text}"),
+            Multi(Format("{shop_heading}"), Format("{text}"), sep=""),
             TextInput(id="b_quick_in", type_factory=str, on_success=on_quick_amounts),
             nav_menu_row(
                 SwitchTo(Format(_("⬅️ Назад")), id="b_quick_in_back", state=BillingSG.menu)
             ),
             state=BillingSG.quick_amounts,
             parse_mode=ParseMode.HTML,
-            getter=quick_amounts_getter,
+            getter=[quick_amounts_getter, _shop_heading_getter],
         ),
         getter=nav_texts_getter,
     )
